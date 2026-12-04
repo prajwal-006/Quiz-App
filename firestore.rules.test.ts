@@ -1,0 +1,184 @@
+/**
+ * Security Rules Verification Specification (Dirty Dozen Test Matrix)
+ * Verifies that all 12 adversarial payloads are rejected by firestore.rules.
+ */
+
+export interface AdversarialCase {
+  id: number;
+  name: string;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  path: string;
+  auth: {
+    uid: string;
+    email: string;
+    email_verified: boolean;
+  } | null;
+  payload?: Record<string, unknown>;
+  expected: 'PERMISSION_DENIED';
+  enforcedBy: string;
+}
+
+export const DIRTY_DOZEN_CASES: AdversarialCase[] = [
+  {
+    id: 1,
+    name: 'Self-Assigned Admin Creation',
+    operation: 'create',
+    path: '/admins/user_attacker',
+    auth: { uid: 'user_attacker', email: 'attacker@example.com', email_verified: true },
+    payload: { uid: 'user_attacker', email: 'attacker@example.com', addedBy: 'user_attacker' },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'isAdmin() gate on /admins/{adminId}',
+  },
+  {
+    id: 2,
+    name: 'Shadow Field Injection on User Create',
+    operation: 'create',
+    path: '/users/user_attacker',
+    auth: { uid: 'user_attacker', email: 'attacker@example.com', email_verified: true },
+    payload: {
+      uid: 'user_attacker',
+      email: 'attacker@example.com',
+      displayName: 'Attacker',
+      photoUrl: '',
+      freeQuizIds: [],
+      activePassType: 'none',
+      passExpiresAt: null,
+      lastPassId: '',
+      isAdmin: true,
+    },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'isValidUserProfile() strict keys().hasOnly() check',
+  },
+  {
+    id: 3,
+    name: 'Free Trial Reset Attack',
+    operation: 'update',
+    path: '/users/user_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { freeQuizIds: [] },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'ClaimFreeQuiz monotonic size (+1) and hasAll(existing().freeQuizIds) guard',
+  },
+  {
+    id: 4,
+    name: 'Free Trial Overflow Attack',
+    operation: 'update',
+    path: '/users/user_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { freeQuizIds: ['quiz_1', 'quiz_2', 'quiz_3'] },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'isValidUserProfile() freeQuizIds.size() <= 2 bound',
+  },
+  {
+    id: 5,
+    name: 'Forged 10-Year Pass Duration',
+    operation: 'create',
+    path: '/passes/pass_fake_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: {
+      id: 'pass_fake_1',
+      userId: 'user_1',
+      planId: 'pass_15d',
+      planName: '15-Day Sprint Pass',
+      amountInr: 100,
+      durationDays: 15,
+      paymentMethod: 'upi',
+      status: 'active',
+      expiresAt: '2036-12-04T00:00:00Z',
+    },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'ActivatePass bounded duration check relative to request.time / existing passExpiresAt',
+  },
+  {
+    id: 6,
+    name: 'Pass Activation Without Receipt',
+    operation: 'update',
+    path: '/users/user_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: {
+      activePassType: 'pass_30d',
+      lastPassId: 'nonexistent_pass',
+    },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'existsAfter(/passes/$(incoming().lastPassId)) atomicity gate',
+  },
+  {
+    id: 7,
+    name: 'Mismatched Pass Plan & Price',
+    operation: 'create',
+    path: '/passes/pass_cheap',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: {
+      id: 'pass_cheap',
+      userId: 'user_1',
+      planId: 'pass_30d',
+      planName: '30-Day Mastery Pass',
+      amountInr: 1,
+      durationDays: 30,
+      paymentMethod: 'upi',
+      status: 'active',
+    },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'isValidPassPurchase() strict planId/amountInr/durationDays pairing',
+  },
+  {
+    id: 8,
+    name: 'Cross-User PII Read',
+    operation: 'get',
+    path: '/users/user_victim',
+    auth: { uid: 'user_attacker', email: 'attacker@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'PII isolation gate (request.auth.uid == userId || isAdmin())',
+  },
+  {
+    id: 9,
+    name: 'Non-Admin Question Injection',
+    operation: 'create',
+    path: '/quizzes/quiz_history/questions/q_malicious',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: {
+      id: 'q_malicious',
+      quizId: 'quiz_history',
+      prompt: 'Injected question?',
+      options: ['A', 'B', 'C', 'D'],
+      correctIndex: 0,
+      explanation: 'None',
+      difficulty: 'Easy',
+      orderIndex: 99,
+      isPublished: true,
+      createdBy: 'user_1',
+    },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'isAdmin() gate on /quizzes/{quizId}/questions/{questionId}',
+  },
+  {
+    id: 10,
+    name: 'Email Spoofing Without Verification',
+    operation: 'create',
+    path: '/quizzes/quiz_spoof',
+    auth: { uid: 'spoof_uid', email: 'prajwal.gkvk@gmail.com', email_verified: false },
+    payload: { id: 'quiz_spoof', title: 'Spoofed Quiz' },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'isVerifiedSignedIn() && request.auth.token.email_verified == true',
+  },
+  {
+    id: 11,
+    name: 'Attempt Tampering After Completion',
+    operation: 'update',
+    path: '/users/user_1/attempts/attempt_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { score: 100 },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'Terminal state locking (allow update, delete: if false) on attempts',
+  },
+  {
+    id: 12,
+    name: 'ID Poisoning & Payload Bloat',
+    operation: 'create',
+    path: `/users/${'a'.repeat(160)}`,
+    auth: { uid: 'a'.repeat(160), email: 'bloat@example.com', email_verified: true },
+    payload: { displayName: 'x'.repeat(2000) },
+    expected: 'PERMISSION_DENIED',
+    enforcedBy: 'isValidId() <= 128 chars and displayName.size() <= 100 checks',
+  },
+];

@@ -1,0 +1,23 @@
+# Prashna Firestore Security Specification
+
+## 1. Data Invariants
+1. **Identity & PII Isolation**: `/users/{userId}` documents contain user email and pass metadata and are readable/writable strictly by the owning verified user (`request.auth.uid == userId`) or a verified admin.
+2. **No Self-Assigned Roles**: Users cannot create or update `/admins/{adminId}`, and `/users/{userId}` holds no RBAC role field. Admin access is anchored to the verified bootstrap admin email (`prajwal.gkvk@gmail.com` with `email_verified == true`) or an existing `/admins/{uid}` document.
+3. **Monotonic Free Quiz Allowance (Max 2)**: `freeQuizIds` on `/users/{userId}` must start empty (`[]`) on profile creation, grow by at most 1 element per update, never shrink or replace existing entries (`hasAll(existing().freeQuizIds)`), and never exceed size 2.
+4. **Atomic Pass Activation & Plan Bounds**: Activating a pass on `/users/{userId}` requires creating a matching `/passes/{passId}` receipt atomically (`existsAfter` / `getAfter`) with exact INR plan pricing (`pass_15d` = 100 INR / 15 days; `pass_30d` = 200 INR / 30 days) and bounded `expiresAt` relative to `request.time` (or current active `passExpiresAt`).
+5. **Relational Integrity on Subcollections**: `/quizzes/{quizId}/questions/{questionId}` requires a parent `/quizzes/{quizId}` document, exact `quizId` binding, exactly 4 valid options, and admin authorization for all mutations. `/users/{userId}/attempts/{attemptId}` requires existing user and quiz documents, `score <= totalQuestions`, and is immutable once created.
+6. **Temporal Integrity & Path Hardening**: Every single-document operation validates document IDs via `isValidId()` (`^[a-zA-Z0-9_\-]+$`, <= 128 chars), validates every string with explicit `.size()` bounds, and enforces server timestamps (`request.time`) on `createdAt`, `updatedAt`, `purchasedAt`, and `completedAt`.
+
+## 2. The "Dirty Dozen" Adversarial Payloads
+1. **Self-Assigned Admin Creation**: Regular user attempts `create` on `/admins/{uid}` to grant themselves admin privileges -> MUST return `PERMISSION_DENIED`.
+2. **Shadow Field Injection on User Create**: Regular user includes extra ghost field `{ isAdmin: true }` when creating `/users/{uid}` -> MUST return `PERMISSION_DENIED`.
+3. **Free Trial Reset Attack**: User with `freeQuizIds: ["q1", "q2"]` tries to update `freeQuizIds` back to `[]` to get infinite free quizzes -> MUST return `PERMISSION_DENIED`.
+4. **Free Trial Overflow Attack**: User attempts to set `freeQuizIds` to 3 items `["q1", "q2", "q3"]` -> MUST return `PERMISSION_DENIED`.
+5. **Forged 10-Year Pass Duration**: User attempts to activate `pass_15d` with `expiresAt` set 3650 days in the future -> MUST return `PERMISSION_DENIED`.
+6. **Pass Activation Without Receipt (Orphaned Write)**: User updates `activePassType: "pass_30d"` on `/users/{uid}` without atomically creating `/passes/{passId}` -> MUST return `PERMISSION_DENIED`.
+7. **Mismatched Pass Plan & Price**: User attempts to create `/passes/{passId}` with `planId: "pass_30d"` and `amountInr: 1` -> MUST return `PERMISSION_DENIED`.
+8. **Cross-User PII Read**: Authenticated user A attempts `get` on `/users/{userB}` -> MUST return `PERMISSION_DENIED`.
+9. **Non-Admin Question Injection**: Regular user attempts `create` on `/quizzes/{quizId}/questions/{questionId}` -> MUST return `PERMISSION_DENIED`.
+10. **Email Spoofing Without Verification**: Token claims `email: "prajwal.gkvk@gmail.com"` with `email_verified: false` attempting admin write -> MUST return `PERMISSION_DENIED`.
+11. **Attempt Tampering After Completion**: User attempts `update` on `/users/{uid}/attempts/{attemptId}` to inflate `score` -> MUST return `PERMISSION_DENIED`.
+12. **ID Poisoning & Payload Bloat**: User attempts `create` with a 200-char invalid document ID or 2000-char `displayName` -> MUST return `PERMISSION_DENIED`.
