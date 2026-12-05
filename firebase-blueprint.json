@@ -1,398 +1,362 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Authenticated learner profile tracking free quiz trials and active pass status.",
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Global admin-controlled website copy, announcement banner, and free-trial settings.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 200
-        },
-        "displayName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "photoUrl": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "freeQuizIds": {
-          "type": "array",
-          "description": "Up to 2 distinct quiz IDs unlocked under the free trial allowance."
-        },
-        "activePassType": {
-          "type": "string",
-          "enum": ["none", "pass_15d", "pass_30d"]
-        },
-        "passExpiresAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Firestore Timestamp when the user's current pass expires, or null."
-        },
-        "lastPassId": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "siteTitle": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "heroHeadline": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "heroSubtitle": { "type": "string", "minLength": 10, "maxLength": 400 },
+        "announcementText": { "type": "string", "maxLength": 240 },
+        "showAnnouncement": { "type": "boolean" },
+        "freeTrialLimit": { "type": "number" },
+        "maintenanceMode": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "siteTitle",
+        "heroHeadline",
+        "heroSubtitle",
+        "announcementText",
+        "showAnnouncement",
+        "freeTrialLimit",
+        "maintenanceMode",
+        "updatedAt"
+      ]
+    },
+    "PassPlan": {
+      "title": "PassPlan",
+      "description": "Admin-controlled subscription pass tier with dynamic price and validity days.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 260 },
+        "priceInr": { "type": "number" },
+        "durationDays": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "isPopular": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "highlights": { "type": "array", "description": "Up to 8 feature highlight strings." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "priceInr",
+        "durationDays",
+        "isActive",
+        "isPopular",
+        "sortOrder",
+        "highlights",
+        "updatedAt"
+      ]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "Top-level competitive exam category (e.g., UPSC CSE, Banking Exams, SSC CGL).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "shortCode": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 360 },
+        "badgeText": { "type": "string", "maxLength": 40 },
+        "coverKey": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "shortCode",
+        "description",
+        "badgeText",
+        "coverKey",
+        "isActive",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Subject linked to a specific exam or marked as global.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 260 },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "examId", "name", "description", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "MockTest": {
+      "title": "MockTest",
+      "description": "Full-length, sectional, or subject-wise test under an exam.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "testType": { "type": "string", "enum": ["full", "sectional", "subject"] },
+        "sectionLabel": { "type": "string", "maxLength": 80 },
+        "durationMinutes": { "type": "number" },
+        "positiveMarks": { "type": "number" },
+        "negativeMarks": { "type": "number" },
+        "questionCount": { "type": "number" },
+        "isFreeSample": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "benchmarkAvgScore": { "type": "number" },
+        "benchmarkTopperScore": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "examId",
+        "subjectId",
+        "title",
+        "description",
+        "testType",
+        "sectionLabel",
+        "durationMinutes",
+        "positiveMarks",
+        "negativeMarks",
+        "questionCount",
+        "isFreeSample",
+        "isPublished",
+        "benchmarkAvgScore",
+        "benchmarkTopperScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TestQuestion": {
+      "title": "TestQuestion",
+      "description": "Topic-tagged multiple-choice question belonging to a mock test.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "topic": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "prompt": { "type": "string", "minLength": 5, "maxLength": 900 },
+        "options": { "type": "array", "description": "Exactly 4 answer choice strings, each 1-300 chars." },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "minLength": 5, "maxLength": 900 },
+        "orderIndex": { "type": "number" },
+        "isFreeSample": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "testId",
+        "examId",
+        "subjectId",
+        "topic",
+        "prompt",
+        "options",
+        "correctIndex",
+        "explanation",
+        "orderIndex",
+        "isFreeSample",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated learner profile with active pass validity.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "activePassPlanId": { "type": "string", "maxLength": 128 },
+        "activePassName": { "type": "string", "maxLength": 100 },
+        "validUntil": { "type": "string", "format": "date-time" },
+        "lastPassId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "uid",
         "email",
         "displayName",
         "photoUrl",
-        "freeQuizIds",
-        "activePassType",
-        "passExpiresAt",
+        "activePassPlanId",
+        "activePassName",
+        "validUntil",
         "lastPassId",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "AdminUser": {
-      "title": "AdminUser",
-      "description": "Trusted admin allowlist document keyed by Firebase Auth UID.",
-      "type": "object",
-      "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 200
-        },
-        "addedBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["uid", "email", "addedBy", "createdAt"]
-    },
-    "Quiz": {
-      "title": "Quiz",
-      "description": "Curated quiz metadata displayed in the catalog and managed by admins.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 120
-        },
-        "description": {
-          "type": "string",
-          "minLength": 10,
-          "maxLength": 400
-        },
-        "category": {
-          "type": "string",
-          "enum": ["History", "Science", "Economics", "Engineering", "Geography", "Aptitude", "General"]
-        },
-        "difficulty": {
-          "type": "string",
-          "enum": ["Beginner", "Intermediate", "Advanced"]
-        },
-        "durationMinutes": {
-          "type": "number"
-        },
-        "questionCount": {
-          "type": "number"
-        },
-        "coverKey": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "isPublished": {
-          "type": "boolean"
-        },
-        "createdBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": [
-        "id",
-        "title",
-        "description",
-        "category",
-        "difficulty",
-        "durationMinutes",
-        "questionCount",
-        "coverKey",
-        "isPublished",
-        "createdBy",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "QuizQuestion": {
-      "title": "QuizQuestion",
-      "description": "Multiple-choice question belonging to a parent Quiz document.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "quizId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "prompt": {
-          "type": "string",
-          "minLength": 5,
-          "maxLength": 600
-        },
-        "options": {
-          "type": "array",
-          "description": "Exactly 4 answer choice strings, each 1-250 characters."
-        },
-        "correctIndex": {
-          "type": "number"
-        },
-        "explanation": {
-          "type": "string",
-          "minLength": 5,
-          "maxLength": 600
-        },
-        "difficulty": {
-          "type": "string",
-          "enum": ["Easy", "Medium", "Hard"]
-        },
-        "orderIndex": {
-          "type": "number"
-        },
-        "isPublished": {
-          "type": "boolean"
-        },
-        "createdBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": [
-        "id",
-        "quizId",
-        "prompt",
-        "options",
-        "correctIndex",
-        "explanation",
-        "difficulty",
-        "orderIndex",
-        "isPublished",
-        "createdBy",
         "createdAt",
         "updatedAt"
       ]
     },
     "PassPurchase": {
       "title": "PassPurchase",
-      "description": "Immutable receipt record for a 15-day (INR 100) or 30-day (INR 200) quiz pass.",
+      "description": "Immutable receipt for a paid, demo, or admin-granted pass.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "planId": {
-          "type": "string",
-          "enum": ["pass_15d", "pass_30d"]
-        },
-        "planName": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 80
-        },
-        "amountInr": {
-          "type": "number"
-        },
-        "durationDays": {
-          "type": "number"
-        },
-        "paymentMethod": {
-          "type": "string",
-          "enum": ["upi", "card", "netbanking"]
-        },
-        "status": {
-          "type": "string",
-          "enum": ["active"]
-        },
-        "purchasedAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "expiresAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "amountInr": { "type": "number" },
+        "durationDays": { "type": "number" },
+        "paymentProvider": { "type": "string", "enum": ["razorpay", "demo", "admin_grant"] },
+        "razorpayOrderId": { "type": "string", "maxLength": 128 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active"] },
+        "purchasedAt": { "type": "string", "format": "date-time" },
+        "validUntil": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id",
         "userId",
+        "userEmail",
         "planId",
         "planName",
         "amountInr",
         "durationDays",
-        "paymentMethod",
+        "paymentProvider",
+        "razorpayOrderId",
+        "razorpayPaymentId",
         "status",
         "purchasedAt",
-        "expiresAt"
+        "validUntil"
       ]
     },
-    "QuizAttempt": {
-      "title": "QuizAttempt",
-      "description": "Completed quiz attempt record stored under the user's attempts subcollection.",
+    "TestAttempt": {
+      "title": "TestAttempt",
+      "description": "Immutable completed mock test attempt with detailed score and topic metrics.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "quizId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "quizTitle": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 120
-        },
-        "category": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 40
-        },
-        "score": {
-          "type": "number"
-        },
-        "totalQuestions": {
-          "type": "number"
-        },
-        "durationSeconds": {
-          "type": "number"
-        },
-        "status": {
-          "type": "string",
-          "enum": ["completed"]
-        },
-        "completedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testTitle": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "examName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "mode": { "type": "string", "enum": ["timed", "practice"] },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "incorrectCount": { "type": "number" },
+        "skippedCount": { "type": "number" },
+        "accuracyPct": { "type": "number" },
+        "percentile": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed"] },
+        "completedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id",
         "userId",
-        "quizId",
-        "quizTitle",
-        "category",
+        "testId",
+        "examId",
+        "testTitle",
+        "examName",
+        "mode",
         "score",
-        "totalQuestions",
+        "maxScore",
+        "correctCount",
+        "incorrectCount",
+        "skippedCount",
+        "accuracyPct",
+        "percentile",
         "durationSeconds",
         "status",
         "completedAt"
       ]
+    },
+    "TestScoreBenchmark": {
+      "title": "TestScoreBenchmark",
+      "description": "Anonymized non-PII numeric score entry used to compute live average, topper, and percentile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "isPublicBenchmark": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "testId", "userId", "score", "maxScore", "isPublicBenchmark", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted admin allowlist keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "addedBy", "createdAt"]
     }
   },
   "firestore": {
+    "/site_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Publicly readable site settings (global document); writable only by admins."
+    },
+    "/pass_plans/{planId}": {
+      "schema": { "$ref": "#/entities/PassPlan" },
+      "description": "Admin-controlled subscription pass plans; active plans are public, writable only by admins."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Unlimited competitive exam tracks; active exams are public, writable only by admins."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Unlimited subjects linked to exams or global; readable publicly, writable only by admins."
+    },
+    "/tests/{testId}": {
+      "schema": { "$ref": "#/entities/MockTest" },
+      "description": "Full-length, sectional, and subject-wise mock tests; published tests are browseable, writable only by admins."
+    },
+    "/tests/{testId}/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/TestQuestion" },
+      "description": "Questions for a mock test; free-sample questions are open, paid questions require sign-in, writable only by admins."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile, free trial tracker (max 2 quizzes), and active pass expiry."
+      "description": "Private learner profile and active pass validUntil timestamp."
     },
-    "/users/{userId}/attempts/{attemptId}": {
-      "schema": { "$ref": "#/entities/QuizAttempt" },
-      "description": "Immutable completed quiz attempts for a learner."
+    "/passes/{passId}": {
+      "schema": { "$ref": "#/entities/PassPurchase" },
+      "description": "Immutable pass purchase and admin-grant receipts."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/TestAttempt" },
+      "description": "Immutable user mock test attempts with negative-marked scores."
+    },
+    "/test_scores/{scoreId}": {
+      "schema": { "$ref": "#/entities/TestScoreBenchmark" },
+      "description": "Anonymized numeric test scores for calculating live average, topper, and percentile."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Admin role membership collection managed exclusively by admins."
-    },
-    "/quizzes/{quizId}": {
-      "schema": { "$ref": "#/entities/Quiz" },
-      "description": "Catalog of quizzes; published quizzes are browseable, only admins may write."
-    },
-    "/quizzes/{quizId}/questions/{questionId}": {
-      "schema": { "$ref": "#/entities/QuizQuestion" },
-      "description": "Questions belonging to a quiz; readable by verified signed-in learners, writable only by admins."
-    },
-    "/passes/{passId}": {
-      "schema": { "$ref": "#/entities/PassPurchase" },
-      "description": "Immutable pass purchase receipts linked atomically to user pass activation."
     }
   }
 }

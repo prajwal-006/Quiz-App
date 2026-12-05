@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import type { QuizCategory } from '../types/quiz';
 
 const COVER_IMAGE_MAP: Record<string, string> = {
   indian_history: '/src/assets/images/quiz_indian_history_1796405614873.jpg',
@@ -21,7 +20,7 @@ export const COVER_OPTIONS = [
 interface QuizCoverProps {
   coverKey: string;
   title: string;
-  category: QuizCategory;
+  category?: string;
   className?: string;
 }
 
