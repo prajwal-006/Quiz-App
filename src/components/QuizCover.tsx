@@ -1,16 +1,18 @@
 import { useState } from 'react';
 
 const COVER_IMAGE_MAP: Record<string, string> = {
-  indian_history: '/src/assets/images/quiz_indian_history_1796405614873.jpg',
+  indian_history: '/src/assets/images/track_upsc_exam_1796569290508.jpg',
+  upsc_track: '/src/assets/images/track_upsc_exam_1796569290508.jpg',
   science_space: '/src/assets/images/quiz_science_space_1796405615496.jpg',
-  economics_finance: '/src/assets/images/quiz_economics_finance_1796405616036.jpg',
+  economics_finance: '/src/assets/images/track_banking_exam_1796569290190.jpg',
+  banking_track: '/src/assets/images/track_banking_exam_1796569290190.jpg',
   web_engineering: '/src/assets/images/quiz_web_engineering_1796405617388.jpg',
 };
 
 export const COVER_OPTIONS = [
-  { key: 'indian_history', label: 'Heritage Stepwell Illustration' },
+  { key: 'economics_finance', label: 'Banking & Finance Track Illustration' },
+  { key: 'indian_history', label: 'UPSC & Governance Illustration' },
   { key: 'science_space', label: 'Orbital Astrolabe Illustration' },
-  { key: 'economics_finance', label: 'Architectural Ledger Illustration' },
   { key: 'web_engineering', label: 'Isometric Systems Illustration' },
   { key: 'motif_geo', label: 'Topographic Meridian Graphic' },
   { key: 'motif_logic', label: 'Geometric Ratio Grid Graphic' },

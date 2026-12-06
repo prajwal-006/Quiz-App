@@ -5,6 +5,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -16,6 +18,8 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  DEFAULT_CHATBOT_FAQS,
+  DEFAULT_COUPONS,
   DEFAULT_PASS_PLANS,
   DEFAULT_SITE_SETTINGS,
   SEED_EXAMS,
@@ -24,23 +28,78 @@ import {
   SEED_TESTS,
 } from '../data/seedPlatform';
 import {
+  ALL_ADMIN_PERMISSIONS,
   BOOTSTRAP_ADMIN_EMAIL,
   LIMITS,
+  type AdminAccessContext,
+  type AdminAuditLog,
+  type AdminHierarchyMember,
+  type AdminPermission,
+  type BannerAudience,
+  type BannerCtaAction,
+  type BannerSlot,
+  type BannerTheme,
+  type BroadcastBanner,
+  type ChatbotFaqItem,
+  type CouponCode,
+  type CouponDiscountType,
   type Exam,
+  type ExamCategory,
   type ExamMode,
+  type ExamNodeType,
+  type GeneratedDraftQuestion,
   type GradedResult,
   type MockTest,
   type PassPlan,
   type PassPurchase,
+  type ReferralRecord,
   type SanitizedQuestion,
+  type SectionTimerConfig,
   type SiteSettings,
   type Subject,
+  type CommentCategory,
   type TestAttempt,
+  type TestComment,
   type TestQuestion,
   type TestType,
   type UserProfile,
 } from '../types/platform';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+
+let activeAdminAuditActor: AdminAccessContext | null = null;
+
+export function setActiveAdminAuditContext(ctx: AdminAccessContext | null): void {
+  activeAdminAuditActor = ctx;
+}
+
+export async function logAdminActivity(params: {
+  action: string;
+  category: AdminPermission | 'system';
+  targetLabel: string;
+  details?: string;
+}): Promise<void> {
+  const actor = activeAdminAuditActor;
+  if (!actor || !actor.isAdmin || !actor.email) return;
+  const logId = makeUniqueId('audit');
+  try {
+    await setDoc(doc(db, 'admin_audit_logs', logId), {
+      id: logId,
+      actorEmail: actor.email.toLowerCase(),
+      actorName: (actor.displayName || actor.email.split('@')[0] || 'Admin').slice(0, 100),
+      actorRoleTitle: (actor.roleTitle || 'Administrator').slice(0, 80),
+      actorLevel: actor.level,
+      parentEmail: actor.parentEmail || '',
+      ancestorPath: actor.ancestorPath || [],
+      action: params.action.slice(0, 64),
+      category: params.category,
+      targetLabel: (params.targetLabel || 'Platform Item').slice(0, 160),
+      details: (params.details || '').slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Audit logging never blocks primary admin actions
+  }
+}
 
 function makeSlugId(raw: string, prefix: string): string {
   const cleaned = raw
@@ -61,9 +120,108 @@ export function isBootstrapAdminEmail(email: string | null | undefined): boolean
   return Boolean(email && email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase());
 }
 
+export function buildEmptyAdminContext(user?: User | null): AdminAccessContext {
+  return {
+    isAdmin: false,
+    isRootOwner: false,
+    email: user?.email?.toLowerCase() || '',
+    displayName: user?.displayName || '',
+    roleTitle: '',
+    level: 99,
+    parentEmail: '',
+    ancestorPath: [],
+    permissions: [],
+    member: null,
+  };
+}
+
+export function subscribeToMyAdminAccess(
+  user: User,
+  onData: (ctx: AdminAccessContext) => void
+): Unsubscribe {
+  const emailLower = (user.email || '').trim().toLowerCase();
+  if (!user.emailVerified || !emailLower) {
+    onData(buildEmptyAdminContext(user));
+    return () => {};
+  }
+
+  if (isBootstrapAdminEmail(emailLower)) {
+    const rootCtx: AdminAccessContext = {
+      isAdmin: true,
+      isRootOwner: true,
+      email: emailLower,
+      displayName: user.displayName?.trim() || 'Root Owner',
+      roleTitle: 'Super Admin (Owner)',
+      level: 0,
+      parentEmail: '',
+      ancestorPath: [],
+      permissions: [...ALL_ADMIN_PERMISSIONS],
+      member: null,
+    };
+    onData(rootCtx);
+    return () => {};
+  }
+
+  return onSnapshot(
+    doc(db, 'admin_hierarchy', emailLower),
+    async (snap) => {
+      if (snap.exists()) {
+        const m = snap.data() as AdminHierarchyMember;
+        if (m.isActive) {
+          onData({
+            isAdmin: true,
+            isRootOwner: false,
+            email: emailLower,
+            displayName: m.displayName || user.displayName || emailLower.split('@')[0],
+            roleTitle: m.roleTitle || `Level ${m.level} Sub-Admin`,
+            level: m.level,
+            parentEmail: m.parentEmail || '',
+            ancestorPath: Array.isArray(m.ancestorPath) ? m.ancestorPath : [],
+            permissions: Array.isArray(m.permissions) ? m.permissions : [],
+            member: m,
+          });
+          return;
+        }
+      }
+      // Fallback check for legacy /admins/{uid}
+      try {
+        const legacy = await getDoc(doc(db, 'admins', user.uid));
+        if (legacy.exists()) {
+          onData({
+            isAdmin: true,
+            isRootOwner: false,
+            email: emailLower,
+            displayName: user.displayName || emailLower.split('@')[0],
+            roleTitle: 'Administrator',
+            level: 1,
+            parentEmail: BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+            ancestorPath: [BOOTSTRAP_ADMIN_EMAIL.toLowerCase()],
+            permissions: [...ALL_ADMIN_PERMISSIONS],
+            member: null,
+          });
+          return;
+        }
+      } catch {
+        // Ignore legacy check failure
+      }
+      onData(buildEmptyAdminContext(user));
+    },
+    () => {
+      onData(buildEmptyAdminContext(user));
+    }
+  );
+}
+
 export async function checkIsAdmin(user: User): Promise<boolean> {
-  if (!user.emailVerified) return false;
-  if (isBootstrapAdminEmail(user.email)) return true;
+  if (!user.emailVerified || !user.email) return false;
+  const emailLower = user.email.toLowerCase();
+  if (isBootstrapAdminEmail(emailLower)) return true;
+  try {
+    const hSnap = await getDoc(doc(db, 'admin_hierarchy', emailLower));
+    if (hSnap.exists() && (hSnap.data() as AdminHierarchyMember).isActive) return true;
+  } catch {
+    // Continue to legacy check
+  }
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
@@ -88,12 +246,14 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
+  const isPhoneAuth = Boolean(user.phoneNumber && !user.email);
   const safeName = (
     user.displayName?.trim() ||
     user.email?.split('@')[0] ||
-    'Learner'
+    (user.phoneNumber ? `Student ${user.phoneNumber.slice(-4)}` : 'Learner')
   ).slice(0, 100);
   const safePhoto = (user.photoURL || '').slice(0, 500);
+  const safePhone = (user.phoneNumber || '').slice(0, 30);
 
   try {
     const snap = await getDoc(userRef);
@@ -108,6 +268,8 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
           email: (data.email ?? user.email ?? '').slice(0, 200),
           displayName: safeName,
           photoUrl: safePhoto,
+          phone: (data.phone ?? safePhone).slice(0, 30),
+          authMethod: data.authMethod ?? (isPhoneAuth ? 'phone' : 'google'),
           activePassPlanId: '',
           activePassName: '',
           validUntil: legacyExpiry,
@@ -115,10 +277,13 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
           createdAt: data.createdAt ?? serverTimestamp(),
           updatedAt: serverTimestamp(),
         }).catch(() => undefined);
-      } else if (data.displayName !== safeName || data.photoUrl !== safePhoto) {
+      } else if (
+        (!data.registrationCompleted && user.displayName && data.displayName !== safeName) ||
+        (safePhoto && data.photoUrl !== safePhoto)
+      ) {
         await updateDoc(userRef, {
-          displayName: safeName,
-          photoUrl: safePhoto,
+          displayName: data.registrationCompleted ? (data.displayName || safeName) : safeName,
+          photoUrl: safePhoto || data.photoUrl || '',
           updatedAt: serverTimestamp(),
         });
       }
@@ -127,24 +292,48 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
         email: data.email ?? (user.email || ''),
         displayName: data.displayName ?? safeName,
         photoUrl: data.photoUrl ?? safePhoto,
+        phone: data.phone ?? safePhone,
+        authMethod: data.authMethod ?? (isPhoneAuth ? 'phone' : 'google'),
+        state: data.state ?? '',
+        city: data.city ?? '',
+        targetExam: data.targetExam,
+        qualification: data.qualification ?? '',
+        registrationCompleted: Boolean(data.registrationCompleted),
+        notes: data.notes ?? '',
         activePassPlanId: data.activePassPlanId ?? '',
         activePassName: data.activePassName ?? '',
-        validUntil: data.validUntil ?? ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ?? null,
+        validUntil:
+          data.validUntil ??
+          ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ??
+          null,
         lastPassId: data.lastPassId ?? '',
+        enrolledCategories: Array.isArray(data.enrolledCategories) ? data.enrolledCategories : [],
+        hasAllAccessPass:
+          typeof data.hasAllAccessPass === 'boolean' ? data.hasAllAccessPass : undefined,
+        referralCode: data.referralCode ?? '',
+        walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
+        walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
         createdAt: data.createdAt,
         updatedAt: data.updatedAt,
       };
     }
 
-    const payload = {
+    const payload: Record<string, unknown> = {
       uid: user.uid,
       email: (user.email || '').slice(0, 200),
       displayName: safeName,
       photoUrl: safePhoto,
+      phone: safePhone,
+      authMethod: isPhoneAuth ? 'phone' : 'google',
+      registrationCompleted: false,
       activePassPlanId: '',
       activePassName: '',
       validUntil: null,
       lastPassId: '',
+      enrolledCategories: [],
+      hasAllAccessPass: false,
+      walletEarnedInr: 0,
+      walletSpentInr: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -153,6 +342,43 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
     return created.data() as UserProfile;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+}
+
+export async function completeStudentRegistration(
+  uid: string,
+  payload: {
+    displayName: string;
+    phone?: string;
+    email?: string;
+    authMethod: 'google' | 'phone';
+    state: string;
+    city: string;
+    targetExam: ExamCategory;
+    qualification: string;
+  }
+): Promise<void> {
+  const userPath = `users/${uid}`;
+  const updates: Record<string, unknown> = {
+    displayName: payload.displayName.trim().slice(0, 100),
+    authMethod: payload.authMethod,
+    state: payload.state.trim().slice(0, 80),
+    city: payload.city.trim().slice(0, 80),
+    targetExam: payload.targetExam,
+    qualification: payload.qualification.trim().slice(0, 80),
+    registrationCompleted: true,
+    updatedAt: serverTimestamp(),
+  };
+  if (payload.phone && payload.phone.trim()) {
+    updates.phone = payload.phone.trim().slice(0, 30);
+  }
+  if (payload.authMethod === 'phone' && payload.email && payload.email.trim().length >= 3) {
+    updates.email = payload.email.trim().toLowerCase().slice(0, 200);
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid), updates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 }
 
@@ -283,6 +509,28 @@ export function subscribeToTests(
   );
 }
 
+export function subscribeToPublicTestAttemptCounts(
+  onData: (counts: Record<string, number>) => void
+): Unsubscribe {
+  const q = query(collection(db, 'test_scores'), where('isPublicBenchmark', '==', true));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const counts: Record<string, number> = {};
+      snap.docs.forEach((d) => {
+        const testId = (d.data() as { testId?: string }).testId;
+        if (testId) {
+          counts[testId] = (counts[testId] ?? 0) + 1;
+        }
+      });
+      onData(counts);
+    },
+    () => {
+      onData({});
+    }
+  );
+}
+
 export function subscribeToUserProfile(
   uid: string,
   onData: (profile: UserProfile | null) => void,
@@ -301,6 +549,8 @@ export function subscribeToUserProfile(
         email: data.email ?? '',
         displayName: data.displayName ?? 'Learner',
         photoUrl: data.photoUrl ?? '',
+        phone: data.phone ?? '',
+        notes: data.notes ?? '',
         activePassPlanId: data.activePassPlanId ?? '',
         activePassName: data.activePassName ?? '',
         validUntil:
@@ -308,6 +558,9 @@ export function subscribeToUserProfile(
           ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ??
           null,
         lastPassId: data.lastPassId ?? '',
+        referralCode: data.referralCode ?? '',
+        walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
+        walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
         createdAt: data.createdAt,
         updatedAt: data.updatedAt,
       });
@@ -530,18 +783,126 @@ export async function seedFullPlatformData(): Promise<boolean> {
   }
 }
 
+/**
+ * Replaces the entire exam/subject/test/question catalog cleanly with the
+ * Bank Exam -> SBI Exam -> Clerk Exam hierarchy (preserving users, passes, and plans).
+ */
+export async function resetCatalogToBankHierarchy(): Promise<void> {
+  try {
+    // 1. Delete all questions first (rules require parent test to exist while deleting questions)
+    const existingTestsSnap = await getDocs(collection(db, 'tests'));
+    for (const testDoc of existingTestsSnap.docs) {
+      const qSnap = await getDocs(collection(db, 'tests', testDoc.id, 'questions'));
+      if (!qSnap.empty) {
+        let qBatch = writeBatch(db);
+        let qOps = 0;
+        for (const qDoc of qSnap.docs) {
+          qBatch.delete(qDoc.ref);
+          qOps += 1;
+          if (qOps >= 400) {
+            await qBatch.commit();
+            qBatch = writeBatch(db);
+            qOps = 0;
+          }
+        }
+        if (qOps > 0) await qBatch.commit();
+      }
+    }
+
+    // 2. Delete all existing tests, subjects, and exams
+    const [existingSubjectsSnap, existingExamsSnap] = await Promise.all([
+      getDocs(collection(db, 'subjects')),
+      getDocs(collection(db, 'exams')),
+    ]);
+
+    let delBatch = writeBatch(db);
+    let delOps = 0;
+    const queueDelete = async (ref: ReturnType<typeof doc>) => {
+      delBatch.delete(ref);
+      delOps += 1;
+      if (delOps >= 400) {
+        await delBatch.commit();
+        delBatch = writeBatch(db);
+        delOps = 0;
+      }
+    };
+
+    for (const d of existingTestsSnap.docs) await queueDelete(d.ref);
+    for (const d of existingSubjectsSnap.docs) await queueDelete(d.ref);
+    for (const d of existingExamsSnap.docs) await queueDelete(d.ref);
+    if (delOps > 0) await delBatch.commit();
+
+    // 3. Write fresh Bank Exam -> SBI Exam -> Clerk Exam catalog + updated site_settings
+    const seedBatch = writeBatch(db);
+    seedBatch.set(doc(db, 'site_settings', 'global'), {
+      ...DEFAULT_SITE_SETTINGS,
+      updatedAt: serverTimestamp(),
+    });
+
+    for (const plan of DEFAULT_PASS_PLANS) {
+      const ref = doc(db, 'pass_plans', plan.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        seedBatch.set(ref, { ...plan, updatedAt: serverTimestamp() });
+      }
+    }
+
+    for (const exam of SEED_EXAMS) {
+      seedBatch.set(doc(db, 'exams', exam.id), {
+        ...exam,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const subject of SEED_SUBJECTS) {
+      seedBatch.set(doc(db, 'subjects', subject.id), {
+        ...subject,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const test of SEED_TESTS) {
+      seedBatch.set(doc(db, 'tests', test.id), {
+        ...test,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (let i = 0; i < SEED_QUESTIONS.length; i += 1) {
+      const q = SEED_QUESTIONS[i];
+      seedBatch.set(doc(db, 'tests', q.testId, 'questions', q.id), {
+        ...q,
+        orderIndex: i,
+        isPublished: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await seedBatch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'platform_reset_bank_hierarchy');
+  }
+}
+
 // ============================================================================
 // Exam Session Preparation & Server-Side Grading
 // ============================================================================
 export async function fetchQuestionsForTest(
   test: MockTest,
-  isBootAdmin: boolean
+  isBootAdmin: boolean,
+  previewLimitOnly?: number
 ): Promise<TestQuestion[]> {
   const path = `tests/${test.id}/questions`;
   try {
+    const useFreeSampleFilter =
+      !isBootAdmin && (test.isFreeSample || (typeof previewLimitOnly === 'number' && previewLimitOnly > 0));
     const q = isBootAdmin
       ? collection(db, 'tests', test.id, 'questions')
-      : test.isFreeSample
+      : useFreeSampleFilter
       ? query(
           collection(db, 'tests', test.id, 'questions'),
           where('isPublished', '==', true),
@@ -554,9 +915,13 @@ export async function fetchQuestionsForTest(
           where('testId', '==', test.id)
         );
     const snap = await getDocs(q);
-    return snap.docs
+    const sorted = snap.docs
       .map((d) => d.data() as TestQuestion)
       .sort((a, b) => a.orderIndex - b.orderIndex);
+    if (!isBootAdmin && typeof previewLimitOnly === 'number' && previewLimitOnly > 0) {
+      return sorted.slice(0, previewLimitOnly);
+    }
+    return sorted;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -572,8 +937,10 @@ export async function prepareServerExamSession(
     headers,
     body: JSON.stringify({
       testId: test.id,
+      durationMinutes: test.durationMinutes,
       positiveMarks: test.positiveMarks,
       negativeMarks: test.negativeMarks,
+      expectedCutoff: test.expectedCutoff ?? 0,
       benchmarkAvgScore: test.benchmarkAvgScore,
       benchmarkTopperScore: test.benchmarkTopperScore,
       questions: rawQuestions.map((q) => ({
@@ -616,6 +983,8 @@ export async function gradeExamOnServer(params: {
   test: MockTest;
   answers: Record<string, number>;
   durationSeconds: number;
+  questionTimes?: Record<string, number>;
+  tabSwitches?: number;
   fallbackQuestions: TestQuestion[];
 }): Promise<GradedResult> {
   const peerScores = await fetchTestBenchmarkScores(params.test.id);
@@ -628,11 +997,15 @@ export async function gradeExamOnServer(params: {
       sessionId: params.sessionId,
       answers: params.answers,
       durationSeconds: params.durationSeconds,
+      questionTimes: params.questionTimes ?? {},
+      tabSwitches: params.tabSwitches ?? 0,
       peerScores,
       fallbackConfig: {
         testId: params.test.id,
+        durationMinutes: params.test.durationMinutes,
         positiveMarks: params.test.positiveMarks,
         negativeMarks: params.test.negativeMarks,
+        expectedCutoff: params.test.expectedCutoff ?? 0,
         benchmarkAvgScore: params.test.benchmarkAvgScore,
         benchmarkTopperScore: params.test.benchmarkTopperScore,
         questions: params.fallbackQuestions.map((q) => ({
@@ -717,25 +1090,31 @@ export async function fetchPaymentConfig(): Promise<PaymentConfigResponse> {
 }
 
 export interface CreateOrderResponse {
-  mode: 'razorpay' | 'demo';
+  mode: 'razorpay' | 'demo' | 'free_coupon';
   orderId: string;
   amount: number;
   currency: string;
   keyId: string | null;
   planId: string;
   planName: string;
+  verifiedOriginalInr: number;
+  verifiedCouponDiscountInr: number;
+  verifiedWalletUsedInr: number;
+  verifiedPayableInr: number;
 }
 
-export async function createPaymentOrder(plan: PassPlan): Promise<CreateOrderResponse> {
+export async function createPaymentOrder(
+  plan: PassPlan,
+  options?: { couponId?: string; useWallet?: boolean }
+): Promise<CreateOrderResponse> {
   const headers = await getAuthHeaders();
   const res = await fetch('/api/payments/create-order', {
     method: 'POST',
     headers,
     body: JSON.stringify({
       planId: plan.id,
-      planName: plan.name,
-      priceInr: Math.floor(plan.priceInr),
-      durationDays: Math.floor(plan.durationDays),
+      couponId: options?.couponId || '',
+      useWallet: Boolean(options?.useWallet),
     }),
   });
   if (!res.ok) {
@@ -746,11 +1125,16 @@ export async function createPaymentOrder(plan: PassPlan): Promise<CreateOrderRes
 }
 
 export async function verifyPaymentOrder(payload: {
-  mode: 'razorpay' | 'demo';
+  mode: 'razorpay' | 'demo' | 'free_coupon';
   orderId: string;
   paymentId?: string;
   signature?: string;
-}): Promise<{ verified: boolean; provider: 'razorpay' | 'demo'; orderId: string; paymentId: string }> {
+}): Promise<{
+  verified: boolean;
+  provider: 'razorpay' | 'demo' | 'free_coupon';
+  orderId: string;
+  paymentId: string;
+}> {
   const headers = await getAuthHeaders();
   const res = await fetch('/api/payments/verify', {
     method: 'POST',
@@ -763,7 +1147,7 @@ export async function verifyPaymentOrder(payload: {
   }
   return (await res.json()) as {
     verified: boolean;
-    provider: 'razorpay' | 'demo';
+    provider: 'razorpay' | 'demo' | 'free_coupon';
     orderId: string;
     paymentId: string;
   };
@@ -772,9 +1156,13 @@ export async function verifyPaymentOrder(payload: {
 export async function activatePassInFirestore(params: {
   profile: UserProfile;
   plan: PassPlan;
-  provider: 'razorpay' | 'demo';
+  provider: 'razorpay' | 'demo' | 'free_coupon';
   orderId: string;
   paymentId: string;
+  finalAmountInr?: number;
+  coupon?: CouponCode | null;
+  couponDiscountInr?: number;
+  walletUsedInr?: number;
 }): Promise<PassPurchase> {
   const passId = makeUniqueId('pass');
   const nowMs = Date.now();
@@ -784,13 +1172,48 @@ export async function activatePassInFirestore(params: {
     baseMs + Math.floor(params.plan.durationDays) * 24 * 60 * 60 * 1000
   );
 
-  const passDoc = {
+  const originalAmountInr = Math.floor(params.plan.priceInr);
+  const couponDiscountInr = Math.max(0, Math.floor(params.couponDiscountInr ?? 0));
+  const walletUsedInr = Math.max(0, Math.floor(params.walletUsedInr ?? 0));
+  const amountInr =
+    typeof params.finalAmountInr === 'number'
+      ? Math.max(0, Math.min(originalAmountInr, Math.floor(params.finalAmountInr)))
+      : Math.max(0, originalAmountInr - couponDiscountInr - walletUsedInr);
+
+  const hasVerifiedCoupon = Boolean(params.coupon && couponDiscountInr > 0);
+  const planAllowedCategories: ExamCategory[] = Array.isArray(params.plan.allowedCategories)
+    ? params.plan.allowedCategories
+    : [];
+  const planScopeLabel = (
+    params.plan.scopeLabel ||
+    (planAllowedCategories.length === 0 ? 'All Competitive Exams' : planAllowedCategories.join(', '))
+  ).slice(0, 80);
+
+  const isExistingPassStillActive = existingExpiryMs > nowMs;
+  const existingCategories =
+    isExistingPassStillActive && Array.isArray(params.profile.enrolledCategories)
+      ? params.profile.enrolledCategories
+      : [];
+  const nextHasAllAccess =
+    planAllowedCategories.length === 0
+      ? true
+      : Boolean(isExistingPassStillActive && params.profile.hasAllAccessPass === true);
+  const nextEnrolledCategories: ExamCategory[] = Array.from(
+    new Set([...existingCategories, ...planAllowedCategories])
+  );
+
+  const passDoc: Record<string, unknown> = {
     id: passId,
     userId: params.profile.uid,
-    userEmail: params.profile.email.slice(0, 200),
+    userEmail: (params.profile.email || params.profile.phone || '').slice(0, 200),
     planId: params.plan.id,
     planName: params.plan.name.slice(0, 100),
-    amountInr: Math.floor(params.plan.priceInr),
+    allowedCategories: planAllowedCategories,
+    scopeLabel: planScopeLabel,
+    amountInr,
+    originalAmountInr,
+    couponDiscountInr,
+    walletUsedInr,
     durationDays: Math.floor(params.plan.durationDays),
     paymentProvider: params.provider,
     razorpayOrderId: params.orderId.slice(0, 128),
@@ -800,21 +1223,59 @@ export async function activatePassInFirestore(params: {
     validUntil,
   };
 
+  if (hasVerifiedCoupon && params.coupon) {
+    passDoc.couponId = params.coupon.id.slice(0, 128);
+    passDoc.couponCode = params.coupon.code.trim().toUpperCase().slice(0, 40);
+  }
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'passes', passId), passDoc);
-    batch.update(doc(db, 'users', params.profile.uid), {
+
+    const userUpdates: Record<string, unknown> = {
       activePassPlanId: params.plan.id,
       activePassName: params.plan.name.slice(0, 100),
       validUntil,
       lastPassId: passId,
+      enrolledCategories: nextEnrolledCategories,
+      hasAllAccessPass: nextHasAllAccess,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (walletUsedInr > 0) {
+      userUpdates.walletSpentInr = increment(walletUsedInr);
+    }
+    batch.update(doc(db, 'users', params.profile.uid), userUpdates);
+
+    if (hasVerifiedCoupon && params.coupon) {
+      batch.update(doc(db, 'coupons', params.coupon.id), {
+        usedCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     await batch.commit();
 
     return {
-      ...passDoc,
+      id: passId,
+      userId: params.profile.uid,
+      userEmail: (params.profile.email || params.profile.phone || '').slice(0, 200),
+      planId: params.plan.id,
+      planName: params.plan.name.slice(0, 100),
+      allowedCategories: planAllowedCategories,
+      scopeLabel: planScopeLabel,
+      amountInr,
+      originalAmountInr,
+      couponId: hasVerifiedCoupon && params.coupon ? params.coupon.id : undefined,
+      couponCode: hasVerifiedCoupon && params.coupon ? params.coupon.code : undefined,
+      couponDiscountInr,
+      walletUsedInr,
+      durationDays: Math.floor(params.plan.durationDays),
+      paymentProvider: params.provider,
+      razorpayOrderId: params.orderId.slice(0, 128),
+      razorpayPaymentId: params.paymentId.slice(0, 128),
+      status: 'active',
       purchasedAt: Timestamp.fromMillis(nowMs),
+      validUntil,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `passes/${passId}`);
@@ -840,16 +1301,80 @@ export function loadRazorpayCheckoutScript(): Promise<boolean> {
 // Admin CRUD: Site Settings, Pass Plans, Exams, Subjects, Tests, Questions, Users
 // ============================================================================
 export async function saveSiteSettings(settings: Omit<SiteSettings, 'updatedAt'>): Promise<void> {
+  const cleanFaqs: ChatbotFaqItem[] = (settings.chatbotFaqs ?? DEFAULT_CHATBOT_FAQS)
+    .slice(0, 40)
+    .map((item, idx) => ({
+      id: (item.id || `query_${idx + 1}`).trim().slice(0, 80),
+      question: item.question.trim().slice(0, 200),
+      keywords: [],
+      answer: '',
+      isActive: Boolean(item.isActive),
+    }))
+    .filter((item) => item.question.length >= 2);
+
   try {
     await setDoc(doc(db, 'site_settings', 'global'), {
       siteTitle: settings.siteTitle.trim().slice(0, LIMITS.siteTitleMax),
+      domain: (settings.domain || 'scorevault.in').trim().slice(0, 100),
       heroHeadline: settings.heroHeadline.trim().slice(0, LIMITS.heroHeadlineMax),
       heroSubtitle: settings.heroSubtitle.trim().slice(0, LIMITS.heroSubtitleMax),
       announcementText: settings.announcementText.trim().slice(0, LIMITS.announcementMax),
       showAnnouncement: Boolean(settings.showAnnouncement),
       freeTrialLimit: Math.max(0, Math.min(50, Math.floor(settings.freeTrialLimit))),
       maintenanceMode: Boolean(settings.maintenanceMode),
+      dailyQuizTestId: (settings.dailyQuizTestId || '').trim().slice(0, 128),
+      dailyQuizTitle: (settings.dailyQuizTitle || 'Daily 10-Min Free Banking Dose')
+        .trim()
+        .slice(0, 120),
+      chatbotEnabled: settings.chatbotEnabled !== false,
+      chatbotWelcome: '',
+      supportPhone: (settings.supportPhone ?? DEFAULT_SITE_SETTINGS.supportPhone ?? '')
+        .trim()
+        .slice(0, 40),
+      supportEmail: (settings.supportEmail ?? DEFAULT_SITE_SETTINGS.supportEmail ?? '')
+        .trim()
+        .slice(0, 120),
+      supportHours: (settings.supportHours ?? DEFAULT_SITE_SETTINGS.supportHours ?? '')
+        .trim()
+        .slice(0, 120),
+      chatbotFaqs: cleanFaqs,
+      referralEnabled: settings.referralEnabled !== false,
+      referralReferrerRewardInr: Math.max(
+        0,
+        Math.min(
+          5000,
+          Math.floor(
+            settings.referralReferrerRewardInr ??
+              DEFAULT_SITE_SETTINGS.referralReferrerRewardInr ??
+              30
+          )
+        )
+      ),
+      referralFriendRewardInr: Math.max(
+        0,
+        Math.min(
+          5000,
+          Math.floor(
+            settings.referralFriendRewardInr ??
+              DEFAULT_SITE_SETTINGS.referralFriendRewardInr ??
+              20
+          )
+        )
+      ),
+      referralShareMessage: (
+        settings.referralShareMessage ??
+        DEFAULT_SITE_SETTINGS.referralShareMessage ??
+        ''
+      )
+        .trim()
+        .slice(0, 260),
       updatedAt: serverTimestamp(),
+    });
+    void logAdminActivity({
+      action: 'Updated site settings',
+      category: 'manage_appearance',
+      targetLabel: settings.siteTitle || 'Global Settings',
+      details: `Refer & Earn: ₹${settings.referralReferrerRewardInr ?? 30} / ₹${settings.referralFriendRewardInr ?? 20}`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'site_settings/global');
@@ -859,11 +1384,16 @@ export async function saveSiteSettings(settings: Omit<SiteSettings, 'updatedAt'>
 export async function upsertPassPlan(
   plan: Omit<PassPlan, 'id' | 'updatedAt'> & { id?: string }
 ): Promise<string> {
+  const isNew = !plan.id;
   const planId = plan.id?.trim() || makeSlugId(plan.name, 'plan');
   const highlights = plan.highlights
     .map((h) => h.trim().slice(0, 160))
     .filter(Boolean)
     .slice(0, 8);
+  const allowedCategories: ExamCategory[] = Array.isArray(plan.allowedCategories)
+    ? Array.from(new Set(plan.allowedCategories))
+    : [];
+  const scopeLabel = (plan.scopeLabel || '').trim().slice(0, 80);
   try {
     await setDoc(doc(db, 'pass_plans', planId), {
       id: planId,
@@ -871,11 +1401,19 @@ export async function upsertPassPlan(
       description: plan.description.trim().slice(0, LIMITS.planDescMax),
       priceInr: Math.max(1, Math.min(100000, Math.floor(plan.priceInr))),
       durationDays: Math.max(1, Math.min(3650, Math.floor(plan.durationDays))),
+      allowedCategories,
+      scopeLabel,
       isActive: Boolean(plan.isActive),
       isPopular: Boolean(plan.isPopular),
       sortOrder: Math.max(0, Math.min(1000, Math.floor(plan.sortOrder))),
       highlights: highlights.length > 0 ? highlights : ['Unlimited mock tests across all exams'],
       updatedAt: serverTimestamp(),
+    });
+    void logAdminActivity({
+      action: isNew ? 'Created pass plan' : 'Updated pass plan',
+      category: 'manage_plans',
+      targetLabel: plan.name,
+      details: `₹${Math.floor(plan.priceInr)} · ${Math.floor(plan.durationDays)} days · ${allowedCategories.length === 0 ? 'All Exams' : allowedCategories.join(', ')}`,
     });
     return planId;
   } catch (error) {
@@ -886,25 +1424,42 @@ export async function upsertPassPlan(
 export async function deletePassPlan(planId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'pass_plans', planId));
+    void logAdminActivity({
+      action: 'Deleted pass plan',
+      category: 'manage_plans',
+      targetLabel: planId,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `pass_plans/${planId}`);
   }
 }
 
 export async function upsertExam(
-  input: Omit<Exam, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  input: Omit<Exam, 'id' | 'createdAt' | 'updatedAt'> & {
+    id?: string;
+    parentId?: string;
+    nodeType?: ExamNodeType;
+    category?: ExamCategory;
+  }
 ): Promise<string> {
   const isNew = !input.id;
   const examId = input.id || makeSlugId(input.shortCode || input.name, 'exam');
+  const safeParentId =
+    input.parentId && input.parentId.trim() !== examId ? input.parentId.trim().slice(0, 128) : '';
+  const safeNodeType: ExamNodeType = input.nodeType || (safeParentId ? 'exam' : 'category');
+  const safeCategory: ExamCategory = input.category || 'banking';
   try {
     if (isNew) {
       await setDoc(doc(db, 'exams', examId), {
         id: examId,
+        parentId: safeParentId,
+        nodeType: safeNodeType,
         name: input.name.trim().slice(0, LIMITS.examNameMax),
         shortCode: input.shortCode.trim().toUpperCase().slice(0, LIMITS.examCodeMax),
         description: input.description.trim().slice(0, LIMITS.examDescMax),
         badgeText: input.badgeText.trim().slice(0, 40),
-        coverKey: input.coverKey || 'motif_general',
+        coverKey: input.coverKey || 'economics_finance',
+        category: safeCategory,
         isActive: Boolean(input.isActive),
         sortOrder: Math.max(0, Math.min(1000, Math.floor(input.sortOrder))),
         createdAt: serverTimestamp(),
@@ -912,16 +1467,25 @@ export async function upsertExam(
       });
     } else {
       await updateDoc(doc(db, 'exams', examId), {
+        parentId: safeParentId,
+        nodeType: safeNodeType,
         name: input.name.trim().slice(0, LIMITS.examNameMax),
         shortCode: input.shortCode.trim().toUpperCase().slice(0, LIMITS.examCodeMax),
         description: input.description.trim().slice(0, LIMITS.examDescMax),
         badgeText: input.badgeText.trim().slice(0, 40),
-        coverKey: input.coverKey || 'motif_general',
+        coverKey: input.coverKey || 'economics_finance',
+        category: safeCategory,
         isActive: Boolean(input.isActive),
         sortOrder: Math.max(0, Math.min(1000, Math.floor(input.sortOrder))),
         updatedAt: serverTimestamp(),
       });
     }
+    void logAdminActivity({
+      action: isNew ? 'Created exam node' : 'Updated exam node',
+      category: 'manage_curriculum',
+      targetLabel: input.name,
+      details: `${safeNodeType} (${input.shortCode.toUpperCase()})`,
+    });
     return examId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `exams/${examId}`);
@@ -933,6 +1497,57 @@ export async function deleteExam(examId: string): Promise<void> {
     await deleteDoc(doc(db, 'exams', examId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `exams/${examId}`);
+  }
+}
+
+/**
+ * Deletes an exam node along with all descendant sub-exams, subjects, tests, and questions.
+ */
+export async function deleteExamCascade(
+  examId: string,
+  allExams: Exam[],
+  allSubjects: Subject[],
+  allTests: MockTest[]
+): Promise<void> {
+  const toDeleteExamIds = new Set<string>([examId]);
+  const queue = [examId];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    for (const ex of allExams) {
+      if ((ex.parentId || '') === curr && !toDeleteExamIds.has(ex.id)) {
+        toDeleteExamIds.add(ex.id);
+        queue.push(ex.id);
+      }
+    }
+  }
+
+  const testsToRemove = allTests.filter((t) => toDeleteExamIds.has(t.examId));
+  const subjectsToRemove = allSubjects.filter((s) => toDeleteExamIds.has(s.examId));
+
+  try {
+    // Delete questions first while parent tests still exist
+    for (const test of testsToRemove) {
+      const qSnap = await getDocs(collection(db, 'tests', test.id, 'questions'));
+      if (!qSnap.empty) {
+        const qBatch = writeBatch(db);
+        qSnap.docs.forEach((d) => qBatch.delete(d.ref));
+        await qBatch.commit();
+      }
+    }
+
+    const batch = writeBatch(db);
+    testsToRemove.forEach((t) => batch.delete(doc(db, 'tests', t.id)));
+    subjectsToRemove.forEach((s) => batch.delete(doc(db, 'subjects', s.id)));
+    toDeleteExamIds.forEach((id) => batch.delete(doc(db, 'exams', id)));
+    await batch.commit();
+    void logAdminActivity({
+      action: 'Deleted exam hierarchy',
+      category: 'manage_curriculum',
+      targetLabel: examId,
+      details: `Removed ${toDeleteExamIds.size} exam node(s) & ${testsToRemove.length} test(s)`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `exams/${examId}/cascade`);
   }
 }
 
@@ -983,12 +1598,17 @@ export interface UpsertTestInput {
   description: string;
   testType: TestType;
   sectionLabel: string;
+  topicLabel?: string;
   durationMinutes: number;
   positiveMarks: number;
   negativeMarks: number;
   questionCount?: number;
   isFreeSample: boolean;
+  freePreviewCount?: number;
+  isDailyDose?: boolean;
   isPublished: boolean;
+  expectedCutoff?: number;
+  sectionalTimers?: SectionTimerConfig[];
   benchmarkAvgScore: number;
   benchmarkTopperScore: number;
 }
@@ -997,6 +1617,19 @@ export async function upsertTest(input: UpsertTestInput): Promise<string> {
   const isNew = !input.id;
   const testId = input.id || makeSlugId(input.title, 'test');
 
+  const cleanTimers = (input.sectionalTimers || [])
+    .filter((s) => s.section.trim().length > 0 && Number(s.durationMinutes) > 0)
+    .slice(0, 12)
+    .map((s) => ({
+      section: s.section.trim().slice(0, 48),
+      durationMinutes: Math.max(1, Math.min(180, Math.floor(Number(s.durationMinutes)))),
+    }));
+
+  const isFullyFree = Boolean(input.isFreeSample || input.isDailyDose);
+  const freePreviewCount = isFullyFree
+    ? 0
+    : Math.max(0, Math.min(100, Math.floor(Number(input.freePreviewCount ?? 0))));
+
   const payload = {
     examId: input.examId,
     subjectId: input.subjectId || '',
@@ -1004,11 +1637,16 @@ export async function upsertTest(input: UpsertTestInput): Promise<string> {
     description: input.description.trim().slice(0, LIMITS.testDescMax),
     testType: input.testType,
     sectionLabel: input.sectionLabel.trim().slice(0, 80),
+    topicLabel: (input.topicLabel || '').trim().slice(0, 100),
     durationMinutes: Math.max(1, Math.min(360, Math.floor(input.durationMinutes))),
     positiveMarks: Math.max(0.25, Math.min(100, Number(input.positiveMarks) || 1)),
     negativeMarks: Math.max(0, Math.min(100, Number(input.negativeMarks) || 0)),
-    isFreeSample: Boolean(input.isFreeSample),
+    isFreeSample: isFullyFree,
+    freePreviewCount,
+    isDailyDose: Boolean(input.isDailyDose),
     isPublished: Boolean(input.isPublished),
+    expectedCutoff: Math.max(0, Math.min(10000, Number(input.expectedCutoff) || 0)),
+    sectionalTimers: cleanTimers,
     benchmarkAvgScore: Math.max(0, Math.min(10000, Number(input.benchmarkAvgScore) || 0)),
     benchmarkTopperScore: Math.max(0, Math.min(10000, Number(input.benchmarkTopperScore) || 0)),
   };
@@ -1029,13 +1667,19 @@ export async function upsertTest(input: UpsertTestInput): Promise<string> {
         updatedAt: serverTimestamp(),
       });
 
-      // Keep child questions' isFreeSample flag synchronized with test Free/Paid setting
+      // Keep child questions' isFreeSample flag synchronized with test Free/Paid + freePreviewCount setting
       const existingQs = await getDocs(collection(db, 'tests', testId, 'questions'));
-      existingQs.docs.forEach((qDoc) => {
+      const sortedDocs = [...existingQs.docs].sort(
+        (a, b) =>
+          ((a.data() as TestQuestion).orderIndex ?? 0) -
+          ((b.data() as TestQuestion).orderIndex ?? 0)
+      );
+      sortedDocs.forEach((qDoc, idx) => {
         const qData = qDoc.data() as TestQuestion;
-        if (qData.isFreeSample !== payload.isFreeSample || qData.examId !== payload.examId) {
+        const shouldBeFree = isFullyFree || idx < freePreviewCount;
+        if (qData.isFreeSample !== shouldBeFree || qData.examId !== payload.examId) {
           batch.update(qDoc.ref, {
-            isFreeSample: payload.isFreeSample,
+            isFreeSample: shouldBeFree,
             examId: payload.examId,
             subjectId: payload.subjectId,
             updatedAt: serverTimestamp(),
@@ -1045,16 +1689,86 @@ export async function upsertTest(input: UpsertTestInput): Promise<string> {
 
       await batch.commit();
     }
+    void logAdminActivity({
+      action: isNew ? 'Created mock test' : 'Updated mock test',
+      category: 'manage_curriculum',
+      targetLabel: payload.title,
+      details: isFullyFree
+        ? 'Free Sample Test'
+        : freePreviewCount > 0
+        ? `Paid Test · ${freePreviewCount} free preview Q(s)`
+        : 'Paid Pass-Only Test',
+    });
     return testId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `tests/${testId}`);
   }
 }
 
+/**
+ * Updates how many initial questions on a paid test are unlocked for free attempts.
+ * Remaining questions stay locked on the server & client until the user buys a Pass.
+ * Usable by admins with either `manage_curriculum` or `manage_questions` permission.
+ */
+export async function updateTestFreePreviewCount(
+  test: MockTest,
+  nextCount: number
+): Promise<number> {
+  const safeCount = test.isFreeSample
+    ? 0
+    : Math.max(0, Math.min(100, Math.floor(Number(nextCount) || 0)));
+
+  try {
+    const qSnap = await getDocs(collection(db, 'tests', test.id, 'questions'));
+    const sortedDocs = [...qSnap.docs].sort(
+      (a, b) =>
+        ((a.data() as TestQuestion).orderIndex ?? 0) -
+        ((b.data() as TestQuestion).orderIndex ?? 0)
+    );
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'tests', test.id), {
+      freePreviewCount: safeCount,
+      updatedAt: serverTimestamp(),
+    });
+
+    sortedDocs.forEach((qDoc, idx) => {
+      const qData = qDoc.data() as TestQuestion;
+      const shouldBeFree = Boolean(test.isFreeSample || idx < safeCount);
+      if (qData.isFreeSample !== shouldBeFree) {
+        batch.update(qDoc.ref, {
+          isFreeSample: shouldBeFree,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    await batch.commit();
+    void logAdminActivity({
+      action: 'Updated free preview limit',
+      category: 'manage_questions',
+      targetLabel: test.title,
+      details:
+        safeCount === 0
+          ? 'Locked all questions (Pass required)'
+          : `First ${safeCount} question(s) free · remaining locked until Pass`,
+    });
+    return safeCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `tests/${test.id}/freePreviewCount`);
+  }
+}
+
 export async function duplicateTest(source: MockTest): Promise<string> {
   const newTestId = makeSlugId(`${source.title}_copy`, 'test');
+  const previewCount = source.isFreeSample ? 0 : Math.max(0, Math.floor(source.freePreviewCount ?? 0));
   try {
     const questionsSnap = await getDocs(collection(db, 'tests', source.id, 'questions'));
+    const sortedDocs = [...questionsSnap.docs].sort(
+      (a, b) =>
+        ((a.data() as TestQuestion).orderIndex ?? 0) -
+        ((b.data() as TestQuestion).orderIndex ?? 0)
+    );
     const batch = writeBatch(db);
 
     batch.set(doc(db, 'tests', newTestId), {
@@ -1065,19 +1779,24 @@ export async function duplicateTest(source: MockTest): Promise<string> {
       description: source.description,
       testType: source.testType,
       sectionLabel: source.sectionLabel,
+      topicLabel: source.topicLabel || '',
       durationMinutes: source.durationMinutes,
       positiveMarks: source.positiveMarks,
       negativeMarks: source.negativeMarks,
-      questionCount: questionsSnap.size,
+      questionCount: sortedDocs.length,
       isFreeSample: source.isFreeSample,
+      freePreviewCount: previewCount,
+      isDailyDose: Boolean(source.isDailyDose),
       isPublished: false,
+      expectedCutoff: source.expectedCutoff ?? 0,
+      sectionalTimers: source.sectionalTimers ?? [],
       benchmarkAvgScore: source.benchmarkAvgScore,
       benchmarkTopperScore: source.benchmarkTopperScore,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
-    questionsSnap.docs.forEach((qDoc, idx) => {
+    sortedDocs.forEach((qDoc, idx) => {
       const q = qDoc.data() as TestQuestion;
       const newQId = makeUniqueId('q');
       batch.set(doc(db, 'tests', newTestId, 'questions', newQId), {
@@ -1091,7 +1810,7 @@ export async function duplicateTest(source: MockTest): Promise<string> {
         correctIndex: q.correctIndex,
         explanation: q.explanation,
         orderIndex: idx,
-        isFreeSample: source.isFreeSample,
+        isFreeSample: Boolean(source.isFreeSample || idx < previewCount),
         isPublished: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1099,6 +1818,11 @@ export async function duplicateTest(source: MockTest): Promise<string> {
     });
 
     await batch.commit();
+    void logAdminActivity({
+      action: 'Duplicated mock test',
+      category: 'manage_curriculum',
+      targetLabel: `${source.title} (Copy)`,
+    });
     return newTestId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `tests/${newTestId}`);
@@ -1112,6 +1836,12 @@ export async function deleteTestWithQuestions(testId: string): Promise<void> {
     qSnap.docs.forEach((d) => batch.delete(d.ref));
     batch.delete(doc(db, 'tests', testId));
     await batch.commit();
+    void logAdminActivity({
+      action: 'Deleted mock test',
+      category: 'manage_curriculum',
+      targetLabel: testId,
+      details: `Removed ${qSnap.size} question(s)`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `tests/${testId}`);
   }
@@ -1131,6 +1861,11 @@ export async function bulkUpdateTestPublish(
       });
     });
     await batch.commit();
+    void logAdminActivity({
+      action: isPublished ? 'Bulk published tests' : 'Bulk unpublished tests',
+      category: 'manage_curriculum',
+      targetLabel: `${testIds.length} test(s)`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, 'tests/bulk');
   }
@@ -1155,6 +1890,10 @@ export async function addQuestionToTest(
     throw new Error('All 4 options are required.');
   }
 
+  const previewLimit = Math.max(0, Math.floor(test.freePreviewCount ?? 0));
+  const safeOrderIdx = Math.max(0, Math.min(1000, Math.floor(currentCount)));
+  const isFreeQuestion = Boolean(test.isFreeSample || safeOrderIdx < previewLimit);
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'tests', test.id, 'questions', questionId), {
@@ -1167,8 +1906,8 @@ export async function addQuestionToTest(
       options,
       correctIndex: Math.max(0, Math.min(3, Math.floor(input.correctIndex))),
       explanation: input.explanation.trim().slice(0, LIMITS.explanationMax),
-      orderIndex: Math.max(0, Math.min(1000, Math.floor(currentCount))),
-      isFreeSample: test.isFreeSample,
+      orderIndex: safeOrderIdx,
+      isFreeSample: isFreeQuestion,
       isPublished: true,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1180,6 +1919,12 @@ export async function addQuestionToTest(
     });
 
     await batch.commit();
+    void logAdminActivity({
+      action: 'Added question',
+      category: 'manage_questions',
+      targetLabel: test.title,
+      details: input.topic || 'General',
+    });
     return questionId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `tests/${test.id}/questions/${questionId}`);
@@ -1201,8 +1946,13 @@ export async function updateQuestionInTest(
       options,
       correctIndex: Math.max(0, Math.min(3, Math.floor(input.correctIndex))),
       explanation: input.explanation.trim().slice(0, LIMITS.explanationMax),
-      isFreeSample: test.isFreeSample,
       updatedAt: serverTimestamp(),
+    });
+    void logAdminActivity({
+      action: 'Edited question',
+      category: 'manage_questions',
+      targetLabel: test.title,
+      details: input.topic || questionId,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `tests/${test.id}/questions/${questionId}`);
@@ -1222,6 +1972,12 @@ export async function deleteQuestionFromTest(
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
+    void logAdminActivity({
+      action: 'Deleted question',
+      category: 'manage_questions',
+      targetLabel: test.title,
+      details: questionId,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `tests/${test.id}/questions/${questionId}`);
   }
@@ -1358,6 +2114,7 @@ export async function bulkImportQuestions(
       const currentIdx = countsByTest.get(row.testId) ?? test.questionCount;
       const qId = makeUniqueId('q');
 
+      const previewLimit = Math.max(0, Math.floor(test.freePreviewCount ?? 0));
       batch.set(doc(db, 'tests', test.id, 'questions', qId), {
         id: qId,
         testId: test.id,
@@ -1369,7 +2126,7 @@ export async function bulkImportQuestions(
         correctIndex: row.correctIndex,
         explanation: row.explanation,
         orderIndex: currentIdx,
-        isFreeSample: test.isFreeSample,
+        isFreeSample: Boolean(test.isFreeSample || currentIdx < previewLimit),
         isPublished: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1386,6 +2143,11 @@ export async function bulkImportQuestions(
     }
 
     await batch.commit();
+    void logAdminActivity({
+      action: 'Bulk imported questions',
+      category: 'manage_questions',
+      targetLabel: `${validRows.length} question(s)`,
+    });
     return validRows.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'tests/csv_import');
@@ -1432,6 +2194,12 @@ export async function adminGrantOrExtendPass(params: {
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
+    void logAdminActivity({
+      action: 'Granted / extended pass',
+      category: 'manage_users',
+      targetLabel: params.targetUser.email,
+      details: `${params.planName} (+${Math.floor(params.daysToAdd)} days)`,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${params.targetUser.uid}`);
   }
@@ -1446,7 +2214,1638 @@ export async function adminRevokeUserPass(targetUser: UserProfile): Promise<void
       lastPassId: '',
       updatedAt: serverTimestamp(),
     });
+    void logAdminActivity({
+      action: 'Revoked user pass',
+      category: 'manage_users',
+      targetLabel: targetUser.email,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${targetUser.uid}`);
   }
 }
+
+export async function adminCreateUserAccount(params: {
+  displayName: string;
+  email: string;
+  phone?: string;
+  notes?: string;
+  plan?: PassPlan | null;
+  customDays?: number;
+}): Promise<string> {
+  const uid = makeSlugId(params.email.split('@')[0] || params.displayName, 'usr');
+  const nowMs = Date.now();
+  const days = params.plan
+    ? params.plan.durationDays
+    : params.customDays && params.customDays > 0
+    ? Math.floor(params.customDays)
+    : 0;
+  const validUntil = days > 0 ? Timestamp.fromMillis(nowMs + days * 24 * 60 * 60 * 1000) : null;
+  const planId = params.plan ? params.plan.id : days > 0 ? `admin_custom_${days}d` : '';
+  const planName = params.plan
+    ? params.plan.name
+    : days > 0
+    ? `Admin Pass (${days}-Day)`
+    : '';
+  const passId = days > 0 ? makeUniqueId('grant') : '';
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', uid), {
+      uid,
+      email: params.email.trim().toLowerCase().slice(0, 200),
+      displayName: params.displayName.trim().slice(0, 100),
+      photoUrl: '',
+      phone: (params.phone || '').trim().slice(0, 30),
+      notes: (params.notes || '').trim().slice(0, 300),
+      activePassPlanId: planId.slice(0, 128),
+      activePassName: planName.slice(0, 100),
+      validUntil,
+      lastPassId: passId.slice(0, 128),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (days > 0 && validUntil && passId) {
+      batch.set(doc(db, 'passes', passId), {
+        id: passId,
+        userId: uid,
+        userEmail: params.email.trim().toLowerCase().slice(0, 200),
+        planId: planId.slice(0, 128),
+        planName: planName.slice(0, 100),
+        amountInr: 0,
+        durationDays: days,
+        paymentProvider: 'admin_grant',
+        razorpayOrderId: '',
+        razorpayPaymentId: '',
+        status: 'active',
+        purchasedAt: serverTimestamp(),
+        validUntil,
+      });
+    }
+
+    await batch.commit();
+    return uid;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
+  }
+}
+
+export async function adminUpdateUserAccount(params: {
+  targetUser: UserProfile;
+  displayName: string;
+  email: string;
+  phone: string;
+  notes: string;
+  passMode: 'keep' | 'free' | 'plan' | 'custom_date';
+  plan?: PassPlan | null;
+  customExpiryIso?: string;
+}): Promise<void> {
+  const updates: Record<string, unknown> = {
+    displayName: params.displayName.trim().slice(0, 100),
+    email: params.email.trim().toLowerCase().slice(0, 200),
+    phone: params.phone.trim().slice(0, 30),
+    notes: params.notes.trim().slice(0, 300),
+    updatedAt: serverTimestamp(),
+  };
+
+  let newPassDoc: {
+    passId: string;
+    planId: string;
+    planName: string;
+    durationDays: number;
+    validUntil: Timestamp;
+  } | null = null;
+
+  if (params.passMode === 'free') {
+    updates.activePassPlanId = '';
+    updates.activePassName = '';
+    updates.validUntil = null;
+    updates.lastPassId = '';
+  } else if (params.passMode === 'plan' && params.plan) {
+    const passId = makeUniqueId('grant');
+    const validUntil = Timestamp.fromMillis(
+      Date.now() + Math.max(1, Math.floor(params.plan.durationDays)) * 24 * 60 * 60 * 1000
+    );
+    updates.activePassPlanId = params.plan.id.slice(0, 128);
+    updates.activePassName = params.plan.name.slice(0, 100);
+    updates.validUntil = validUntil;
+    updates.lastPassId = passId;
+    newPassDoc = {
+      passId,
+      planId: params.plan.id,
+      planName: params.plan.name,
+      durationDays: Math.max(1, Math.floor(params.plan.durationDays)),
+      validUntil,
+    };
+  } else if (params.passMode === 'custom_date' && params.customExpiryIso) {
+    const parsedMs = new Date(`${params.customExpiryIso}T23:59:59`).getTime();
+    if (Number.isFinite(parsedMs) && parsedMs > Date.now()) {
+      const validUntil = Timestamp.fromMillis(parsedMs);
+      const days = Math.max(1, Math.ceil((parsedMs - Date.now()) / (24 * 60 * 60 * 1000)));
+      const passId = makeUniqueId('grant');
+      const planId = params.targetUser.activePassPlanId || `admin_custom_${days}d`;
+      const planName = params.targetUser.activePassName || `Custom Pass (${days}-Day)`;
+      updates.activePassPlanId = planId.slice(0, 128);
+      updates.activePassName = planName.slice(0, 100);
+      updates.validUntil = validUntil;
+      updates.lastPassId = passId;
+      newPassDoc = {
+        passId,
+        planId,
+        planName,
+        durationDays: days,
+        validUntil,
+      };
+    }
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', params.targetUser.uid), updates);
+    if (newPassDoc) {
+      batch.set(doc(db, 'passes', newPassDoc.passId), {
+        id: newPassDoc.passId,
+        userId: params.targetUser.uid,
+        userEmail: params.email.trim().toLowerCase().slice(0, 200),
+        planId: newPassDoc.planId.slice(0, 128),
+        planName: newPassDoc.planName.slice(0, 100),
+        amountInr: 0,
+        durationDays: newPassDoc.durationDays,
+        paymentProvider: 'admin_grant',
+        razorpayOrderId: '',
+        razorpayPaymentId: '',
+        status: 'active',
+        purchasedAt: serverTimestamp(),
+        validUntil: newPassDoc.validUntil,
+      });
+    }
+    await batch.commit();
+    void logAdminActivity({
+      action: 'Updated user account',
+      category: 'manage_users',
+      targetLabel: params.email,
+      details: `Pass mode: ${params.passMode}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${params.targetUser.uid}`);
+  }
+}
+
+export async function adminDeleteUserAccount(targetUser: UserProfile): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', targetUser.uid));
+    void logAdminActivity({
+      action: 'Deleted user account',
+      category: 'manage_users',
+      targetLabel: targetUser.email,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${targetUser.uid}`);
+  }
+}
+
+// ============================================================================
+// Admin Gemini AI Latest-UPSC-Trend Question Generator
+// ============================================================================
+export async function generateAiQuestions(params: {
+  examName: string;
+  subjectName: string;
+  topic: string;
+  count: number;
+  difficulty: 'moderate' | 'upsc_prelims' | 'hard';
+}): Promise<GeneratedDraftQuestion[]> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/admin/generate-questions', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'AI question generation failed.');
+  }
+  const data = (await res.json()) as { questions: GeneratedDraftQuestion[] };
+  return data.questions || [];
+}
+
+export async function publishGeneratedQuestions(
+  test: MockTest,
+  drafts: GeneratedDraftQuestion[]
+): Promise<number> {
+  if (drafts.length === 0) return 0;
+  try {
+    const existingSnap = await getDocs(collection(db, 'tests', test.id, 'questions'));
+    let idx = existingSnap.size;
+    const batch = writeBatch(db);
+
+    const previewLimit = Math.max(0, Math.floor(test.freePreviewCount ?? 0));
+    for (const q of drafts) {
+      const qId = makeUniqueId('aiq');
+      batch.set(doc(db, 'tests', test.id, 'questions', qId), {
+        id: qId,
+        testId: test.id,
+        examId: test.examId,
+        subjectId: test.subjectId || '',
+        topic: (q.topic || 'General').trim().slice(0, LIMITS.topicMax),
+        prompt: q.prompt.trim().slice(0, LIMITS.promptMax),
+        options: q.options.map((o) => o.trim().slice(0, LIMITS.optionMax)),
+        correctIndex: Math.max(0, Math.min(3, Math.floor(q.correctIndex))),
+        explanation: q.explanation.trim().slice(0, LIMITS.explanationMax),
+        orderIndex: idx,
+        isFreeSample: Boolean(test.isFreeSample || test.isDailyDose || idx < previewLimit),
+        isPublished: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      idx += 1;
+    }
+
+    batch.update(doc(db, 'tests', test.id), {
+      questionCount: Math.min(500, idx),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    void logAdminActivity({
+      action: 'Published AI questions',
+      category: 'manage_questions',
+      targetLabel: test.title,
+      details: `${drafts.length} AI question(s)`,
+    });
+    return drafts.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `tests/${test.id}/ai_publish`);
+  }
+}
+
+// ============================================================================
+// Coupon Codes: Live Subscriptions, Validation & Admin CRUD
+// ============================================================================
+export function subscribeToCoupons(
+  includeInactive: boolean,
+  onData: (coupons: CouponCode[]) => void
+): Unsubscribe {
+  const ref = includeInactive
+    ? collection(db, 'coupons')
+    : query(collection(db, 'coupons'), where('isActive', '==', true));
+
+  return onSnapshot(
+    ref,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as CouponCode)
+        .sort((a, b) => {
+          const at = a.updatedAt?.toMillis() ?? 0;
+          const bt = b.updatedAt?.toMillis() ?? 0;
+          return bt - at;
+        });
+      onData(list);
+    },
+    (error) => {
+      console.warn('Coupons subscription notice:', error.message);
+      onData([]);
+    }
+  );
+}
+
+export function evaluateCouponForOrder(
+  coupon: CouponCode,
+  orderAmountInr: number
+): { valid: boolean; discountInr: number; reason?: string } {
+  if (!coupon.isActive) {
+    return { valid: false, discountInr: 0, reason: 'This coupon is currently paused.' };
+  }
+  if (coupon.expiresAt && coupon.expiresAt.toMillis() < Date.now()) {
+    return { valid: false, discountInr: 0, reason: 'This coupon code has expired.' };
+  }
+  if (coupon.usageLimit > 0 && coupon.usedCount >= coupon.usageLimit) {
+    return { valid: false, discountInr: 0, reason: 'This coupon has reached its maximum usage limit.' };
+  }
+  if (orderAmountInr < coupon.minOrderInr) {
+    return {
+      valid: false,
+      discountInr: 0,
+      reason: `Minimum order of ₹${coupon.minOrderInr} is required for ${coupon.code}.`,
+    };
+  }
+
+  let discount = 0;
+  if (coupon.discountType === 'percent') {
+    discount = Math.floor((orderAmountInr * coupon.discountValue) / 100);
+    if (coupon.maxDiscountInr > 0) {
+      discount = Math.min(discount, coupon.maxDiscountInr);
+    }
+  } else {
+    discount = Math.floor(coupon.discountValue);
+  }
+
+  discount = Math.max(0, Math.min(orderAmountInr, discount));
+  if (discount <= 0) {
+    return { valid: false, discountInr: 0, reason: 'No discount applies to this plan.' };
+  }
+  return { valid: true, discountInr: discount };
+}
+
+export async function upsertCoupon(params: {
+  id?: string;
+  code: string;
+  description: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  maxDiscountInr: number;
+  minOrderInr: number;
+  usageLimit: number;
+  usedCount?: number;
+  expiresAtIso?: string | null;
+  isActive: boolean;
+}): Promise<string> {
+  const normalizedCode = params.code
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 32);
+  if (normalizedCode.length < 3) {
+    throw new Error('Coupon code must be at least 3 letters/numbers.');
+  }
+
+  const couponId = params.id?.trim() || makeSlugId(normalizedCode, 'coupon');
+  const discountValue =
+    params.discountType === 'percent'
+      ? Math.max(1, Math.min(100, Math.floor(params.discountValue)))
+      : Math.max(1, Math.min(100000, Math.floor(params.discountValue)));
+
+  const expiresAt =
+    params.expiresAtIso && params.expiresAtIso.trim()
+      ? Timestamp.fromDate(new Date(`${params.expiresAtIso.trim()}T23:59:59`))
+      : null;
+
+  try {
+    const ref = doc(db, 'coupons', couponId);
+    const snap = await getDoc(ref);
+    const baseData = {
+      id: couponId,
+      code: normalizedCode,
+      description: params.description.trim().slice(0, 200),
+      discountType: params.discountType,
+      discountValue,
+      maxDiscountInr: Math.max(0, Math.min(100000, Math.floor(params.maxDiscountInr || 0))),
+      minOrderInr: Math.max(0, Math.min(100000, Math.floor(params.minOrderInr || 0))),
+      usageLimit: Math.max(0, Math.min(1000000, Math.floor(params.usageLimit || 0))),
+      usedCount: snap.exists()
+        ? Math.floor((snap.data() as CouponCode).usedCount ?? 0)
+        : Math.max(0, Math.floor(params.usedCount ?? 0)),
+      expiresAt,
+      isActive: Boolean(params.isActive),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (snap.exists()) {
+      await setDoc(ref, {
+        ...baseData,
+        createdAt: (snap.data() as CouponCode).createdAt ?? serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...baseData,
+        createdAt: serverTimestamp(),
+      });
+    }
+    void logAdminActivity({
+      action: snap.exists() ? 'Updated coupon code' : 'Created coupon code',
+      category: 'manage_coupons',
+      targetLabel: normalizedCode,
+      details:
+        params.discountType === 'percent'
+          ? `${discountValue}% OFF`
+          : `₹${discountValue} OFF`,
+    });
+    return couponId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `coupons/${couponId}`);
+  }
+}
+
+export async function deleteCoupon(couponId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'coupons', couponId));
+    void logAdminActivity({
+      action: 'Deleted coupon code',
+      category: 'manage_coupons',
+      targetLabel: couponId,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `coupons/${couponId}`);
+  }
+}
+
+export async function seedDefaultCoupons(): Promise<number> {
+  try {
+    const batch = writeBatch(db);
+    for (const c of DEFAULT_COUPONS) {
+      batch.set(doc(db, 'coupons', c.id), {
+        ...c,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return DEFAULT_COUPONS.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'coupons/seed');
+  }
+}
+
+// ============================================================================
+// Refer & Earn: Personal Code Registration, Cross-Device Claim & Wallet
+// ============================================================================
+function buildDeterministicReferralCode(displayName: string, uid: string): string {
+  const prefix = displayName
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '')
+    .slice(0, 4)
+    .padEnd(3, 'X');
+  const suffix = uid
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(-4)
+    .padStart(4, '7');
+  return `SV-${prefix}${suffix}`;
+}
+
+export async function ensureUserReferralCode(profile: UserProfile): Promise<string> {
+  const existingCode = profile.referralCode?.trim().toUpperCase();
+  if (existingCode && existingCode.length >= 4) {
+    // Ensure lookup document exists in /referral_codes/{code}
+    try {
+      const codeRef = doc(db, 'referral_codes', existingCode);
+      const snap = await getDoc(codeRef);
+      if (!snap.exists()) {
+        await setDoc(codeRef, {
+          code: existingCode,
+          ownerUid: profile.uid,
+          ownerName: (profile.displayName || 'ScoreVault Learner').trim().slice(0, 100),
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Ignore if already claimed
+    }
+    return existingCode;
+  }
+
+  let candidate = buildDeterministicReferralCode(profile.displayName || 'SV', profile.uid);
+  try {
+    const firstRef = doc(db, 'referral_codes', candidate);
+    const firstSnap = await getDoc(firstRef);
+    if (firstSnap.exists() && firstSnap.data()?.ownerUid !== profile.uid) {
+      candidate = `${candidate.slice(0, 7)}${Math.floor(10 + Math.random() * 89)}`;
+    }
+
+    const finalRef = doc(db, 'referral_codes', candidate);
+    const finalSnap = await getDoc(finalRef);
+    if (!finalSnap.exists()) {
+      await setDoc(finalRef, {
+        code: candidate,
+        ownerUid: profile.uid,
+        ownerName: (profile.displayName || 'ScoreVault Learner').trim().slice(0, 100),
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await updateDoc(doc(db, 'users', profile.uid), {
+      referralCode: candidate,
+      updatedAt: serverTimestamp(),
+    });
+    return candidate;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `referral_codes/${candidate}`);
+  }
+}
+
+export async function claimReferralCode(
+  profile: UserProfile,
+  rawCode: string,
+  siteSettings: SiteSettings
+): Promise<ReferralRecord> {
+  if (siteSettings.referralEnabled === false) {
+    throw new Error('The Refer & Earn program is currently paused by the administrator.');
+  }
+
+  const normalized = rawCode
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 32);
+
+  if (normalized.length < 4) {
+    throw new Error('Please enter a valid referral code (e.g. SV-PRAJ4K).');
+  }
+
+  // Check if user already claimed a referral code
+  const existingClaimSnap = await getDoc(doc(db, 'referrals', profile.uid));
+  if (existingClaimSnap.exists()) {
+    throw new Error('You have already applied a referral code on this account.');
+  }
+
+  // Lookup public code document (works seamlessly across different phones/accounts)
+  const codeSnap = await getDoc(doc(db, 'referral_codes', normalized));
+  if (!codeSnap.exists()) {
+    throw new Error(`Referral code "${normalized}" was not found. Please check the spelling.`);
+  }
+
+  const entry = codeSnap.data() as { code: string; ownerUid: string; ownerName: string };
+  if (entry.ownerUid === profile.uid) {
+    throw new Error('You cannot use your own referral code—share it with a friend instead!');
+  }
+
+  const referrerRewardInr = Math.max(
+    0,
+    Math.min(
+      5000,
+      Math.floor(
+        siteSettings.referralReferrerRewardInr ??
+          DEFAULT_SITE_SETTINGS.referralReferrerRewardInr ??
+          30
+      )
+    )
+  );
+  const refereeRewardInr = Math.max(
+    0,
+    Math.min(
+      5000,
+      Math.floor(
+        siteSettings.referralFriendRewardInr ??
+          DEFAULT_SITE_SETTINGS.referralFriendRewardInr ??
+          20
+      )
+    )
+  );
+
+  const recordData = {
+    id: profile.uid,
+    referralCode: normalized,
+    referrerUid: entry.ownerUid,
+    referrerName: (entry.ownerName || 'ScoreVault Friend').slice(0, 100),
+    refereeUid: profile.uid,
+    refereeName: (profile.displayName || profile.email.split('@')[0] || 'Learner').slice(0, 100),
+    referrerRewardInr,
+    refereeRewardInr,
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    // Atomic 3-op batch: create referral claim + instantaneously credit both users' live walletEarnedInr
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'referrals', profile.uid), recordData);
+    if (refereeRewardInr > 0) {
+      batch.update(doc(db, 'users', profile.uid), {
+        walletEarnedInr: increment(refereeRewardInr),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (referrerRewardInr > 0) {
+      batch.update(doc(db, 'users', entry.ownerUid), {
+        walletEarnedInr: increment(referrerRewardInr),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    return {
+      ...recordData,
+      createdAt: Timestamp.fromMillis(Date.now()),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `referrals/${profile.uid}`);
+  }
+}
+
+export interface UserReferralSummary {
+  referredFriends: ReferralRecord[];
+  claimedByMe: ReferralRecord | null;
+  totalEarnedInr: number;
+}
+
+export function subscribeToUserReferrals(
+  uid: string,
+  onData: (summary: UserReferralSummary) => void
+): Unsubscribe {
+  let referredFriends: ReferralRecord[] = [];
+  let claimedByMe: ReferralRecord | null = null;
+
+  const emit = () => {
+    const fromSharing = referredFriends.reduce((sum, r) => sum + (r.referrerRewardInr || 0), 0);
+    const fromJoining = claimedByMe?.refereeRewardInr || 0;
+    onData({
+      referredFriends,
+      claimedByMe,
+      totalEarnedInr: fromSharing + fromJoining,
+    });
+  };
+
+  const qReferred = query(collection(db, 'referrals'), where('referrerUid', '==', uid));
+  const unsubReferred = onSnapshot(
+    qReferred,
+    (snap) => {
+      referredFriends = snap.docs
+        .map((d) => d.data() as ReferralRecord)
+        .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+      emit();
+    },
+    () => {
+      referredFriends = [];
+      emit();
+    }
+  );
+
+  const unsubClaimed = onSnapshot(
+    doc(db, 'referrals', uid),
+    (snap) => {
+      claimedByMe = snap.exists() ? (snap.data() as ReferralRecord) : null;
+      emit();
+    },
+    () => {
+      claimedByMe = null;
+      emit();
+    }
+  );
+
+  return () => {
+    unsubReferred();
+    unsubClaimed();
+  };
+}
+
+export function subscribeToAllReferralsAdmin(
+  onData: (referrals: ReferralRecord[]) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'referrals'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as ReferralRecord)
+        .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+      onData(list);
+    },
+    () => onData([])
+  );
+}
+
+// ============================================================================
+// Public Leaderboard Benchmark Scores
+// ============================================================================
+export interface PublicBenchmarkScore {
+  id: string;
+  testId: string;
+  userId: string;
+  score: number;
+  maxScore: number;
+  createdAt?: Timestamp;
+}
+
+export function subscribeToPublicLeaderboardScores(
+  onData: (scores: PublicBenchmarkScore[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'test_scores'), where('isPublicBenchmark', '==', true));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as PublicBenchmarkScore);
+      onData(list);
+    },
+    () => onData([])
+  );
+}
+
+// ============================================================================
+// Multi-Level Admin Hierarchy & Upward-Supervision Audit Trail
+// ============================================================================
+export async function ensureRootHierarchyDoc(
+  email: string,
+  displayName: string
+): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!isBootstrapAdminEmail(cleanEmail)) return;
+  try {
+    const ref = doc(db, 'admin_hierarchy', cleanEmail);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: cleanEmail,
+        email: cleanEmail,
+        displayName: (displayName || 'Root Owner').trim().slice(0, 100),
+        roleTitle: 'Super Admin (Owner)',
+        level: 0,
+        parentEmail: '',
+        ancestorPath: [],
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+        isActive: true,
+        createdBy: cleanEmail,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-critical bootstrap doc
+  }
+}
+
+export function subscribeToAdminHierarchyTree(
+  isRootOwner: boolean,
+  myEmail: string,
+  onData: (members: AdminHierarchyMember[]) => void
+): Unsubscribe {
+  const cleanEmail = myEmail.trim().toLowerCase();
+  if (!cleanEmail) {
+    onData([]);
+    return () => {};
+  }
+
+  if (isRootOwner) {
+    return onSnapshot(
+      collection(db, 'admin_hierarchy'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as AdminHierarchyMember)
+          .sort((a, b) => a.level - b.level || a.email.localeCompare(b.email));
+        onData(list);
+      },
+      (err) => {
+        console.warn('Admin hierarchy subscription notice:', err.message);
+        onData([]);
+      }
+    );
+  }
+
+  // Non-root sub-admin: fetch own doc + all descendants where ancestorPath contains myEmail
+  let ownMember: AdminHierarchyMember | null = null;
+  let descendants: AdminHierarchyMember[] = [];
+
+  const emit = () => {
+    const map = new Map<string, AdminHierarchyMember>();
+    if (ownMember) map.set(ownMember.email, ownMember);
+    for (const d of descendants) map.set(d.email, d);
+    const list = Array.from(map.values()).sort(
+      (a, b) => a.level - b.level || a.email.localeCompare(b.email)
+    );
+    onData(list);
+  };
+
+  const unsubSelf = onSnapshot(
+    doc(db, 'admin_hierarchy', cleanEmail),
+    (snap) => {
+      ownMember = snap.exists() ? (snap.data() as AdminHierarchyMember) : null;
+      emit();
+    },
+    () => {
+      ownMember = null;
+      emit();
+    }
+  );
+
+  const qSub = query(
+    collection(db, 'admin_hierarchy'),
+    where('ancestorPath', 'array-contains', cleanEmail)
+  );
+  const unsubSub = onSnapshot(
+    qSub,
+    (snap) => {
+      descendants = snap.docs.map((d) => d.data() as AdminHierarchyMember);
+      emit();
+    },
+    () => {
+      descendants = [];
+      emit();
+    }
+  );
+
+  return () => {
+    unsubSelf();
+    unsubSub();
+  };
+}
+
+export async function upsertAdminHierarchyMember(params: {
+  actor: AdminAccessContext;
+  email: string;
+  displayName: string;
+  roleTitle: string;
+  permissions: AdminPermission[];
+  isActive: boolean;
+  existingMember?: AdminHierarchyMember | null;
+}): Promise<void> {
+  const targetEmail = params.email.trim().toLowerCase();
+  if (!targetEmail || !targetEmail.includes('@')) {
+    throw new Error('Please enter a valid Google email address.');
+  }
+  if (isBootstrapAdminEmail(targetEmail)) {
+    throw new Error('Root Owner account cannot be modified or downgraded.');
+  }
+  if (targetEmail === params.actor.email.toLowerCase()) {
+    throw new Error('You cannot modify your own hierarchy permissions.');
+  }
+
+  // Enforce strict subset delegation: sub-admins can only delegate permissions they themselves hold
+  const actorPermSet = new Set(params.actor.permissions);
+  const safePerms = Array.from(
+    new Set(params.permissions.filter((p) => params.actor.isRootOwner || actorPermSet.has(p)))
+  );
+  if (safePerms.length === 0) {
+    throw new Error('Select at least one permission to delegate.');
+  }
+
+  const isUpdate = Boolean(params.existingMember);
+  const parentEmail = isUpdate
+    ? params.existingMember!.parentEmail
+    : params.actor.email.toLowerCase();
+  const level = isUpdate
+    ? params.existingMember!.level
+    : Math.min(10, (params.actor.level ?? 0) + 1);
+  const ancestorPath = isUpdate
+    ? params.existingMember!.ancestorPath
+    : Array.from(
+        new Set([...(params.actor.ancestorPath || []), params.actor.email.toLowerCase()])
+      ).slice(0, 10);
+
+  try {
+    const ref = doc(db, 'admin_hierarchy', targetEmail);
+    const snap = await getDoc(ref);
+    const existingData = snap.exists() ? (snap.data() as AdminHierarchyMember) : null;
+    await setDoc(ref, {
+      id: targetEmail,
+      email: targetEmail,
+      displayName: (params.displayName || targetEmail.split('@')[0]).trim().slice(0, 100),
+      roleTitle: (params.roleTitle || `Level ${level} Sub-Admin`).trim().slice(0, 80),
+      level,
+      parentEmail,
+      ancestorPath,
+      permissions: safePerms,
+      isActive: Boolean(params.isActive),
+      createdBy: existingData?.createdBy || params.actor.email.toLowerCase(),
+      createdAt: existingData?.createdAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    void logAdminActivity({
+      action: isUpdate ? 'Updated sub-admin rights' : 'Appointed sub-admin',
+      category: 'manage_team',
+      targetLabel: `${params.displayName || targetEmail} (${targetEmail})`,
+      details: `Level ${level} · ${params.roleTitle} · ${safePerms.length} permission(s) · ${params.isActive ? 'Active' : 'Paused'}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `admin_hierarchy/${targetEmail}`);
+  }
+}
+
+export async function deleteAdminHierarchyMember(email: string): Promise<void> {
+  const targetEmail = email.trim().toLowerCase();
+  if (isBootstrapAdminEmail(targetEmail)) {
+    throw new Error('Root Owner cannot be removed.');
+  }
+  try {
+    await deleteDoc(doc(db, 'admin_hierarchy', targetEmail));
+    void logAdminActivity({
+      action: 'Removed sub-admin',
+      category: 'manage_team',
+      targetLabel: targetEmail,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `admin_hierarchy/${targetEmail}`);
+  }
+}
+
+export function subscribeToAdminAuditLogs(
+  isRootOwner: boolean,
+  myEmail: string,
+  onData: (logs: AdminAuditLog[]) => void
+): Unsubscribe {
+  const cleanEmail = myEmail.trim().toLowerCase();
+  if (!cleanEmail) {
+    onData([]);
+    return () => {};
+  }
+
+  if (isRootOwner) {
+    return onSnapshot(
+      query(collection(db, 'admin_audit_logs'), limit(200)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as AdminAuditLog)
+          .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+        onData(list);
+      },
+      () => onData([])
+    );
+  }
+
+  let subLogs: AdminAuditLog[] = [];
+  let myLogs: AdminAuditLog[] = [];
+
+  const emit = () => {
+    const map = new Map<string, AdminAuditLog>();
+    for (const l of subLogs) map.set(l.id, l);
+    for (const l of myLogs) map.set(l.id, l);
+    const list = Array.from(map.values()).sort(
+      (a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0)
+    );
+    onData(list);
+  };
+
+  const unsubSub = onSnapshot(
+    query(
+      collection(db, 'admin_audit_logs'),
+      where('ancestorPath', 'array-contains', cleanEmail),
+      limit(150)
+    ),
+    (snap) => {
+      subLogs = snap.docs.map((d) => d.data() as AdminAuditLog);
+      emit();
+    },
+    () => {
+      subLogs = [];
+      emit();
+    }
+  );
+
+  const unsubMine = onSnapshot(
+    query(
+      collection(db, 'admin_audit_logs'),
+      where('actorEmail', '==', cleanEmail),
+      limit(80)
+    ),
+    (snap) => {
+      myLogs = snap.docs.map((d) => d.data() as AdminAuditLog);
+      emit();
+    },
+    () => {
+      myLogs = [];
+      emit();
+    }
+  );
+
+  return () => {
+    unsubSub();
+    unsubMine();
+  };
+}
+
+// ============================================================================
+// Segregated Broadcast Banners, Urgent Alerts & New-User Entry Ads
+// ============================================================================
+export const DEFAULT_BROADCAST_BANNERS: Array<
+  Omit<BroadcastBanner, 'createdAt' | 'updatedAt'>
+> = [
+  {
+    id: 'banner_top_launch',
+    slot: 'top_bar',
+    badgeText: 'LIVE UPDATE',
+    title: 'SBI Clerk & IBPS PO 2026 Mock Series is LIVE — Try Free Preview Questions!',
+    message: 'New sectional & full-length mocks added with instant All-India Rank analytics.',
+    ctaLabel: 'Explore Tests',
+    ctaAction: 'exams',
+    highlightCode: '',
+    theme: 'royal',
+    audience: 'all',
+    priority: 10,
+    isActive: true,
+    dismissible: true,
+  },
+  {
+    id: 'banner_welcome_new_user',
+    slot: 'welcome_ad',
+    badgeText: 'WELCOME OFFER',
+    title: 'Welcome to ScoreVault! Claim 20% OFF Your First Pass',
+    message:
+      'Start with free preview mock tests across Bank, SBI & Clerk exams. Ready to unlock all full-length tests? Use code WELCOME20 at checkout!',
+    ctaLabel: 'Unlock Pass Now',
+    ctaAction: 'passes',
+    highlightCode: 'WELCOME20',
+    theme: 'slate',
+    audience: 'new_visitors',
+    priority: 20,
+    isActive: true,
+    dismissible: true,
+  },
+];
+
+export function subscribeToBroadcastBanners(
+  includeInactive: boolean,
+  onData: (banners: BroadcastBanner[]) => void
+): Unsubscribe {
+  const ref = includeInactive
+    ? collection(db, 'broadcast_banners')
+    : query(collection(db, 'broadcast_banners'), where('isActive', '==', true));
+
+  return onSnapshot(
+    ref,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as BroadcastBanner)
+        .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+      onData(list);
+    },
+    (error) => {
+      console.warn('Broadcast banners subscription notice:', error.message);
+      onData([]);
+    }
+  );
+}
+
+export async function upsertBroadcastBanner(params: {
+  id?: string;
+  slot: BannerSlot;
+  badgeText?: string;
+  title: string;
+  message: string;
+  ctaLabel: string;
+  ctaAction: BannerCtaAction;
+  highlightCode?: string;
+  theme: BannerTheme;
+  audience: BannerAudience;
+  priority: number;
+  isActive: boolean;
+  dismissible: boolean;
+}): Promise<string> {
+  const isNew = !params.id;
+  const bannerId = params.id?.trim() || makeSlugId(`${params.slot}_${params.title}`, 'banner');
+  const cleanTitle = params.title.trim().slice(0, 120);
+  if (cleanTitle.length < 2) {
+    throw new Error('Banner headline must be at least 2 characters.');
+  }
+  const cleanMessage = (params.message.trim() || cleanTitle).slice(0, 360);
+
+  try {
+    const ref = doc(db, 'broadcast_banners', bannerId);
+    const snap = await getDoc(ref);
+    const existingData = snap.exists() ? (snap.data() as BroadcastBanner) : null;
+    await setDoc(ref, {
+      id: bannerId,
+      slot: params.slot,
+      badgeText: (params.badgeText || '').trim().slice(0, 48),
+      title: cleanTitle,
+      message: cleanMessage,
+      ctaLabel: params.ctaLabel.trim().slice(0, 40),
+      ctaAction: params.ctaAction,
+      highlightCode: (params.highlightCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, 32),
+      theme: params.theme,
+      audience: params.audience,
+      priority: Math.max(0, Math.min(100, Math.floor(Number(params.priority) || 10))),
+      isActive: Boolean(params.isActive),
+      dismissible: Boolean(params.dismissible),
+      createdBy: existingData?.createdBy || activeAdminAuditActor?.email || '',
+      createdAt: existingData?.createdAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    void logAdminActivity({
+      action: isNew ? 'Created broadcast banner' : 'Updated broadcast banner',
+      category: 'manage_banners',
+      targetLabel: cleanTitle,
+      details: `Channel: ${params.slot} · Audience: ${params.audience} · ${params.isActive ? 'Live' : 'Paused'}`,
+    });
+    return bannerId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `broadcast_banners/${bannerId}`);
+  }
+}
+
+export async function deleteBroadcastBanner(bannerId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'broadcast_banners', bannerId));
+    void logAdminActivity({
+      action: 'Deleted broadcast banner',
+      category: 'manage_banners',
+      targetLabel: bannerId,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `broadcast_banners/${bannerId}`);
+  }
+}
+
+export async function seedDefaultBroadcastBanners(): Promise<number> {
+  try {
+    const batch = writeBatch(db);
+    for (const b of DEFAULT_BROADCAST_BANNERS) {
+      batch.set(doc(db, 'broadcast_banners', b.id), {
+        ...b,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    void logAdminActivity({
+      action: 'Seeded default banners',
+      category: 'manage_banners',
+      targetLabel: `${DEFAULT_BROADCAST_BANNERS.length} starter banners`,
+    });
+    return DEFAULT_BROADCAST_BANNERS.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'broadcast_banners/seed');
+  }
+}
+
+// ============================================================================
+// Learner Discussions & Comments (Exam & Mock Test Community + Faculty Replies)
+// ============================================================================
+export function subscribeToScopeComments(
+  scopeType: 'exam' | 'test',
+  scopeId: string,
+  onData: (comments: TestComment[]) => void
+): Unsubscribe {
+  if (!scopeId) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'test_comments'),
+    where('scopeType', '==', scopeType),
+    where('scopeId', '==', scopeId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as TestComment)
+        .sort((a, b) => {
+          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+          return (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0);
+        });
+      onData(list);
+    },
+    (error) => {
+      console.warn('Comments subscription notice:', error.message);
+      onData([]);
+    }
+  );
+}
+
+export function subscribeToAllCommentsAdmin(
+  onData: (comments: TestComment[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'test_comments'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as TestComment)
+        .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      console.warn('Admin comments subscription notice:', error.message);
+      onData([]);
+    }
+  );
+}
+
+export async function createTestComment(params: {
+  scopeType: 'exam' | 'test';
+  scopeId: string;
+  scopeTitle: string;
+  authorUid: string;
+  authorName: string;
+  category: CommentCategory;
+  body: string;
+}): Promise<string> {
+  const cleanBody = params.body.trim().slice(0, 1000);
+  if (cleanBody.length < 2) {
+    throw new Error('Please write at least 2 characters before posting.');
+  }
+  const commentId = makeUniqueId('cmt');
+  try {
+    await setDoc(doc(db, 'test_comments', commentId), {
+      id: commentId,
+      scopeType: params.scopeType,
+      scopeId: params.scopeId,
+      scopeTitle: (params.scopeTitle || 'Mock Test').trim().slice(0, 160),
+      authorUid: params.authorUid,
+      authorName: (params.authorName || 'Learner').trim().slice(0, 80),
+      category: params.category,
+      body: cleanBody,
+      helpfulCount: 0,
+      isPinned: false,
+      facultyReply: '',
+      facultyRepliedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return commentId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `test_comments/${commentId}`);
+  }
+}
+
+export async function updateOwnTestComment(
+  commentId: string,
+  body: string,
+  category: CommentCategory
+): Promise<void> {
+  const cleanBody = body.trim().slice(0, 1000);
+  if (cleanBody.length < 2) {
+    throw new Error('Comment must be at least 2 characters.');
+  }
+  try {
+    await updateDoc(doc(db, 'test_comments', commentId), {
+      body: cleanBody,
+      category,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `test_comments/${commentId}`);
+  }
+}
+
+export async function toggleCommentHelpful(commentId: string, delta: 1 | -1): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'test_comments', commentId), {
+      helpfulCount: increment(delta),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `test_comments/${commentId}`);
+  }
+}
+
+export async function replyOrPinCommentAdmin(params: {
+  commentId: string;
+  facultyReply: string;
+  isPinned: boolean;
+  targetLabel?: string;
+}): Promise<void> {
+  const cleanReply = params.facultyReply.trim().slice(0, 1000);
+  try {
+    await updateDoc(doc(db, 'test_comments', params.commentId), {
+      facultyReply: cleanReply,
+      isPinned: Boolean(params.isPinned),
+      facultyRepliedAt: cleanReply ? serverTimestamp() : null,
+      updatedAt: serverTimestamp(),
+    });
+    void logAdminActivity({
+      action: cleanReply ? 'Replied to learner comment' : 'Updated comment pin state',
+      category: 'manage_curriculum',
+      targetLabel: params.targetLabel || params.commentId,
+      details: `${params.isPinned ? 'Pinned' : 'Unpinned'}${cleanReply ? ` · Reply: ${cleanReply.slice(0, 120)}` : ''}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `test_comments/${params.commentId}`);
+  }
+}
+
+export async function deleteTestComment(
+  commentId: string,
+  isModeration = false,
+  targetLabel?: string
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'test_comments', commentId));
+    if (isModeration) {
+      void logAdminActivity({
+        action: 'Moderated & deleted comment',
+        category: 'manage_curriculum',
+        targetLabel: targetLabel || commentId,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `test_comments/${commentId}`);
+  }
+}
+
+// ============================================================================
+// Automatic Question Factory (Bulk 20..1000 Questions Streaming Client)
+// ============================================================================
+export interface BulkFactoryQuestionPreview {
+  id: string;
+  testId: string;
+  topic: string;
+  prompt: string;
+  optionA: string;
+  optionB: string;
+  optionC: string;
+  optionD: string;
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface BulkFactorySource {
+  title: string;
+  uri: string;
+}
+
+export type BulkFactoryStreamEvent =
+  | {
+      type: 'start';
+      testId: string;
+      examPath: string;
+      totalRequested: number;
+      totalBatches: number;
+      existingCount: number;
+    }
+  | {
+      type: 'status';
+      message: string;
+    }
+  | {
+      type: 'trends';
+      summary: string;
+      sources: BulkFactorySource[];
+    }
+  | {
+      type: 'batch';
+      batchIndex: number;
+      totalBatches: number;
+      batchSaved: number;
+      savedCount: number;
+      totalRequested: number;
+      skippedDuplicates: number;
+      newTestQuestionCount: number;
+      questions: BulkFactoryQuestionPreview[];
+    }
+  | {
+      type: 'done';
+      testId: string;
+      savedCount: number;
+      totalRequested: number;
+      skippedDuplicates: number;
+      newTestQuestionCount: number;
+      aborted: boolean;
+      sources?: BulkFactorySource[];
+    }
+  | {
+      type: 'error';
+      error: string;
+      savedCount?: number;
+    };
+
+export async function streamBulkQuestionFactory(
+  payload: {
+    examPath: string;
+    testId: string;
+    subject: string;
+    topics: string[];
+    totalQuestions: number;
+    includeLatestTrends: boolean;
+  },
+  onEvent: (event: BulkFactoryStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/admin/generate-bulk-questions', {
+    method: 'POST',
+    headers: {
+      ...headers,
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `Bulk generation failed (${res.status}).`);
+  }
+
+  if (!res.body) {
+    throw new Error('Server did not return a readable progress stream.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() || '';
+
+      for (const chunk of parts) {
+        const lines = chunk.split('\n');
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const jsonText = line.slice('data:'.length).trim();
+          if (!jsonText) continue;
+          try {
+            const evt = JSON.parse(jsonText) as BulkFactoryStreamEvent;
+            onEvent(evt);
+          } catch {
+            // Ignore partial or malformed keep-alive chunk
+          }
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+// ============================================================================
+// Backend Course-Scoped Gemini AI Doubt Solver & AI Study Coach
+// ============================================================================
+export interface AiCourseEntitlements {
+  hasAnyActivePass: boolean;
+  hasAllAccess: boolean;
+  categories: ExamCategory[];
+  activePassName: string;
+  isAdmin: boolean;
+}
+
+export async function fetchAiEntitlements(): Promise<AiCourseEntitlements> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/ai/entitlements', {
+    method: 'GET',
+    headers,
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Could not verify course entitlement.');
+  }
+  return (await res.json()) as AiCourseEntitlements;
+}
+
+export interface AiDoubtSolverResponse {
+  reply: string;
+  allowedCategories: ExamCategory[];
+  hasAllAccess: boolean;
+  activePassName: string;
+  model: string;
+}
+
+export async function askAiDoubtSolver(payload: {
+  messages: Array<{ role: 'user' | 'model'; text: string }>;
+  focusCategory?: ExamCategory;
+}): Promise<AiDoubtSolverResponse> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/ai/doubt-solver', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<AiDoubtSolverResponse> & {
+    error?: string;
+    code?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'AI Doubt Solver could not process your question.');
+  }
+  return data as AiDoubtSolverResponse;
+}
+
+export async function streamAiDoubtSolver(
+  payload: {
+    messages: Array<{ role: 'user' | 'model'; text: string }>;
+    focusCategory?: ExamCategory;
+  },
+  onDelta: (chunkText: string) => void,
+  signal?: AbortSignal
+): Promise<string> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/ai/doubt-solver/stream', {
+    method: 'POST',
+    headers,
+    signal,
+    body: JSON.stringify(payload),
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!res.ok || !res.body || !contentType.includes('text/event-stream')) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || 'AI Doubt Solver could not connect right now.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullText = '';
+
+  const handleLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) return;
+    const raw = line.slice(5).trim();
+    if (!raw) return;
+    let parsed: { delta?: string; done?: boolean; error?: string };
+    try {
+      parsed = JSON.parse(raw) as { delta?: string; done?: boolean; error?: string };
+    } catch {
+      return;
+    }
+    if (parsed.error) throw new Error(parsed.error);
+    if (parsed.delta) {
+      fullText += parsed.delta;
+      onDelta(fullText);
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const l of lines) handleLine(l);
+    }
+    if (buffer.trim()) {
+      for (const l of buffer.split(/\r?\n/)) handleLine(l);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (!fullText.trim()) {
+    throw new Error('No reply received from Gemini. Please try again.');
+  }
+  return fullText;
+}
+
+export interface AiStudyCoachStrength {
+  topic: string;
+  accuracyPct: number;
+  insight: string;
+}
+
+export interface AiStudyCoachWeakness {
+  topic: string;
+  accuracyPct: number;
+  rootCause: string;
+  actionStep: string;
+}
+
+export interface AiTimetableBlock {
+  timeSlot: string;
+  subject: string;
+  task: string;
+  priority: string;
+}
+
+export interface AiTimetableDay {
+  day: string;
+  focusTheme: string;
+  blocks: AiTimetableBlock[];
+}
+
+export interface AiStudyCoachPlan {
+  readinessSummary: string;
+  strengths: AiStudyCoachStrength[];
+  weaknesses: AiStudyCoachWeakness[];
+  weeklyTimetable: AiTimetableDay[];
+  smartTips: string[];
+}
+
+export interface AiStudyCoachResponse {
+  plan: AiStudyCoachPlan;
+  allowedCategories: ExamCategory[];
+  hasAllAccess: boolean;
+  generatedAt: string;
+  model: string;
+}
+
+export async function generateAiStudyCoachPlan(payload: {
+  mode?: 'full_plan' | 'test_debrief';
+  dailyStudyHours?: number;
+  targetExamName?: string;
+  targetExamDate?: string;
+  preferredSlot?: 'morning' | 'evening' | 'balanced';
+  attemptSummary: {
+    totalAttempts: number;
+    avgAccuracyPct: number;
+    recentTests: Array<{
+      title: string;
+      score: number;
+      maxScore: number;
+      accuracyPct: number;
+      durationSeconds?: number;
+    }>;
+    topicStats: Array<{
+      topic: string;
+      accuracyPct: number;
+      correct: number;
+      total: number;
+    }>;
+  };
+}): Promise<AiStudyCoachResponse> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/ai/study-coach', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<AiStudyCoachResponse> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not generate AI study plan.');
+  }
+  return data as AiStudyCoachResponse;
+}
+
+
+

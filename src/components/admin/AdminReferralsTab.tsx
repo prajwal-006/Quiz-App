@@ -1,0 +1,297 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Gift, IndianRupee, Save, Users } from 'lucide-react';
+import { DEFAULT_SITE_SETTINGS } from '../../data/seedPlatform';
+import { saveSiteSettings } from '../../lib/platformService';
+import {
+  formatDateShort,
+  type ReferralRecord,
+  type SiteSettings,
+} from '../../types/platform';
+
+interface AdminReferralsTabProps {
+  siteSettings: SiteSettings;
+  referrals: ReferralRecord[];
+  onNotify: (message: string, tone?: 'success' | 'error') => void;
+}
+
+export function AdminReferralsTab({
+  siteSettings,
+  referrals,
+  onNotify,
+}: AdminReferralsTabProps) {
+  const [referralEnabled, setReferralEnabled] = useState(siteSettings.referralEnabled !== false);
+  const [referrerReward, setReferrerReward] = useState<number>(
+    siteSettings.referralReferrerRewardInr ??
+      DEFAULT_SITE_SETTINGS.referralReferrerRewardInr ??
+      30
+  );
+  const [friendReward, setFriendReward] = useState<number>(
+    siteSettings.referralFriendRewardInr ??
+      DEFAULT_SITE_SETTINGS.referralFriendRewardInr ??
+      20
+  );
+  const [shareMessage, setShareMessage] = useState<string>(
+    siteSettings.referralShareMessage ?? DEFAULT_SITE_SETTINGS.referralShareMessage ?? ''
+  );
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setReferralEnabled(siteSettings.referralEnabled !== false);
+    setReferrerReward(
+      siteSettings.referralReferrerRewardInr ??
+        DEFAULT_SITE_SETTINGS.referralReferrerRewardInr ??
+        30
+    );
+    setFriendReward(
+      siteSettings.referralFriendRewardInr ??
+        DEFAULT_SITE_SETTINGS.referralFriendRewardInr ??
+        20
+    );
+    setShareMessage(
+      siteSettings.referralShareMessage ?? DEFAULT_SITE_SETTINGS.referralShareMessage ?? ''
+    );
+  }, [siteSettings]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await saveSiteSettings({
+        ...siteSettings,
+        referralEnabled,
+        referralReferrerRewardInr: Math.max(0, Math.min(5000, Math.floor(Number(referrerReward)))),
+        referralFriendRewardInr: Math.max(0, Math.min(5000, Math.floor(Number(friendReward)))),
+        referralShareMessage: shareMessage.trim(),
+      });
+      onNotify(
+        `Refer & Earn updated live! Sharer earns ₹${Math.floor(Number(referrerReward))}, Friend gets ₹${Math.floor(Number(friendReward))}.`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Failed to update Refer & Earn settings.',
+        'error'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const totalPayoutInr = useMemo(
+    () =>
+      referrals.reduce(
+        (sum, r) => sum + (r.referrerRewardInr || 0) + (r.refereeRewardInr || 0),
+        0
+      ),
+    [referrals]
+  );
+
+  const topReferrers = useMemo(() => {
+    const map = new Map<string, { name: string; code: string; count: number; earned: number }>();
+    for (const r of referrals) {
+      const curr = map.get(r.referrerUid) ?? {
+        name: r.referrerName,
+        code: r.referralCode,
+        count: 0,
+        earned: 0,
+      };
+      curr.count += 1;
+      curr.earned += r.referrerRewardInr || 0;
+      map.set(r.referrerUid, curr);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+  }, [referrals]);
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-bold text-slate-900">Refer &amp; Earn Program</h2>
+        <p className="text-sm text-slate-600 mt-0.5">
+          Control how much students earn when they share their referral code and how much their
+          friends receive upon redeeming it.
+        </p>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Successful Referrals</p>
+          <p className="font-mono text-2xl font-bold text-slate-900 mt-1">{referrals.length}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Total Wallet Credits Issued</p>
+          <p className="font-mono text-2xl font-bold text-[#059669] mt-1">₹{totalPayoutInr}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Current Per-Share Payout</p>
+          <p className="font-mono text-2xl font-bold text-[#1D4ED8] mt-1">
+            ₹{referrerReward} / ₹{friendReward}
+          </p>
+        </div>
+      </div>
+
+      {/* Live Reward Settings Form */}
+      <form
+        onSubmit={(e) => void handleSave(e)}
+        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
+          <div className="flex items-center gap-2.5">
+            <Gift className="w-5 h-5 text-[#1D4ED8]" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Referral Reward Amounts &amp; Status
+              </h3>
+              <p className="text-xs text-slate-500">
+                Any edit updates the student Refer &amp; Earn page and wallet rewards immediately.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={referralEnabled}
+            onClick={() => setReferralEnabled(!referralEnabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              referralEnabled ? 'bg-[#059669]' : 'bg-slate-300'
+            }`}
+            title={referralEnabled ? 'Refer & Earn is active' : 'Refer & Earn is paused'}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                referralEnabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Sharer Earns (₹ per friend who joins)
+            </label>
+            <div className="relative">
+              <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="number"
+                min={0}
+                max={5000}
+                required
+                value={referrerReward}
+                onChange={(e) => setReferrerReward(Number(e.target.value))}
+                className="w-full pl-9 pr-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Friend Gets Welcome Bonus (₹ on entering code)
+            </label>
+            <div className="relative">
+              <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="number"
+                min={0}
+                max={5000}
+                required
+                value={friendReward}
+                onChange={(e) => setFriendReward(Number(e.target.value))}
+                className="w-full pl-9 pr-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Default Share Invite Message
+          </label>
+          <textarea
+            rows={2}
+            value={shareMessage}
+            onChange={(e) => setShareMessage(e.target.value)}
+            maxLength={250}
+            placeholder="Message included when a student shares their referral link..."
+            className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+          />
+        </div>
+
+        <div className="flex justify-end pt-2 border-t border-slate-100">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {saving ? 'Saving...' : 'Save Refer & Earn Settings'}
+          </button>
+        </div>
+      </form>
+
+      {/* Top Referrers & Recent Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center gap-2">
+            <Users className="w-4 h-4 text-[#1D4ED8]" />
+            <h3 className="text-sm font-bold text-slate-900">Top Referrers</h3>
+          </div>
+          {topReferrers.length === 0 ? (
+            <p className="p-6 text-center text-xs text-slate-500">No referrals recorded yet.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {topReferrers.map((item) => (
+                <div
+                  key={item.code}
+                  className="px-5 py-3 flex items-center justify-between text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900">{item.name}</p>
+                    <p className="font-mono text-slate-400">{item.code}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="font-mono font-bold text-[#059669]">₹{item.earned}</p>
+                    <p className="text-slate-500">{item.count} invites</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-100">
+            <h3 className="text-sm font-bold text-slate-900">Recent Referral Claims</h3>
+          </div>
+          {referrals.length === 0 ? (
+            <p className="p-6 text-center text-xs text-slate-500">
+              Referral claims will appear here live as friends apply codes.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+              {referrals.slice(0, 20).map((r) => (
+                <div key={r.id} className="px-5 py-3 flex items-center justify-between text-xs">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-900 truncate">
+                      {r.refereeName}{' '}
+                      <span className="font-normal text-slate-500">used</span>{' '}
+                      <span className="font-mono text-[#1D4ED8]">{r.referralCode}</span>
+                    </p>
+                    <p className="text-slate-400">
+                      Referred by {r.referrerName} · {formatDateShort(r.createdAt)}
+                    </p>
+                  </div>
+                  <span className="font-mono font-semibold text-[#059669] shrink-0">
+                    +₹{r.referrerRewardInr} / +₹{r.refereeRewardInr}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

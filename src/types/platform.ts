@@ -29,26 +29,242 @@ export const LIMITS = {
   topicMin: 2,
   topicMax: 80,
   promptMin: 5,
-  promptMax: 900,
+  promptMax: 2000,
   optionMin: 1,
-  optionMax: 300,
+  optionMax: 500,
   explanationMin: 5,
-  explanationMax: 900,
+  explanationMax: 2000,
 } as const;
 
-export type TestType = 'full' | 'sectional' | 'subject';
+export type ExamCategory = 'upsc_psc' | 'banking' | 'ssc' | 'defence' | 'other';
+export const ALL_EXAM_CATEGORIES: ExamCategory[] = [
+  'banking',
+  'ssc',
+  'upsc_psc',
+  'defence',
+  'other',
+];
+export const EXAM_CATEGORY_LABELS: Record<ExamCategory, string> = {
+  banking: 'Banking Exams',
+  ssc: 'SSC Exams',
+  upsc_psc: 'UPSC & State PSC',
+  defence: 'Defence Exams',
+  other: 'Other Competitive Exams',
+};
+export type ExamNodeType = 'category' | 'organization' | 'exam';
+export type TestType = 'full' | 'sectional' | 'subject' | 'pyp';
 export type ExamMode = 'timed' | 'practice';
-export type PaymentProvider = 'razorpay' | 'demo' | 'admin_grant';
+export type PaymentProvider = 'razorpay' | 'demo' | 'free_coupon' | 'admin_grant';
+
+export type AdminPermission =
+  | 'view_overview'
+  | 'manage_curriculum'
+  | 'manage_questions'
+  | 'manage_plans'
+  | 'manage_coupons'
+  | 'manage_referrals'
+  | 'manage_users'
+  | 'manage_banners'
+  | 'manage_chatbot'
+  | 'manage_appearance'
+  | 'manage_team';
+
+export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
+  'view_overview',
+  'manage_curriculum',
+  'manage_questions',
+  'manage_plans',
+  'manage_coupons',
+  'manage_referrals',
+  'manage_users',
+  'manage_banners',
+  'manage_chatbot',
+  'manage_appearance',
+  'manage_team',
+];
+
+export const ADMIN_PERMISSION_META: Record<
+  AdminPermission,
+  { label: string; description: string }
+> = {
+  view_overview: {
+    label: 'Overview & Analytics',
+    description: 'View platform KPIs, attempt volume, and revenue dashboard.',
+  },
+  manage_curriculum: {
+    label: 'Exam Tree & Mock Tests',
+    description: 'Create, edit, publish, or delete Exams, Subjects, and Mock Tests.',
+  },
+  manage_questions: {
+    label: 'AI Generator & Questions',
+    description: 'Add, edit, import CSV, or AI-generate questions inside mock tests.',
+  },
+  manage_plans: {
+    label: 'Pass Plans & Pricing',
+    description: 'Create or edit subscription pass tiers, prices, and durations.',
+  },
+  manage_coupons: {
+    label: 'Coupon Codes',
+    description: 'Create, edit, pause, or delete checkout discount coupon codes.',
+  },
+  manage_referrals: {
+    label: 'Refer & Earn Program',
+    description: 'Configure sharer/friend wallet rewards and inspect referral claims.',
+  },
+  manage_users: {
+    label: 'Users & Customer Passes',
+    description: 'Edit student accounts, grant/extend/revoke passes, or remove users.',
+  },
+  manage_banners: {
+    label: 'Banners, Ads & Broadcasts',
+    description: 'Publish top banners, urgent alerts, entry welcome popups, and spotlight offers.',
+  },
+  manage_chatbot: {
+    label: 'Chatbot & Support Desk',
+    description: 'Manage customer care contact info and quick preloaded queries.',
+  },
+  manage_appearance: {
+    label: 'Site & Daily Dose',
+    description: 'Edit homepage copy, announcements, daily quiz, and maintenance mode.',
+  },
+  manage_team: {
+    label: 'Delegate Sub-Admins',
+    description: 'Appoint and manage sub-admins beneath their level with subset access.',
+  },
+};
+
+export type BannerSlot =
+  | 'top_bar'
+  | 'urgent_alert'
+  | 'welcome_ad'
+  | 'promo_spotlight'
+  | 'floating_offer';
+
+export type BannerAudience = 'all' | 'new_visitors' | 'free_users' | 'pass_holders';
+export type BannerTheme = 'royal' | 'urgent' | 'emerald' | 'amber' | 'slate';
+export type BannerCtaAction = 'none' | 'passes' | 'refer' | 'exams' | 'leaderboard' | 'planner';
+
+export interface BroadcastBanner {
+  id: string;
+  slot: BannerSlot;
+  audience: BannerAudience;
+  theme: BannerTheme;
+  badgeText: string;
+  title: string;
+  message: string;
+  ctaLabel: string;
+  ctaAction: BannerCtaAction;
+  highlightCode: string; // optional coupon/promo code badge
+  dismissible: boolean;
+  priority: number;
+  isActive: boolean;
+  createdBy?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface AdminHierarchyMember {
+  id: string; // normalized lowercase email
+  email: string;
+  displayName: string;
+  roleTitle: string;
+  level: number; // 0 = Root Owner, 1 = Sub-Admin, 2 = Sub-Sub-Admin, ...
+  parentEmail: string; // immediate superior's email ('' for Level 0)
+  ancestorPath: string[]; // ordered chain of superiors from Level 0 down to immediate parent
+  permissions: AdminPermission[];
+  isActive: boolean;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  actorEmail: string;
+  actorName: string;
+  actorRoleTitle: string;
+  actorLevel: number;
+  parentEmail: string;
+  ancestorPath: string[];
+  action: string;
+  category: AdminPermission | 'system';
+  targetLabel: string;
+  details: string;
+  createdAt?: Timestamp;
+}
+
+export interface SectionTimerConfig {
+  section: string;
+  durationMinutes: number;
+}
+
+export interface ChatbotFaqItem {
+  id: string;
+  question: string;
+  keywords: string[];
+  answer: string;
+  isActive: boolean;
+}
 
 export interface SiteSettings {
   siteTitle: string;
+  domain?: string;
   heroHeadline: string;
   heroSubtitle: string;
   announcementText: string;
   showAnnouncement: boolean;
   freeTrialLimit: number;
   maintenanceMode: boolean;
+  dailyQuizTestId?: string;
+  dailyQuizTitle?: string;
+  chatbotEnabled?: boolean;
+  chatbotWelcome?: string;
+  supportPhone?: string;
+  supportEmail?: string;
+  supportHours?: string;
+  chatbotFaqs?: ChatbotFaqItem[];
+  referralEnabled?: boolean;
+  referralReferrerRewardInr?: number;
+  referralFriendRewardInr?: number;
+  referralShareMessage?: string;
   updatedAt?: Timestamp;
+}
+
+export type CouponDiscountType = 'percent' | 'flat';
+
+export interface CouponCode {
+  id: string;
+  code: string;
+  description: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  maxDiscountInr: number; // 0 = no cap
+  minOrderInr: number;
+  usageLimit: number; // 0 = unlimited
+  usedCount: number;
+  expiresAt: Timestamp | null;
+  isActive: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface ReferralCodeEntry {
+  code: string;
+  ownerUid: string;
+  ownerName: string;
+  createdAt?: Timestamp;
+}
+
+export interface ReferralRecord {
+  id: string; // equals refereeUid (enforces 1 claim per user)
+  referralCode: string;
+  referrerUid: string;
+  referrerName: string;
+  refereeUid: string;
+  refereeName: string;
+  referrerRewardInr: number;
+  refereeRewardInr: number;
+  createdAt?: Timestamp;
 }
 
 export interface PassPlan {
@@ -57,6 +273,8 @@ export interface PassPlan {
   description: string;
   priceInr: number;
   durationDays: number;
+  allowedCategories?: ExamCategory[]; // [] or undefined = All Exams Access
+  scopeLabel?: string;
   isActive: boolean;
   isPopular: boolean;
   sortOrder: number;
@@ -66,11 +284,14 @@ export interface PassPlan {
 
 export interface Exam {
   id: string;
+  parentId?: string; // '' or undefined = top-level root (e.g. Bank Exam)
+  nodeType?: ExamNodeType; // 'category' -> 'organization' -> 'exam'
   name: string;
   shortCode: string;
   description: string;
   badgeText: string;
   coverKey: string;
+  category?: ExamCategory;
   isActive: boolean;
   sortOrder: number;
   createdAt?: Timestamp;
@@ -87,6 +308,19 @@ export interface Subject {
   updatedAt?: Timestamp;
 }
 
+export interface AdminAccessContext {
+  isAdmin: boolean;
+  isRootOwner: boolean;
+  email: string;
+  displayName: string;
+  roleTitle: string;
+  level: number;
+  parentEmail: string;
+  ancestorPath: string[];
+  permissions: AdminPermission[];
+  member: AdminHierarchyMember | null;
+}
+
 export interface MockTest {
   id: string;
   examId: string;
@@ -95,12 +329,17 @@ export interface MockTest {
   description: string;
   testType: TestType;
   sectionLabel: string;
+  topicLabel?: string;
   durationMinutes: number;
   positiveMarks: number;
   negativeMarks: number;
   questionCount: number;
   isFreeSample: boolean;
+  freePreviewCount?: number; // 0 = full lock unless isFreeSample; N > 0 = first N questions free, rest locked until payment
+  isDailyDose?: boolean;
   isPublished: boolean;
+  expectedCutoff?: number;
+  sectionalTimers?: SectionTimerConfig[];
   benchmarkAvgScore: number;
   benchmarkTopperScore: number;
   createdAt?: Timestamp;
@@ -136,10 +375,23 @@ export interface UserProfile {
   email: string;
   displayName: string;
   photoUrl: string;
+  phone?: string;
+  authMethod?: 'google' | 'phone';
+  state?: string;
+  city?: string;
+  targetExam?: ExamCategory;
+  qualification?: string;
+  registrationCompleted?: boolean;
+  notes?: string;
   activePassPlanId: string;
   activePassName: string;
   validUntil: Timestamp | null;
   lastPassId: string;
+  enrolledCategories?: ExamCategory[];
+  hasAllAccessPass?: boolean;
+  referralCode?: string;
+  walletEarnedInr?: number;
+  walletSpentInr?: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -150,7 +402,14 @@ export interface PassPurchase {
   userEmail: string;
   planId: string;
   planName: string;
+  allowedCategories?: ExamCategory[];
+  scopeLabel?: string;
   amountInr: number;
+  originalAmountInr?: number;
+  couponId?: string;
+  couponCode?: string;
+  couponDiscountInr?: number;
+  walletUsedInr?: number;
   durationDays: number;
   paymentProvider: PaymentProvider;
   razorpayOrderId: string;
@@ -197,6 +456,14 @@ export interface WeakAreaItem {
   advice: string;
 }
 
+export interface TimeTrapItem {
+  questionNumber: number;
+  questionId: string;
+  topic: string;
+  timeSpentSeconds: number;
+  outcome: 'incorrect' | 'skipped';
+}
+
 export interface GradedSolution {
   id: string;
   topic: string;
@@ -206,6 +473,7 @@ export interface GradedSolution {
   correctIndex: number;
   explanation: string;
   outcome: 'correct' | 'incorrect' | 'skipped';
+  timeSpentSeconds: number;
 }
 
 export interface GradedResult {
@@ -213,11 +481,19 @@ export interface GradedResult {
   maxScore: number;
   positiveMarks: number;
   negativeMarks: number;
+  expectedCutoff: number;
+  clearedCutoff: boolean;
   correctCount: number;
   incorrectCount: number;
   skippedCount: number;
   accuracyPct: number;
   durationSeconds: number;
+  avgTimePerQuestion: number;
+  topperAvgTimePerQuestion: number;
+  avgTimeCorrect: number;
+  avgTimeIncorrect: number;
+  tabSwitches: number;
+  timeTraps: TimeTrapItem[];
   rank: number;
   totalCandidates: number;
   percentile: number;
@@ -229,18 +505,154 @@ export interface GradedResult {
   solutions: GradedSolution[];
 }
 
+export interface GeneratedDraftQuestion {
+  topic: string;
+  questionStyle?: string;
+  prompt: string;
+  options: [string, string, string, string];
+  correctIndex: number;
+  explanation: string;
+}
+
+export type LegalSectionId = 'terms' | 'privacy' | 'refund' | 'grievance' | 'disclaimer';
+
+export type CommentCategory = 'doubt' | 'tip' | 'question_issue' | 'feedback';
+
+export interface TestComment {
+  id: string;
+  scopeType: 'exam' | 'test';
+  scopeId: string;
+  scopeTitle: string;
+  authorUid: string;
+  authorName: string;
+  category: CommentCategory;
+  body: string;
+  helpfulCount: number;
+  isPinned: boolean;
+  facultyReply: string;
+  facultyRepliedAt?: Timestamp | null;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export type AppRoute =
   | { view: 'home' }
-  | { view: 'exam'; examId: string }
+  | { view: 'exam'; examId: string; initialTab?: TestType }
+  | { view: 'doubt_solver'; initialPrompt?: string; focusCategory?: ExamCategory }
+  | { view: 'revision' }
   | { view: 'passes' }
   | { view: 'history' }
+  | { view: 'refer' }
+  | { view: 'leaderboard' }
+  | { view: 'planner' }
+  | { view: 'legal'; section?: LegalSectionId }
   | { view: 'admin' }
-  | { view: 'runner'; testId: string; mode: ExamMode }
+  | { view: 'runner'; testId: string; mode: ExamMode; focusWrongOnly?: boolean }
   | { view: 'analysis'; testId: string };
 
 export function hasActivePass(profile: UserProfile | null): boolean {
   if (!profile || !profile.validUntil) return false;
   return profile.validUntil.toMillis() > Date.now();
+}
+
+export function getPassPlanScopeLabel(
+  plan: Pick<PassPlan, 'allowedCategories' | 'scopeLabel'>
+): string {
+  if (plan.scopeLabel && plan.scopeLabel.trim()) return plan.scopeLabel.trim();
+  const cats = Array.isArray(plan.allowedCategories) ? plan.allowedCategories : [];
+  if (cats.length === 0) return 'All Competitive Exams';
+  if (cats.length === 1) return `${EXAM_CATEGORY_LABELS[cats[0]]} Only`;
+  return cats.map((c) => EXAM_CATEGORY_LABELS[c]).join(' + ');
+}
+
+export function doesPlanCoverCategory(plan: PassPlan, category: ExamCategory): boolean {
+  const cats = Array.isArray(plan.allowedCategories) ? plan.allowedCategories : [];
+  return cats.length === 0 || cats.includes(category);
+}
+
+export function resolveExamCategory(
+  exam: Exam | null | undefined,
+  allExams: Exam[]
+): ExamCategory {
+  if (!exam) return 'banking';
+  const byId = new Map(allExams.map((e) => [e.id, e]));
+  let cursor: Exam | undefined = exam;
+  let guard = 0;
+  while (cursor && guard < 12) {
+    if (cursor.category) return cursor.category;
+    if (!cursor.parentId) break;
+    cursor = byId.get(cursor.parentId);
+    guard += 1;
+  }
+  const text = `${exam.name} ${exam.shortCode} ${exam.badgeText}`.toLowerCase();
+  if (/bank|sbi|ibps|rbi|rrb|nabard|clerk|po\b/.test(text)) return 'banking';
+  if (/ssc|cgl|chsl|mts|cpo|gd/.test(text)) return 'ssc';
+  if (/upsc|psc|ias|pcs|civil/.test(text)) return 'upsc_psc';
+  if (/nda|cds|afcat|defence|army|navy|airforce/.test(text)) return 'defence';
+  return 'other';
+}
+
+export function getActivePassScopes(
+  profile: UserProfile | null,
+  userPasses: PassPurchase[] = []
+): { hasAnyActive: boolean; hasAllAccess: boolean; categories: ExamCategory[] } {
+  const now = Date.now();
+  const activePasses = userPasses.filter(
+    (p) => p.status === 'active' && p.validUntil && p.validUntil.toMillis() > now
+  );
+
+  let hasAllAccess = false;
+  const catSet = new Set<ExamCategory>();
+
+  for (const pass of activePasses) {
+    const cats = Array.isArray(pass.allowedCategories) ? pass.allowedCategories : [];
+    if (cats.length === 0) {
+      hasAllAccess = true;
+    } else {
+      cats.forEach((c) => catSet.add(c));
+    }
+  }
+
+  if (hasActivePass(profile)) {
+    if (profile?.hasAllAccessPass === true) {
+      hasAllAccess = true;
+    } else if (Array.isArray(profile?.enrolledCategories) && profile.enrolledCategories.length > 0) {
+      profile.enrolledCategories.forEach((c) => catSet.add(c));
+    } else if (
+      activePasses.length === 0 &&
+      profile?.hasAllAccessPass === undefined &&
+      profile?.enrolledCategories === undefined
+    ) {
+      // Backward compatibility for legacy passes granted before course scoping
+      hasAllAccess = true;
+    }
+  }
+
+  const categories = Array.from(catSet);
+  return {
+    hasAnyActive: hasAllAccess || categories.length > 0,
+    hasAllAccess,
+    categories,
+  };
+}
+
+export function hasPassAccessForCategory(
+  profile: UserProfile | null,
+  userPasses: PassPurchase[],
+  category: ExamCategory
+): boolean {
+  const scopes = getActivePassScopes(profile, userPasses);
+  return scopes.hasAllAccess || scopes.categories.includes(category);
+}
+
+export function hasPassAccessForExam(
+  profile: UserProfile | null,
+  userPasses: PassPurchase[],
+  exam: Exam | null | undefined,
+  allExams: Exam[]
+): boolean {
+  const category = resolveExamCategory(exam, allExams);
+  return hasPassAccessForCategory(profile, userPasses, category);
 }
 
 export function getDaysRemaining(profile: UserProfile | null): number {

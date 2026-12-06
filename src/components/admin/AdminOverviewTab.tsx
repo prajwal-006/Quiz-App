@@ -1,4 +1,14 @@
-import { BookOpen, CheckCircle2, Layers, Sparkles, Ticket, Users, Wallet } from 'lucide-react';
+import { useState } from 'react';
+import {
+  BookOpen,
+  CheckCircle2,
+  Layers,
+  RotateCcw,
+  Sparkles,
+  Ticket,
+  Users,
+  Wallet,
+} from 'lucide-react';
 import {
   formatDateShort,
   hasActivePass,
@@ -19,6 +29,7 @@ interface AdminOverviewTabProps {
   attempts: TestAttempt[];
   seeding: boolean;
   onSeedDemoData: () => void;
+  onResetToBankHierarchy: () => void;
 }
 
 export function AdminOverviewTab({
@@ -30,7 +41,10 @@ export function AdminOverviewTab({
   attempts,
   seeding,
   onSeedDemoData,
+  onResetToBankHierarchy,
 }: AdminOverviewTabProps) {
+  const [confirmReset, setConfirmReset] = useState(false);
+
   const activePassesCount = users.filter((u) => hasActivePass(u)).length;
   const totalRevenue = passes.reduce((sum, p) => sum + (Number(p.amountInr) || 0), 0);
   const publishedTests = tests.filter((t) => t.isPublished).length;
@@ -51,9 +65,9 @@ export function AdminOverviewTab({
       icon: Wallet,
     },
     {
-      label: 'Exam Tracks',
+      label: 'Exam Nodes',
       value: String(exams.length),
-      sub: `${exams.filter((e) => e.isActive).length} active on home`,
+      sub: `${exams.filter((e) => e.isActive).length} active in hierarchy`,
       icon: Layers,
     },
     {
@@ -82,19 +96,57 @@ export function AdminOverviewTab({
         <div>
           <h2 className="text-xl font-bold text-slate-900">Platform Overview</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Live Firestore telemetry across learners, passes, exams, and test completions.
+            Live Firestore telemetry across learners, passes, exam hierarchy, and test completions.
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={seeding}
-          onClick={onSeedDemoData}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-[#1D4ED8]" />
-          {seeding ? 'Seeding Demo Data...' : 'Seed / Restore Demo Data'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={seeding}
+            onClick={onSeedDemoData}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#1D4ED8]" />
+            {seeding ? 'Working...' : 'Ensure Default Seed'}
+          </button>
+
+          {confirmReset ? (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-red-50 border border-red-200 rounded-lg text-xs">
+              <span className="font-semibold text-[#DC2626] whitespace-nowrap">
+                Replace catalog with Bank → SBI → Clerk?
+              </span>
+              <button
+                type="button"
+                disabled={seeding}
+                onClick={() => {
+                  setConfirmReset(false);
+                  onResetToBankHierarchy();
+                }}
+                className="px-2.5 py-1 text-xs font-semibold text-white bg-[#DC2626] rounded-md cursor-pointer"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="px-2 py-1 text-xs text-slate-600 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={() => setConfirmReset(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+              Reset to Bank → SBI → Clerk
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 7 KPI Summary Cards */}

@@ -1,8 +1,11 @@
 import type { User } from 'firebase/auth';
-import { Check, CheckCircle2, Receipt, ShieldCheck } from 'lucide-react';
+import { Check, CheckCircle2, Layers, Receipt, ShieldCheck } from 'lucide-react';
 import {
+  EXAM_CATEGORY_LABELS,
   formatDateShort,
+  getActivePassScopes,
   getDaysRemaining,
+  getPassPlanScopeLabel,
   hasActivePass,
   type PassPlan,
   type PassPurchase,
@@ -28,32 +31,49 @@ export function PassesPage({
 }: PassesPageProps) {
   const activePass = hasActivePass(profile);
   const daysLeft = getDaysRemaining(profile);
+  const activeScopes = getActivePassScopes(profile, passes);
   const activePlans = plans.filter((p) => p.isActive);
+
+  const enrolledScopeSummary = activeScopes.hasAllAccess
+    ? 'All Competitive Exams'
+    : activeScopes.categories.length > 0
+    ? activeScopes.categories.map((c) => EXAM_CATEGORY_LABELS[c]).join(' + ')
+    : 'Free Sample Access';
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-10">
       <section className="max-w-2xl space-y-3">
         <p className="text-xs font-medium text-slate-500">
-          Dynamic Prepaid Passes · All Exams Included
+          Course-Scoped &amp; All-Access Prepaid Passes
         </p>
         <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
-          One pass unlocks every exam, subject, and mock test.
+          Enroll in your target course or unlock all exams.
         </h1>
         <p className="text-base text-slate-600 leading-relaxed">
-          All Free Sample tests stay open for everyone. Activate any pass below for full access to
-          Full-Length, Sectional, and Subject-Wise tests across every exam track.
+          All Free Sample tests stay open for everyone. Choose a dedicated course pass (such as
+          Banking Exams Only) to unlock everything inside that track—including formulas, short
+          tricks, and full mocks—or pick an All-Access Pass for every exam category.
         </p>
       </section>
 
       {user && (
         <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <p className="text-xs text-slate-500">Account Pass Status · {user.email}</p>
+            <p className="text-xs text-slate-500">
+              Account Enrollment Status · {profile?.email || profile?.phone || user.email || user.phoneNumber}
+            </p>
             {activePass ? (
-              <div className="flex items-center gap-2 text-[#059669]">
-                <CheckCircle2 className="w-5 h-5 shrink-0" />
-                <p className="text-lg font-bold text-slate-900">
-                  {profile?.activePassName || 'Active Unlimited Pass'}
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-[#059669]">
+                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+                  <p className="text-lg font-bold text-slate-900">
+                    {profile?.activePassName || 'Active Pass'}
+                  </p>
+                </div>
+                <p className="text-xs text-slate-600 inline-flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                  Unlocked Course Access:{' '}
+                  <strong className="text-slate-900">{enrolledScopeSummary}</strong>
                 </p>
               </div>
             ) : (
@@ -82,6 +102,9 @@ export function PassesPage({
         <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {activePlans.map((plan) => {
             const perDay = (plan.priceInr / Math.max(1, plan.durationDays)).toFixed(2);
+            const scopeText = getPassPlanScopeLabel(plan);
+            const isScoped =
+              Array.isArray(plan.allowedCategories) && plan.allowedCategories.length > 0;
             return (
               <div
                 key={plan.id}
@@ -91,11 +114,20 @@ export function PassesPage({
               >
                 <div>
                   <div className="flex items-center justify-between gap-3">
-                    <h2 className="text-xl font-bold text-slate-900">{plan.name}</h2>
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${
+                        isScoped ? 'text-[#1D4ED8]' : 'text-[#059669]'
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      {scopeText}
+                    </span>
                     {plan.isPopular && (
                       <span className="text-xs font-semibold text-[#1D4ED8]">Recommended</span>
                     )}
                   </div>
+
+                  <h2 className="mt-2 text-xl font-bold text-slate-900">{plan.name}</h2>
 
                   <div className="mt-4 flex items-baseline gap-2">
                     <span className="font-mono text-4xl font-bold text-slate-900 tabular-nums">
@@ -128,10 +160,10 @@ export function PassesPage({
                   }`}
                 >
                   {!user
-                    ? 'Sign in with Google to Buy'
+                    ? 'Register / Login to Enroll'
                     : activePass
-                    ? `Extend +${plan.durationDays} Days — ₹${plan.priceInr}`
-                    : `Buy ${plan.name} — ₹${plan.priceInr}`}
+                    ? `Enroll / Extend +${plan.durationDays} Days — ₹${plan.priceInr}`
+                    : `Enroll Now — ₹${plan.priceInr}`}
                 </button>
               </div>
             );
@@ -141,8 +173,8 @@ export function PassesPage({
 
       <p className="text-xs text-slate-500 flex items-center gap-2">
         <ShieldCheck className="w-4 h-4 text-[#059669] shrink-0" />
-        Renewing before expiry automatically adds the new pass duration onto your existing expiry
-        date.
+        Course isolation applies automatically: a Banking-only pass unlocks all Banking exams and
+        keeps other categories separate unless you enroll in them or upgrade to All-Access.
       </p>
 
       {/* Receipt Table */}
@@ -150,7 +182,7 @@ export function PassesPage({
         <section className="space-y-4">
           <div className="flex items-center gap-2">
             <Receipt className="w-4 h-4 text-slate-500" />
-            <h2 className="text-xl font-bold text-slate-900">Your Pass History</h2>
+            <h2 className="text-xl font-bold text-slate-900">Your Enrollment &amp; Pass History</h2>
           </div>
 
           {passes.length === 0 ? (
@@ -163,6 +195,7 @@ export function PassesPage({
                 <thead className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50/70">
                   <tr>
                     <th className="py-3 px-5 font-medium">Plan</th>
+                    <th className="py-3 px-5 font-medium">Course Access</th>
                     <th className="py-3 px-5 font-medium">Amount</th>
                     <th className="py-3 px-5 font-medium">Duration</th>
                     <th className="py-3 px-5 font-medium">Source</th>
@@ -174,6 +207,12 @@ export function PassesPage({
                   {passes.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50/50">
                       <td className="py-3.5 px-5 font-medium text-slate-900">{p.planName}</td>
+                      <td className="py-3.5 px-5 text-xs font-semibold text-[#1D4ED8]">
+                        {getPassPlanScopeLabel({
+                          allowedCategories: p.allowedCategories,
+                          scopeLabel: p.scopeLabel,
+                        })}
+                      </td>
                       <td className="py-3.5 px-5 font-mono tabular-nums text-slate-900">
                         ₹{p.amountInr}
                       </td>
@@ -184,8 +223,10 @@ export function PassesPage({
                         {p.paymentProvider === 'razorpay'
                           ? 'Razorpay'
                           : p.paymentProvider === 'admin_grant'
-                          ? 'Admin Grant'
-                          : 'Demo Checkout'}
+                          ? 'Complimentary Pass'
+                          : p.paymentProvider === 'free_coupon'
+                          ? 'Promo Coupon'
+                          : 'Test Checkout'}
                       </td>
                       <td className="py-3.5 px-5 font-mono text-xs tabular-nums text-slate-600">
                         {formatDateShort(p.purchasedAt)}

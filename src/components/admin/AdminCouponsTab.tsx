@@ -1,0 +1,473 @@
+import { useState } from 'react';
+import {
+  Edit3,
+  Percent,
+  Plus,
+  RotateCcw,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { deleteCoupon, seedDefaultCoupons, upsertCoupon } from '../../lib/platformService';
+import {
+  formatDateShort,
+  type CouponCode,
+  type CouponDiscountType,
+} from '../../types/platform';
+
+interface AdminCouponsTabProps {
+  coupons: CouponCode[];
+  onNotify: (message: string, tone?: 'success' | 'error') => void;
+}
+
+interface CouponDraft {
+  id?: string;
+  code: string;
+  description: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  maxDiscountInr: number;
+  minOrderInr: number;
+  usageLimit: number;
+  expiresAtIso: string;
+  isActive: boolean;
+}
+
+export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
+  const [draft, setDraft] = useState<CouponDraft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const openNewDraft = () => {
+    setDraft({
+      code: '',
+      description: '',
+      discountType: 'percent',
+      discountValue: 20,
+      maxDiscountInr: 50,
+      minOrderInr: 50,
+      usageLimit: 0,
+      expiresAtIso: '',
+      isActive: true,
+    });
+  };
+
+  const openEditDraft = (c: CouponCode) => {
+    const isoDate = c.expiresAt
+      ? c.expiresAt.toDate().toISOString().slice(0, 10)
+      : '';
+    setDraft({
+      id: c.id,
+      code: c.code,
+      description: c.description,
+      discountType: c.discountType,
+      discountValue: c.discountValue,
+      maxDiscountInr: c.maxDiscountInr,
+      minOrderInr: c.minOrderInr,
+      usageLimit: c.usageLimit,
+      expiresAtIso: isoDate,
+      isActive: c.isActive,
+    });
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft) return;
+    setSaving(true);
+    try {
+      await upsertCoupon({
+        id: draft.id,
+        code: draft.code,
+        description: draft.description,
+        discountType: draft.discountType,
+        discountValue: Number(draft.discountValue),
+        maxDiscountInr: Number(draft.maxDiscountInr || 0),
+        minOrderInr: Number(draft.minOrderInr || 0),
+        usageLimit: Number(draft.usageLimit || 0),
+        expiresAtIso: draft.expiresAtIso || null,
+        isActive: draft.isActive,
+      });
+      onNotify(
+        draft.id
+          ? `Coupon ${draft.code.toUpperCase()} updated live.`
+          : `Coupon ${draft.code.toUpperCase()} created and live in checkout.`
+      );
+      setDraft(null);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to save coupon.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleActive = async (c: CouponCode) => {
+    setSaving(true);
+    try {
+      await upsertCoupon({
+        id: c.id,
+        code: c.code,
+        description: c.description,
+        discountType: c.discountType,
+        discountValue: c.discountValue,
+        maxDiscountInr: c.maxDiscountInr,
+        minOrderInr: c.minOrderInr,
+        usageLimit: c.usageLimit,
+        expiresAtIso: c.expiresAt ? c.expiresAt.toDate().toISOString().slice(0, 10) : null,
+        isActive: !c.isActive,
+      });
+      onNotify(`Coupon ${c.code} ${!c.isActive ? 'activated' : 'paused'}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to update coupon.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (c: CouponCode) => {
+    setSaving(true);
+    try {
+      await deleteCoupon(c.id);
+      setConfirmDeleteId(null);
+      onNotify(`Coupon ${c.code} deleted.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to delete coupon.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSeedDefaults = async () => {
+    setSaving(true);
+    try {
+      const count = await seedDefaultCoupons();
+      onNotify(`Added ${count} starter coupons (WELCOME20 & SBI30).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not seed starter coupons.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const totalRedemptions = coupons.reduce((sum, c) => sum + (c.usedCount || 0), 0);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Coupon Codes &amp; Offers</h2>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Create percentage or flat ₹ discount codes. Active coupons work immediately inside Pass
+            Checkout.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {coupons.length === 0 && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSeedDefaults()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Add Sample Coupons
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openNewDraft}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Create Coupon Code
+          </button>
+        </div>
+      </div>
+
+      {/* Quick KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Total Coupons</p>
+          <p className="font-mono text-2xl font-bold text-slate-900 mt-1">{coupons.length}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Active Offers</p>
+          <p className="font-mono text-2xl font-bold text-[#059669] mt-1">
+            {coupons.filter((c) => c.isActive).length}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Total Redemptions</p>
+          <p className="font-mono text-2xl font-bold text-[#1D4ED8] mt-1">{totalRedemptions}</p>
+        </div>
+      </div>
+
+      {/* Create / Edit Coupon Form */}
+      {draft && (
+        <form
+          onSubmit={(e) => void handleSave(e)}
+          className="bg-white border border-[#1D4ED8]/40 rounded-xl p-6 space-y-4"
+        >
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
+              <Tag className="w-4 h-4 text-[#1D4ED8]" />
+              {draft.id ? `Edit Coupon (${draft.code})` : 'Create New Coupon Code'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setDraft(null)}
+              className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Coupon Code
+              </label>
+              <input
+                type="text"
+                required
+                value={draft.code}
+                onChange={(e) => setDraft({ ...draft, code: e.target.value.toUpperCase() })}
+                placeholder="e.g. SBI25"
+                className="w-full px-3 py-2 text-sm font-mono uppercase bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Discount Type
+              </label>
+              <select
+                value={draft.discountType}
+                onChange={(e) =>
+                  setDraft({ ...draft, discountType: e.target.value as CouponDiscountType })
+                }
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              >
+                <option value="percent">Percentage (% OFF)</option>
+                <option value="flat">Flat Amount (₹ OFF)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {draft.discountType === 'percent' ? 'Discount % (1–100)' : 'Flat Discount (₹)'}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={draft.discountType === 'percent' ? 100 : 100000}
+                required
+                value={draft.discountValue}
+                onChange={(e) => setDraft({ ...draft, discountValue: Number(e.target.value) })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Max Discount Cap (₹, 0 = no cap)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={draft.maxDiscountInr}
+                onChange={(e) => setDraft({ ...draft, maxDiscountInr: Number(e.target.value) })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Min Order Amount (₹)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={draft.minOrderInr}
+                onChange={(e) => setDraft({ ...draft, minOrderInr: Number(e.target.value) })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Max Total Uses (0 = unlimited)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={draft.usageLimit}
+                onChange={(e) => setDraft({ ...draft, usageLimit: Number(e.target.value) })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Offer Description
+              </label>
+              <input
+                type="text"
+                value={draft.description}
+                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                placeholder="e.g. Special exam season discount on all Unlimited Passes"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Expiry Date (optional)
+              </label>
+              <input
+                type="date"
+                value={draft.expiresAtIso}
+                onChange={(e) => setDraft({ ...draft, expiresAtIso: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.isActive}
+                onChange={(e) => setDraft({ ...draft, isActive: e.target.checked })}
+                className="accent-[#1D4ED8]"
+              />
+              Coupon is Active at Checkout
+            </label>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDraft(null)}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-600 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {saving ? 'Saving...' : draft.id ? 'Update Coupon' : 'Save Coupon'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Coupons List */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {coupons.length === 0 ? (
+          <div className="p-10 text-center space-y-2">
+            <Percent className="w-8 h-8 text-slate-300 mx-auto" />
+            <p className="text-sm font-semibold text-slate-700">No coupon codes yet</p>
+            <p className="text-xs text-slate-500">
+              Click &ldquo;Create Coupon Code&rdquo; or &ldquo;Add Sample Coupons&rdquo; above to
+              launch checkout discounts.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {coupons.map((c) => {
+              const badge =
+                c.discountType === 'percent'
+                  ? `${c.discountValue}% OFF${c.maxDiscountInr > 0 ? ` (up to ₹${c.maxDiscountInr})` : ''}`
+                  : `₹${c.discountValue} FLAT OFF`;
+              const isExpired = Boolean(c.expiresAt && c.expiresAt.toMillis() < Date.now());
+
+              return (
+                <div
+                  key={c.id}
+                  className={`p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                    c.isActive && !isExpired ? 'bg-white' : 'bg-slate-50/70 opacity-75'
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-sm font-bold text-[#1D4ED8] bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-md">
+                        {c.code}
+                      </span>
+                      <span className="text-xs font-bold text-slate-800">{badge}</span>
+                      {isExpired && (
+                        <span className="text-[11px] font-semibold text-[#DC2626]">Expired</span>
+                      )}
+                    </div>
+                    {c.description && <p className="text-xs text-slate-600">{c.description}</p>}
+                    <p className="text-[11px] font-mono text-slate-400">
+                      Min order ₹{c.minOrderInr} · Used {c.usedCount}
+                      {c.usageLimit > 0 ? `/${c.usageLimit}` : ' (unlimited)'}
+                      {c.expiresAt ? ` · Expires ${formatDateShort(c.expiresAt)}` : ' · No expiry'}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleToggleActive(c)}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer ${
+                        c.isActive
+                          ? 'text-[#059669] bg-emerald-50 border-emerald-200'
+                          : 'text-slate-500 bg-white border-slate-200'
+                      }`}
+                    >
+                      {c.isActive ? 'Active' : 'Paused'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditDraft(c)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Edit
+                    </button>
+
+                    {confirmDeleteId === c.id ? (
+                      <div className="flex items-center gap-1 bg-red-50 border border-red-200 rounded-md px-2 py-1 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(c)}
+                          className="font-semibold text-[#DC2626] cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="text-slate-600 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(c.id)}
+                        className="p-1.5 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-lg cursor-pointer"
+                        title="Delete coupon"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

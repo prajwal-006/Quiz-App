@@ -1,34 +1,41 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Megaphone, Save } from 'lucide-react';
+import { AlertTriangle, Flame, Megaphone, Save } from 'lucide-react';
 import { saveSiteSettings } from '../../lib/platformService';
-import type { SiteSettings } from '../../types/platform';
+import type { MockTest, SiteSettings } from '../../types/platform';
 
 interface AdminAppearanceTabProps {
   siteSettings: SiteSettings;
+  tests: MockTest[];
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
-export function AdminAppearanceTab({ siteSettings, onNotify }: AdminAppearanceTabProps) {
+export function AdminAppearanceTab({ siteSettings, tests, onNotify }: AdminAppearanceTabProps) {
   const [form, setForm] = useState({
     siteTitle: siteSettings.siteTitle,
+    domain: siteSettings.domain || 'scorevault.in',
     heroHeadline: siteSettings.heroHeadline,
     heroSubtitle: siteSettings.heroSubtitle,
     announcementText: siteSettings.announcementText,
     showAnnouncement: siteSettings.showAnnouncement,
     freeTrialLimit: siteSettings.freeTrialLimit,
     maintenanceMode: siteSettings.maintenanceMode,
+    dailyQuizTestId: siteSettings.dailyQuizTestId || '',
+    dailyQuizTitle: siteSettings.dailyQuizTitle || 'Daily Current Affairs & 10-Min Free Dose',
   });
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setForm({
       siteTitle: siteSettings.siteTitle,
+      domain: siteSettings.domain || 'scorevault.in',
       heroHeadline: siteSettings.heroHeadline,
       heroSubtitle: siteSettings.heroSubtitle,
       announcementText: siteSettings.announcementText,
       showAnnouncement: siteSettings.showAnnouncement,
       freeTrialLimit: siteSettings.freeTrialLimit,
       maintenanceMode: siteSettings.maintenanceMode,
+      dailyQuizTestId: siteSettings.dailyQuizTestId || '',
+      dailyQuizTitle: siteSettings.dailyQuizTitle || 'Daily Current Affairs & 10-Min Free Dose',
     });
   }, [siteSettings]);
 
@@ -40,8 +47,11 @@ export function AdminAppearanceTab({ siteSettings, onNotify }: AdminAppearanceTa
     }
     setSaving(true);
     try {
-      await saveSiteSettings(form);
-      onNotify('Site settings published live.');
+      await saveSiteSettings({
+        ...siteSettings,
+        ...form,
+      });
+      onNotify('Site settings & Daily Dose configuration published live.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to save site settings.', 'error');
     } finally {
@@ -52,9 +62,9 @@ export function AdminAppearanceTab({ siteSettings, onNotify }: AdminAppearanceTa
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h2 className="text-xl font-bold text-slate-900">Site Appearance & Announcements</h2>
+        <h2 className="text-xl font-bold text-slate-900">Site Branding, Daily Dose & Announcements</h2>
         <p className="text-sm text-slate-600 mt-0.5">
-          Control branding, hero messaging, top announcement banner, and maintenance mode in real time.
+          Control branding, domain, hero messaging, Daily Free Dose quiz, top announcement banner, and maintenance mode in real time.
         </p>
       </div>
 
@@ -75,7 +85,7 @@ export function AdminAppearanceTab({ siteSettings, onNotify }: AdminAppearanceTa
         onSubmit={(e) => void handleSubmit(e)}
         className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
               Site Title / Brand Name
@@ -91,7 +101,20 @@ export function AdminAppearanceTab({ siteSettings, onNotify }: AdminAppearanceTa
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Free-Trial Sample Limit (Reference Counter)
+              Domain Name
+            </label>
+            <input
+              type="text"
+              value={form.domain}
+              onChange={(e) => setForm({ ...form, domain: e.target.value })}
+              placeholder="scorevault.in"
+              className="w-full px-3.5 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Free-Trial Limit
             </label>
             <input
               type="number"
@@ -130,7 +153,48 @@ export function AdminAppearanceTab({ siteSettings, onNotify }: AdminAppearanceTa
           />
         </div>
 
-        <div className="pt-3 border-t border-slate-100 space-y-4">
+        {/* Daily Current Affairs & 10-Min Free Dose Widget CMS */}
+        <div className="pt-4 border-t border-slate-100 space-y-4">
+          <div className="flex items-center gap-2">
+            <Flame className="w-4 h-4 text-[#D97706]" />
+            <h3 className="text-sm font-bold text-slate-900">
+              Daily Current Affairs & 10-Min Free Dose Widget
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Widget Heading
+              </label>
+              <input
+                type="text"
+                value={form.dailyQuizTitle}
+                onChange={(e) => setForm({ ...form, dailyQuizTitle: e.target.value })}
+                placeholder="Daily Current Affairs & 10-Min Free Dose"
+                className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Featured Daily Free Quiz
+              </label>
+              <select
+                value={form.dailyQuizTestId}
+                onChange={(e) => setForm({ ...form, dailyQuizTestId: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              >
+                <option value="">Auto-pick first Daily Dose / Free Sample</option>
+                {tests.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title} ({t.questionCount} Qs{t.isDailyDose ? ' · Daily Dose' : ''})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100 space-y-4">
           <div className="flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-semibold text-slate-900">Top Announcement Banner</p>
@@ -163,7 +227,7 @@ export function AdminAppearanceTab({ siteSettings, onNotify }: AdminAppearanceTa
               type="text"
               value={form.announcementText}
               onChange={(e) => setForm({ ...form, announcementText: e.target.value })}
-              placeholder="e.g., New UPSC Prelims GS-I & Banking PO Full-Length Mocks live now!"
+              placeholder="e.g., ScoreVault 2025 UPSC Prelims & Banking PO Mocks live now!"
               className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
             />
           </div>
@@ -210,3 +274,4 @@ export function AdminAppearanceTab({ siteSettings, onNotify }: AdminAppearanceTa
     </div>
   );
 }
+

@@ -3,12 +3,23 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Edit3,
   Gift,
+  Phone,
   Search,
   ShieldOff,
+  Trash2,
+  UserPlus,
+  X,
   XCircle,
 } from 'lucide-react';
-import { adminGrantOrExtendPass, adminRevokeUserPass } from '../../lib/platformService';
+import {
+  adminCreateUserAccount,
+  adminDeleteUserAccount,
+  adminGrantOrExtendPass,
+  adminRevokeUserPass,
+  adminUpdateUserAccount,
+} from '../../lib/platformService';
 import {
   formatDateShort,
   getDaysRemaining,
@@ -18,6 +29,7 @@ import {
   type TestAttempt,
   type UserProfile,
 } from '../../types/platform';
+import { DoubleConfirmModal, type DoubleConfirmSpec } from './DoubleConfirmModal';
 
 interface AdminUsersTabProps {
   users: UserProfile[];
@@ -25,6 +37,33 @@ interface AdminUsersTabProps {
   passes: PassPurchase[];
   attempts: TestAttempt[];
   onNotify: (message: string, tone?: 'success' | 'error') => void;
+}
+
+interface NewUserDraft {
+  displayName: string;
+  email: string;
+  phone: string;
+  notes: string;
+  initialPlanId: string; // 'none' | 'custom' | planId
+  customDays: number;
+}
+
+interface EditUserDraft {
+  target: UserProfile;
+  displayName: string;
+  email: string;
+  phone: string;
+  notes: string;
+  passMode: 'keep' | 'free' | 'plan' | 'custom_date';
+  planId: string;
+  customExpiryIso: string;
+}
+
+function toIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function AdminUsersTab({
@@ -37,10 +76,14 @@ export function AdminUsersTab({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'none'>('all');
   const [expandedUid, setExpandedUid] = useState<string | null>(null);
+
+  const [newUserDraft, setNewUserDraft] = useState<NewUserDraft | null>(null);
+  const [editUserDraft, setEditUserDraft] = useState<EditUserDraft | null>(null);
   const [grantUser, setGrantUser] = useState<UserProfile | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState<string>('custom');
   const [customDays, setCustomDays] = useState<number>(15);
-  const [busyUid, setBusyUid] = useState<string | null>(null);
+
+  const [confirmSpec, setConfirmSpec] = useState<DoubleConfirmSpec | null>(null);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -52,55 +95,331 @@ export function AdminUsersTab({
       return (
         u.displayName.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
+        (u.phone?.toLowerCase().includes(q) ?? false) ||
         u.uid.toLowerCase().includes(q)
       );
     });
   }, [users, search, statusFilter]);
 
-  const handleGrantSubmit = async (e: React.FormEvent) => {
+  // 1. Add Customer Account (Protected by 2-Step Double Confirmation)
+  const handleAddUserSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!grantUser) return;
-    setBusyUid(grantUser.uid);
-    try {
-      const chosenPlan = plans.find((p) => p.id === selectedPlanId);
-      const daysToAdd = chosenPlan ? chosenPlan.durationDays : Math.max(1, Number(customDays) || 15);
-      const planName = chosenPlan ? chosenPlan.name : `Admin Grant (${daysToAdd}-Day Pass)`;
-      const planId = chosenPlan ? chosenPlan.id : `admin_custom_${daysToAdd}d`;
-
-      await adminGrantOrExtendPass({
-        targetUser: grantUser,
-        planId,
-        planName,
-        daysToAdd,
-      });
-      onNotify(`Granted +${daysToAdd} days to ${grantUser.email}.`);
-      setGrantUser(null);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not grant pass.', 'error');
-    } finally {
-      setBusyUid(null);
+    if (!newUserDraft) return;
+    if (newUserDraft.displayName.trim().length < 2 || !newUserDraft.email.includes('@')) {
+      onNotify('Please enter a valid customer name and email address.', 'error');
+      return;
     }
+
+    const chosenPlan = plans.find((p) => p.id === newUserDraft.initialPlanId) || null;
+    const passSummary =
+      newUserDraft.initialPlanId === 'none'
+        ? 'Free Tier (No active pass)'
+        : chosenPlan
+        ? `${chosenPlan.name} (${chosenPlan.durationDays} days)`
+        : `Custom Admin Pass (${Math.max(1, Number(newUserDraft.customDays) || 15)} days)`;
+
+    setConfirmSpec({
+      tone: 'primary',
+      step1Title: 'Confirm New Customer Account',
+      step1Question:
+        'Are you sure you want to add this new customer account to the platform database?',
+      step1Details: [
+        { label: 'Customer Name', value: newUserDraft.displayName.trim() },
+        { label: 'Email Address', value: newUserDraft.email.trim().toLowerCase() },
+        { label: 'Phone Number', value: newUserDraft.phone.trim() || 'Not provided' },
+        { label: 'Initial Pass Tier', value: passSummary },
+      ],
+      step1NextLabel: 'Continue to Final Verification',
+      step2Title: 'Final Safety Check — Create Customer Record',
+      step2Warning:
+        'Please double-check the customer email and pass assignment before creating the account.',
+      step2Impacts: [
+        `Creates a live customer record for ${newUserDraft.email.trim().toLowerCase()} in Firestore immediately.`,
+        newUserDraft.initialPlanId === 'none'
+          ? 'Account starts on Free Tier (Free Sample tests only).'
+          : `Immediately grants ${passSummary} and logs an Admin Grant receipt.`,
+        'You can edit any customer details or pass type later from Users & Passes.',
+      ],
+      step2AcknowledgeLabel:
+        'I have verified the customer email and initial pass details and want to add this user.',
+      step2ConfirmLabel: 'Confirm & Add User',
+      onConfirm: async () => {
+        try {
+          await adminCreateUserAccount({
+            displayName: newUserDraft.displayName,
+            email: newUserDraft.email,
+            phone: newUserDraft.phone,
+            notes: newUserDraft.notes,
+            plan: chosenPlan,
+            customDays:
+              newUserDraft.initialPlanId === 'custom'
+                ? Math.max(1, Number(newUserDraft.customDays) || 15)
+                : 0,
+          });
+          onNotify(`Added customer account for ${newUserDraft.email.trim().toLowerCase()}.`);
+          setNewUserDraft(null);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Could not add user.', 'error');
+        }
+      },
+    });
   };
 
-  const handleRevoke = async (target: UserProfile) => {
-    setBusyUid(target.uid);
-    try {
-      await adminRevokeUserPass(target);
-      onNotify(`Revoked active pass for ${target.email}.`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not revoke pass.', 'error');
-    } finally {
-      setBusyUid(null);
+  // 2. Edit Customer Account & Pass Details (Protected by 2-Step Double Confirmation)
+  const openEditUser = (u: UserProfile) => {
+    setGrantUser(null);
+    setNewUserDraft(null);
+    const defaultDate = u.validUntil
+      ? toIsoDate(u.validUntil.toDate())
+      : toIsoDate(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000));
+    setEditUserDraft({
+      target: u,
+      displayName: u.displayName,
+      email: u.email,
+      phone: u.phone || '',
+      notes: u.notes || '',
+      passMode: 'keep',
+      planId: plans[0]?.id || '',
+      customExpiryIso: defaultDate,
+    });
+  };
+
+  const handleEditUserSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editUserDraft) return;
+    if (editUserDraft.displayName.trim().length < 1 || !editUserDraft.email.includes('@')) {
+      onNotify('Customer name and valid email are required.', 'error');
+      return;
     }
+
+    const chosenPlan = plans.find((p) => p.id === editUserDraft.planId) || null;
+    const prevPass = hasActivePass(editUserDraft.target)
+      ? `${editUserDraft.target.activePassName} (till ${formatDateShort(editUserDraft.target.validUntil)})`
+      : 'Free Tier';
+
+    const nextPassSummary =
+      editUserDraft.passMode === 'keep'
+        ? `Unchanged (${prevPass})`
+        : editUserDraft.passMode === 'free'
+        ? 'Cancel Pass → Free Tier'
+        : editUserDraft.passMode === 'plan' && chosenPlan
+        ? `Switch to ${chosenPlan.name} (${chosenPlan.durationDays} days from today)`
+        : `Custom Expiry Date (${editUserDraft.customExpiryIso})`;
+
+    setConfirmSpec({
+      tone: editUserDraft.passMode === 'free' ? 'danger' : 'warning',
+      step1Title: 'Confirm Customer Account Edit',
+      step1Question:
+        'Are you sure you want to modify this customer’s account details and pass configuration?',
+      step1Details: [
+        { label: 'Name', value: `${editUserDraft.target.displayName} → ${editUserDraft.displayName.trim()}` },
+        { label: 'Email', value: `${editUserDraft.target.email} → ${editUserDraft.email.trim().toLowerCase()}` },
+        { label: 'Phone', value: editUserDraft.phone.trim() || 'None' },
+        { label: 'Pass Status Change', value: nextPassSummary },
+      ],
+      step1NextLabel: 'Continue to Final Verification',
+      step2Title: 'Final Safety Check — Apply Account Update',
+      step2Warning:
+        editUserDraft.passMode === 'free'
+          ? 'Warning: Changing this customer to Free Tier will immediately cancel their paid access to locked mock tests.'
+          : 'Confirming this update will overwrite the customer’s live profile and pass access immediately.',
+      step2Impacts: [
+        'Customer profile fields (Name, Email, Phone, Notes) update in Firestore immediately.',
+        editUserDraft.passMode === 'keep'
+          ? 'Existing pass validity and expiry date remain untouched.'
+          : editUserDraft.passMode === 'free'
+          ? 'Active pass is cancelled immediately; customer will only access Free Sample tests.'
+          : `New pass access (${nextPassSummary}) activates immediately and records an Admin Grant entry.`,
+      ],
+      step2AcknowledgeLabel:
+        'I have verified all edited customer fields and pass settings and want to save these changes.',
+      step2ConfirmLabel: 'Confirm & Save Account Changes',
+      onConfirm: async () => {
+        try {
+          await adminUpdateUserAccount({
+            targetUser: editUserDraft.target,
+            displayName: editUserDraft.displayName,
+            email: editUserDraft.email,
+            phone: editUserDraft.phone,
+            notes: editUserDraft.notes,
+            passMode: editUserDraft.passMode,
+            plan: chosenPlan,
+            customExpiryIso: editUserDraft.customExpiryIso,
+          });
+          onNotify(`Updated account details for ${editUserDraft.displayName.trim()}.`);
+          setEditUserDraft(null);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Could not update user account.', 'error');
+        }
+      },
+    });
+  };
+
+  // 3. Grant / Change / Extend Pass (Protected by 2-Step Double Confirmation)
+  const handleGrantSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!grantUser) return;
+    const chosenPlan = plans.find((p) => p.id === selectedPlanId);
+    const daysToAdd = chosenPlan ? chosenPlan.durationDays : Math.max(1, Number(customDays) || 15);
+    const planName = chosenPlan ? chosenPlan.name : `Admin Grant (${daysToAdd}-Day Pass)`;
+    const planId = chosenPlan ? chosenPlan.id : `admin_custom_${daysToAdd}d`;
+
+    const currentExpiryMs = grantUser.validUntil ? grantUser.validUntil.toMillis() : 0;
+    const baseMs = currentExpiryMs > Date.now() ? currentExpiryMs : Date.now();
+    const projectedExpiry = new Date(baseMs + daysToAdd * 24 * 60 * 60 * 1000).toLocaleDateString(
+      'en-IN',
+      { day: 'numeric', month: 'short', year: 'numeric' }
+    );
+
+    setConfirmSpec({
+      tone: 'primary',
+      step1Title: 'Confirm Pass Plan Assignment',
+      step1Question: `Are you sure you want to change or extend the pass for ${grantUser.displayName}?`,
+      step1Details: [
+        { label: 'Customer', value: `${grantUser.displayName} (${grantUser.email})` },
+        {
+          label: 'Current Status',
+          value: hasActivePass(grantUser)
+            ? `${grantUser.activePassName} (till ${formatDateShort(grantUser.validUntil)})`
+            : 'Free Tier',
+        },
+        { label: 'New Pass Type', value: `${planName} (+${daysToAdd} days)` },
+        { label: 'New Expiry Date', value: projectedExpiry },
+      ],
+      step1NextLabel: 'Continue to Final Check',
+      step2Title: 'Final Safety Check — Activate Customer Pass',
+      step2Warning:
+        'This immediately unlocks every paid exam and mock test for this customer without charging Razorpay.',
+      step2Impacts: [
+        `Adds +${daysToAdd} days and updates active pass type to "${planName}".`,
+        `New valid-until expiry will be ${projectedExpiry}.`,
+        'Logs a permanent Admin Grant receipt under Pass Receipts for auditing.',
+      ],
+      step2AcknowledgeLabel: `I confirm granting "${planName}" (+${daysToAdd} days) to ${grantUser.email}.`,
+      step2ConfirmLabel: 'Confirm & Apply Pass',
+      onConfirm: async () => {
+        try {
+          await adminGrantOrExtendPass({
+            targetUser: grantUser,
+            planId,
+            planName,
+            daysToAdd,
+          });
+          onNotify(`Applied ${planName} (+${daysToAdd} days) to ${grantUser.email}.`);
+          setGrantUser(null);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Could not update pass.', 'error');
+        }
+      },
+    });
+  };
+
+  // 4. Cancel / Revoke Active Pass (Protected by 2-Step Double Confirmation)
+  const requestRevokePass = (target: UserProfile) => {
+    setConfirmSpec({
+      tone: 'danger',
+      step1Title: 'Cancel Customer Active Pass',
+      step1Question: `Are you sure you want to cancel ${target.displayName}’s active pass?`,
+      step1Details: [
+        { label: 'Customer', value: `${target.displayName} (${target.email})` },
+        { label: 'Active Pass', value: target.activePassName || 'Active Pass' },
+        { label: 'Remaining Validity', value: `${getDaysRemaining(target)} days (till ${formatDateShort(target.validUntil)})` },
+      ],
+      step1NextLabel: 'Continue to Final Cancellation Check',
+      step2Title: 'Final Safety Warning — Confirm Pass Cancellation',
+      step2Warning:
+        'Are you absolutely sure you want to cancel this pass? The customer will immediately lose access to all paid tests.',
+      step2Impacts: [
+        `Cancels ${getDaysRemaining(target)} remaining days of "${target.activePassName || 'Unlimited Pass'}".`,
+        'Customer is downgraded to Free Tier immediately across all devices.',
+        'Past payment receipts remain stored for audit records, but access is revoked now.',
+      ],
+      step2AcknowledgeLabel: `I understand this immediately cancels the active pass for ${target.email}.`,
+      step2ConfirmLabel: 'Yes, Cancel Customer Pass',
+      onConfirm: async () => {
+        try {
+          await adminRevokeUserPass(target);
+          onNotify(`Cancelled active pass for ${target.email}.`);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Could not cancel pass.', 'error');
+        }
+      },
+    });
+  };
+
+  // 5. Delete User Account (Protected by 2-Step Double Confirmation)
+  const requestDeleteUser = (target: UserProfile) => {
+    setConfirmSpec({
+      tone: 'danger',
+      step1Title: 'Delete Customer Account',
+      step1Question: `Are you sure you want to delete ${target.displayName}’s account from ScoreVault?`,
+      step1Details: [
+        { label: 'Customer Name', value: target.displayName },
+        { label: 'Customer Email', value: target.email },
+        { label: 'Account UID', value: target.uid },
+        {
+          label: 'Active Pass',
+          value: hasActivePass(target)
+            ? `${target.activePassName} (till ${formatDateShort(target.validUntil)})`
+            : 'None (Free Tier)',
+        },
+      ],
+      step1NextLabel: 'Continue to Permanent Deletion Check',
+      step2Title: 'Final Safety Warning — Permanent User Deletion',
+      step2Warning:
+        'This permanently deletes the customer profile record and immediately removes any active pass attached to it. Consider using "Edit Account" instead if you only want to change details.',
+      step2Impacts: [
+        `Permanently removes /users/${target.uid} from Firestore.`,
+        hasActivePass(target)
+          ? 'The customer’s active paid pass access will stop immediately.'
+          : 'Removes the customer from the Users & Passes directory.',
+        'This action cannot be undone automatically.',
+      ],
+      step2AcknowledgeLabel: `I confirm I want to permanently delete the user account for ${target.email}.`,
+      step2ConfirmLabel: 'Permanently Delete User',
+      onConfirm: async () => {
+        try {
+          await adminDeleteUserAccount(target);
+          if (editUserDraft?.target.uid === target.uid) setEditUserDraft(null);
+          if (grantUser?.uid === target.uid) setGrantUser(null);
+          onNotify(`Deleted user account for ${target.email}.`);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Could not delete user.', 'error');
+        }
+      },
+    });
   };
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">Users & Passes</h2>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Inspect learner accounts, review test histories, and grant, extend, or revoke passes in one click.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Users &amp; Passes</h2>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Add, edit, or delete customer accounts and manage pass plans—every sensitive change is
+            protected by 2-step verification.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setEditUserDraft(null);
+            setGrantUser(null);
+            setNewUserDraft({
+              displayName: '',
+              email: '',
+              phone: '',
+              notes: '',
+              initialPlanId: 'none',
+              customDays: 15,
+            });
+          }}
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+        >
+          <UserPlus className="w-4 h-4" />
+          Add User
+        </button>
       </div>
 
       {/* Filter Bar */}
@@ -111,7 +430,7 @@ export function AdminUsersTab({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by name or email..."
+            placeholder="Search by name, email, or phone..."
             className="w-full pl-10 pr-4 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
           />
         </div>
@@ -134,7 +453,7 @@ export function AdminUsersTab({
               key={f.id}
               type="button"
               onClick={() => setStatusFilter(f.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                 statusFilter === f.id
                   ? 'bg-slate-900 text-white border-slate-900'
                   : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -146,22 +465,310 @@ export function AdminUsersTab({
         </div>
       </div>
 
-      {/* Grant/Extend Pass Inline Modal */}
+      {/* ADD NEW USER FORM */}
+      {newUserDraft && (
+        <form
+          onSubmit={handleAddUserSubmit}
+          className="bg-white border border-[#1D4ED8]/40 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Add New Customer Account</h3>
+              <p className="text-xs text-slate-500">
+                Requires 2-step confirmation before writing to Firestore.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNewUserDraft(null)}
+              className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Customer Full Name
+              </label>
+              <input
+                type="text"
+                required
+                value={newUserDraft.displayName}
+                onChange={(e) => setNewUserDraft({ ...newUserDraft, displayName: e.target.value })}
+                placeholder="e.g. Rahul Sharma"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Email Address
+              </label>
+              <input
+                type="email"
+                required
+                value={newUserDraft.email}
+                onChange={(e) => setNewUserDraft({ ...newUserDraft, email: e.target.value })}
+                placeholder="customer@gmail.com"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Phone Number (Optional)
+              </label>
+              <input
+                type="text"
+                value={newUserDraft.phone}
+                onChange={(e) => setNewUserDraft({ ...newUserDraft, phone: e.target.value })}
+                placeholder="+91 98765 43210"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Initial Pass Assignment
+              </label>
+              <select
+                value={newUserDraft.initialPlanId}
+                onChange={(e) =>
+                  setNewUserDraft({ ...newUserDraft, initialPlanId: e.target.value })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              >
+                <option value="none">Free Tier (No Active Pass)</option>
+                {plans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.durationDays} days · ₹{p.priceInr})
+                  </option>
+                ))}
+                <option value="custom">Custom Duration (Days)</option>
+              </select>
+            </div>
+            {newUserDraft.initialPlanId === 'custom' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Custom Pass Duration (Days)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={newUserDraft.customDays}
+                  onChange={(e) =>
+                    setNewUserDraft({ ...newUserDraft, customDays: Number(e.target.value) })
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            )}
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Admin Notes (Optional)
+              </label>
+              <input
+                type="text"
+                value={newUserDraft.notes}
+                onChange={(e) => setNewUserDraft({ ...newUserDraft, notes: e.target.value })}
+                placeholder="e.g. Offline UPI receipt #4412, SBI Clerk batch"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setNewUserDraft(null)}
+              className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+            >
+              Review &amp; Add User
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* EDIT EXISTING CUSTOMER ACCOUNT FORM */}
+      {editUserDraft && (
+        <form
+          onSubmit={handleEditUserSubmit}
+          className="bg-white border border-[#1D4ED8]/40 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Edit Customer Account — {editUserDraft.target.displayName}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Modify profile details, phone, notes, or pass plan anytime instead of deleting.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditUserDraft(null)}
+              className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Customer Name
+              </label>
+              <input
+                type="text"
+                required
+                value={editUserDraft.displayName}
+                onChange={(e) =>
+                  setEditUserDraft({ ...editUserDraft, displayName: e.target.value })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Email Address
+              </label>
+              <input
+                type="email"
+                required
+                value={editUserDraft.email}
+                onChange={(e) => setEditUserDraft({ ...editUserDraft, email: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Phone Number
+              </label>
+              <input
+                type="text"
+                value={editUserDraft.phone}
+                onChange={(e) => setEditUserDraft({ ...editUserDraft, phone: e.target.value })}
+                placeholder="+91 ..."
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Pass Plan Adjustment
+              </label>
+              <select
+                value={editUserDraft.passMode}
+                onChange={(e) =>
+                  setEditUserDraft({
+                    ...editUserDraft,
+                    passMode: e.target.value as EditUserDraft['passMode'],
+                  })
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              >
+                <option value="keep">Keep Current Pass Status</option>
+                <option value="plan">Switch to Specific Pass Plan</option>
+                <option value="custom_date">Set Custom Expiry Date</option>
+                <option value="free">Cancel Pass (Downgrade to Free Tier)</option>
+              </select>
+            </div>
+
+            {editUserDraft.passMode === 'plan' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Select Pass Plan
+                </label>
+                <select
+                  value={editUserDraft.planId}
+                  onChange={(e) => setEditUserDraft({ ...editUserDraft, planId: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                >
+                  {plans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.durationDays} days · ₹{p.priceInr})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {editUserDraft.passMode === 'custom_date' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Valid Until Date
+                </label>
+                <input
+                  type="date"
+                  value={editUserDraft.customExpiryIso}
+                  onChange={(e) =>
+                    setEditUserDraft({ ...editUserDraft, customExpiryIso: e.target.value })
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            )}
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Account Notes
+              </label>
+              <input
+                type="text"
+                value={editUserDraft.notes}
+                onChange={(e) => setEditUserDraft({ ...editUserDraft, notes: e.target.value })}
+                placeholder="Support ticket note, exam preference, or payment reference..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setEditUserDraft(null)}
+              className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+            >
+              Review &amp; Save Changes
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* GRANT / EXTEND PASS INLINE PANEL */}
       {grantUser && (
         <form
-          onSubmit={(e) => void handleGrantSubmit(e)}
+          onSubmit={handleGrantSubmit}
           className="bg-white border border-[#1D4ED8]/40 rounded-xl p-5 space-y-4"
         >
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Grant or Extend Pass — {grantUser.displayName}
+                Change or Extend Pass — {grantUser.displayName}
               </h3>
               <p className="text-xs text-slate-500">
                 {grantUser.email} · Current expiry:{' '}
                 {hasActivePass(grantUser) ? formatDateShort(grantUser.validUntil) : 'None'}
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setGrantUser(null)}
+              className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -210,10 +817,9 @@ export function AdminUsersTab({
             </button>
             <button
               type="submit"
-              disabled={busyUid === grantUser.uid}
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
-              {busyUid === grantUser.uid ? 'Updating...' : 'Apply Pass Immediately'}
+              Review &amp; Apply Pass
             </button>
           </div>
         </form>
@@ -234,7 +840,7 @@ export function AdminUsersTab({
 
               return (
                 <div key={u.uid} className="p-4 sm:p-5">
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
                     <div className="flex items-center gap-3 min-w-0">
                       {u.photoUrl ? (
                         <img
@@ -253,7 +859,17 @@ export function AdminUsersTab({
                           {u.displayName}
                         </p>
                         <p className="text-xs text-slate-500 truncate">
-                          {u.email} ·{' '}
+                          {u.email}
+                          {u.phone && (
+                            <>
+                              {' · '}
+                              <span className="inline-flex items-center gap-1 font-mono">
+                                <Phone className="w-3 h-3 text-slate-400" />
+                                {u.phone}
+                              </span>
+                            </>
+                          )}
+                          {' · '}
                           <span className="font-mono tabular-nums">
                             {userAttempts.length} attempts
                           </span>
@@ -261,8 +877,8 @@ export function AdminUsersTab({
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3">
-                      <div className="text-xs">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="text-xs mr-1">
                         {active ? (
                           <span className="inline-flex items-center gap-1.5 font-semibold text-[#059669]">
                             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -277,30 +893,49 @@ export function AdminUsersTab({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditUser(u)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Edit
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => {
+                            setEditUserDraft(null);
+                            setNewUserDraft(null);
                             setGrantUser(u);
                             setSelectedPlanId(plans[0]?.id ?? 'custom');
                           }}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                         >
                           <Gift className="w-3.5 h-3.5" />
-                          {active ? 'Extend' : 'Grant Pass'}
+                          {active ? 'Change Pass' : 'Grant Pass'}
                         </button>
 
                         {active && (
                           <button
                             type="button"
-                            disabled={busyUid === u.uid}
-                            onClick={() => void handleRevoke(u)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#DC2626] bg-red-50 hover:bg-red-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                            onClick={() => requestRevokePass(u)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#B45309] bg-amber-50 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                           >
                             <ShieldOff className="w-3.5 h-3.5" />
-                            Revoke
+                            Cancel Pass
                           </button>
                         )}
+
+                        <button
+                          type="button"
+                          onClick={() => requestDeleteUser(u)}
+                          title="Delete customer account"
+                          className="p-1.5 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
 
                         <button
                           type="button"
@@ -319,53 +954,61 @@ export function AdminUsersTab({
                   </div>
 
                   {isExpanded && (
-                    <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                      <div className="bg-slate-50 rounded-lg p-3.5 space-y-2">
-                        <p className="font-semibold text-slate-800">
-                          Recent Test Attempts ({userAttempts.length})
-                        </p>
-                        {userAttempts.length === 0 ? (
-                          <p className="text-slate-500">No attempts yet.</p>
-                        ) : (
-                          <ul className="space-y-1.5">
-                            {userAttempts.slice(0, 6).map((a) => (
-                              <li
-                                key={a.id}
-                                className="flex items-center justify-between gap-2 text-slate-700"
-                              >
-                                <span className="truncate">{a.testTitle}</span>
-                                <span className="font-mono tabular-nums shrink-0 text-slate-900">
-                                  {a.score}/{a.maxScore} ({a.accuracyPct}%)
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
+                    <div className="mt-4 pt-4 border-t border-slate-100 space-y-3 text-xs">
+                      {u.notes && (
+                        <div className="px-3.5 py-2 bg-blue-50/60 border border-blue-100 rounded-lg text-slate-700">
+                          <span className="font-semibold text-slate-900">Admin Notes:</span>{' '}
+                          {u.notes}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="bg-slate-50 rounded-lg p-3.5 space-y-2">
+                          <p className="font-semibold text-slate-800">
+                            Recent Test Attempts ({userAttempts.length})
+                          </p>
+                          {userAttempts.length === 0 ? (
+                            <p className="text-slate-500">No attempts yet.</p>
+                          ) : (
+                            <ul className="space-y-1.5">
+                              {userAttempts.slice(0, 6).map((a) => (
+                                <li
+                                  key={a.id}
+                                  className="flex items-center justify-between gap-2 text-slate-700"
+                                >
+                                  <span className="truncate">{a.testTitle}</span>
+                                  <span className="font-mono tabular-nums shrink-0 text-slate-900">
+                                    {a.score}/{a.maxScore} ({a.accuracyPct}%)
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
 
-                      <div className="bg-slate-50 rounded-lg p-3.5 space-y-2">
-                        <p className="font-semibold text-slate-800">
-                          Pass Receipts ({userPasses.length})
-                        </p>
-                        {userPasses.length === 0 ? (
-                          <p className="text-slate-500">No pass transactions yet.</p>
-                        ) : (
-                          <ul className="space-y-1.5">
-                            {userPasses.slice(0, 6).map((p) => (
-                              <li
-                                key={p.id}
-                                className="flex items-center justify-between gap-2 text-slate-700"
-                              >
-                                <span className="truncate">
-                                  {p.planName} ({p.paymentProvider})
-                                </span>
-                                <span className="font-mono tabular-nums shrink-0 text-slate-900">
-                                  ₹{p.amountInr} · till {formatDateShort(p.validUntil)}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
+                        <div className="bg-slate-50 rounded-lg p-3.5 space-y-2">
+                          <p className="font-semibold text-slate-800">
+                            Pass Receipts ({userPasses.length})
+                          </p>
+                          {userPasses.length === 0 ? (
+                            <p className="text-slate-500">No pass transactions yet.</p>
+                          ) : (
+                            <ul className="space-y-1.5">
+                              {userPasses.slice(0, 6).map((p) => (
+                                <li
+                                  key={p.id}
+                                  className="flex items-center justify-between gap-2 text-slate-700"
+                                >
+                                  <span className="truncate">
+                                    {p.planName} ({p.paymentProvider})
+                                  </span>
+                                  <span className="font-mono tabular-nums shrink-0 text-slate-900">
+                                    ₹{p.amountInr} · till {formatDateShort(p.validUntil)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -375,6 +1018,9 @@ export function AdminUsersTab({
           </div>
         )}
       </div>
+
+      {/* 2-Step Double Confirmation Safety Modal */}
+      <DoubleConfirmModal spec={confirmSpec} onClose={() => setConfirmSpec(null)} />
     </div>
   );
 }

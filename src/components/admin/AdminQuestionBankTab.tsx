@@ -6,9 +6,12 @@ import {
   Edit3,
   FileSpreadsheet,
   Loader2,
+  Lock,
   Plus,
   Search,
+  Sparkles,
   Trash2,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -17,11 +20,20 @@ import {
   bulkImportQuestions,
   deleteQuestionFromTest,
   fetchQuestionsForTest,
+  generateAiQuestions,
   parseQuestionsCsv,
+  publishGeneratedQuestions,
   updateQuestionInTest,
+  updateTestFreePreviewCount,
   type ParsedCsvQuestionRow,
 } from '../../lib/platformService';
-import type { Exam, MockTest, Subject, TestQuestion } from '../../types/platform';
+import type {
+  Exam,
+  GeneratedDraftQuestion,
+  MockTest,
+  Subject,
+  TestQuestion,
+} from '../../types/platform';
 
 interface AdminQuestionBankTabProps {
   exams: Exam[];
@@ -57,7 +69,7 @@ export function AdminQuestionBankTab({
   initialTestId,
   onNotify,
 }: AdminQuestionBankTabProps) {
-  const [mode, setMode] = useState<'manage' | 'csv'>('manage');
+  const [mode, setMode] = useState<'manage' | 'ai' | 'csv'>('manage');
   const [examFilter, setExamFilter] = useState<string>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [selectedTestId, setSelectedTestId] = useState<string>(initialTestId || tests[0]?.id || '');
@@ -67,6 +79,21 @@ export function AdminQuestionBankTab({
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [draft, setDraft] = useState<QuestionDraft | null>(null);
   const [saving, setSaving] = useState(false);
+  const [previewCountInput, setPreviewCountInput] = useState<number>(0);
+  const [savingPreviewLimit, setSavingPreviewLimit] = useState(false);
+
+  // AI Latest-Trend Generator state
+  const [aiExamId, setAiExamId] = useState<string>(exams[0]?.id || '');
+  const [aiSubjectId, setAiSubjectId] = useState<string>('');
+  const [aiTargetTestId, setAiTargetTestId] = useState<string>(initialTestId || tests[0]?.id || '');
+  const [aiTopic, setAiTopic] = useState<string>('Indian Polity — Fundamental Rights & Parliament');
+  const [aiCount, setAiCount] = useState<number>(5);
+  const [aiDifficulty, setAiDifficulty] = useState<'upsc_prelims' | 'moderate' | 'hard'>(
+    'upsc_prelims'
+  );
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const [aiDrafts, setAiDrafts] = useState<GeneratedDraftQuestion[]>([]);
+  const [publishingAi, setPublishingAi] = useState(false);
 
   // CSV uploader state
   const [csvText, setCsvText] = useState('');
@@ -79,11 +106,19 @@ export function AdminQuestionBankTab({
     if (initialTestId && tests.some((t) => t.id === initialTestId)) {
       setSelectedTestId(initialTestId);
       setCsvFallbackTestId(initialTestId);
+      setAiTargetTestId(initialTestId);
     } else if (!selectedTestId && tests.length > 0) {
       setSelectedTestId(tests[0].id);
       setCsvFallbackTestId(tests[0].id);
+      setAiTargetTestId(tests[0].id);
     }
   }, [initialTestId, tests, selectedTestId]);
+
+  useEffect(() => {
+    if (!aiExamId && exams.length > 0) {
+      setAiExamId(exams[0].id);
+    }
+  }, [aiExamId, exams]);
 
   const filteredTestsForPicker = useMemo(() => {
     return tests.filter((t) => {
@@ -125,8 +160,28 @@ export function AdminQuestionBankTab({
 
   useEffect(() => {
     void loadSelectedTestQuestions(selectedTest);
+    setPreviewCountInput(selectedTest?.freePreviewCount ?? 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTest?.id]);
+  }, [selectedTest?.id, selectedTest?.freePreviewCount]);
+
+  const handleSaveFreePreviewLimit = async (targetCount: number) => {
+    if (!selectedTest || selectedTest.isFreeSample) return;
+    setSavingPreviewLimit(true);
+    try {
+      const saved = await updateTestFreePreviewCount(selectedTest, targetCount);
+      setPreviewCountInput(saved);
+      await loadSelectedTestQuestions(selectedTest);
+      onNotify(
+        saved === 0
+          ? `All questions in "${selectedTest.title}" are now locked until Pass payment.`
+          : `First ${saved} question${saved === 1 ? '' : 's'} unlocked for free attempt; remaining locked until Pass payment.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update free preview limit.', 'error');
+    } finally {
+      setSavingPreviewLimit(false);
+    }
+  };
 
   const visibleQuestions = useMemo(() => {
     const q = topicSearch.trim().toLowerCase();
@@ -208,11 +263,76 @@ export function AdminQuestionBankTab({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'prashna_questions_template.csv';
+    link.download = 'scorevault_questions_template.csv';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  // AI Question Generator handlers
+  const handleGenerateAi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetTest = testsById.get(aiTargetTestId);
+    if (!targetTest) {
+      onNotify('Please select a target mock test before generating questions.', 'error');
+      return;
+    }
+    const examObj = exams.find((ex) => ex.id === (aiExamId || targetTest.examId));
+    const subObj = subjects.find((s) => s.id === (aiSubjectId || targetTest.subjectId));
+
+    setGeneratingAi(true);
+    try {
+      const generated = await generateAiQuestions({
+        examName: examObj?.name || 'UPSC Civil Services (CSE)',
+        subjectName: subObj?.name || targetTest.sectionLabel || 'General Studies',
+        topic: aiTopic.trim() || subObj?.name || 'General Studies',
+        count: Math.max(1, Math.min(20, Math.floor(aiCount))),
+        difficulty: aiDifficulty,
+      });
+      if (generated.length === 0) {
+        onNotify('No questions were returned. Please try again with a clearer topic.', 'error');
+      } else {
+        setAiDrafts(generated);
+        onNotify(
+          `Drafted ${generated.length} latest-trend question(s). Review & click Approve & Publish.`
+        );
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'AI question generation failed.', 'error');
+    } finally {
+      setGeneratingAi(false);
+    }
+  };
+
+  const handlePublishAiDrafts = async () => {
+    const targetTest = testsById.get(aiTargetTestId);
+    if (!targetTest || aiDrafts.length === 0) return;
+
+    const invalid = aiDrafts.find(
+      (q) =>
+        q.prompt.trim().length < 5 ||
+        q.options.some((o) => o.trim().length < 1) ||
+        q.explanation.trim().length < 5
+    );
+    if (invalid) {
+      onNotify('Every drafted question needs a prompt, 4 options, and an explanation.', 'error');
+      return;
+    }
+
+    setPublishingAi(true);
+    try {
+      const count = await publishGeneratedQuestions(targetTest, aiDrafts);
+      onNotify(`Published ${count} AI-drafted question(s) directly into "${targetTest.title}".`);
+      setAiDrafts([]);
+      setSelectedTestId(targetTest.id);
+      await loadSelectedTestQuestions(targetTest);
+      setMode('manage');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not publish drafted questions.', 'error');
+    } finally {
+      setPublishingAi(false);
+    }
   };
 
   const handleCsvFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -252,13 +372,15 @@ export function AdminQuestionBankTab({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">Question Bank & CSV Uploader</h2>
+          <h2 className="text-xl font-bold text-slate-900">
+            AI Generator, Question Bank & CSV Uploader
+          </h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Add topic-tagged MCQs with explanations, or bulk-import hundreds of questions via CSV.
+            Draft latest-trend analytical MCQs with AI, edit manually, or bulk-import via CSV.
           </p>
         </div>
 
-        <div className="inline-flex bg-slate-100 p-1 rounded-lg border border-slate-200 self-start">
+        <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-lg border border-slate-200 self-start">
           <button
             type="button"
             onClick={() => setMode('manage')}
@@ -267,6 +389,16 @@ export function AdminQuestionBankTab({
             }`}
           >
             Question Manager
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('ai')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+              mode === 'ai' ? 'bg-white text-[#1D4ED8] shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            AI Question Generator
           </button>
           <button
             type="button"
@@ -352,6 +484,90 @@ export function AdminQuestionBankTab({
               </select>
             </div>
           </div>
+
+          {/* Per-Test Free Attempt Access Control (Main Admin & Authorized Sub-Admins) */}
+          {selectedTest && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`p-2 rounded-lg shrink-0 ${
+                    selectedTest.isFreeSample
+                      ? 'bg-emerald-50 text-[#059669]'
+                      : (selectedTest.freePreviewCount ?? 0) > 0
+                      ? 'bg-blue-50 text-[#1D4ED8]'
+                      : 'bg-amber-50 text-[#D97706]'
+                  }`}
+                >
+                  {selectedTest.isFreeSample || (selectedTest.freePreviewCount ?? 0) > 0 ? (
+                    <Unlock className="w-4 h-4" />
+                  ) : (
+                    <Lock className="w-4 h-4" />
+                  )}
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-900">
+                    Free Attempt Question Access Control
+                  </p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    {selectedTest.isFreeSample
+                      ? 'This entire test is marked as a Full Free Sample (all questions unlocked).'
+                      : (selectedTest.freePreviewCount ?? 0) > 0
+                      ? `Learners without a Pass can attempt Questions 1–${Math.min(
+                          selectedTest.freePreviewCount ?? 0,
+                          questions.length || selectedTest.questionCount
+                        )} free. Questions ${(selectedTest.freePreviewCount ?? 0) + 1}+ remain locked until payment.`
+                      : 'All questions are currently locked for non-Pass users. Set 1, 2, or more free preview questions to let learners try before paying.'}
+                  </p>
+                </div>
+              </div>
+
+              {!selectedTest.isFreeSample && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {[0, 1, 2, 3, 5].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={savingPreviewLimit}
+                      onClick={() => void handleSaveFreePreviewLimit(preset)}
+                      className={`px-2.5 py-1.5 text-xs font-mono font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                        (selectedTest.freePreviewCount ?? 0) === preset
+                          ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      {preset === 0 ? 'Lock All' : `${preset} Free`}
+                    </button>
+                  ))}
+                  <div className="inline-flex items-center gap-1.5 pl-1 border-l border-slate-200">
+                    <input
+                      type="number"
+                      min={0}
+                      max={Math.max(100, questions.length)}
+                      value={previewCountInput}
+                      onChange={(e) =>
+                        setPreviewCountInput(
+                          Math.max(0, Math.min(100, Math.floor(Number(e.target.value) || 0)))
+                        )
+                      }
+                      aria-label="Custom free preview question count"
+                      className="w-16 px-2 py-1.5 text-xs font-mono text-center bg-white border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        savingPreviewLimit ||
+                        previewCountInput === (selectedTest.freePreviewCount ?? 0)
+                      }
+                      onClick={() => void handleSaveFreePreviewLimit(previewCountInput)}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F172A] hover:bg-slate-800 disabled:opacity-40 rounded-lg cursor-pointer"
+                    >
+                      {savingPreviewLimit ? 'Saving...' : 'Apply'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">
@@ -526,10 +742,35 @@ export function AdminQuestionBankTab({
                   <div key={q.id} className="p-5 space-y-3">
                     <div className="flex items-start justify-between gap-4">
                       <div>
-                        <p className="text-xs font-mono text-slate-500">
-                          Q{idx + 1} · <span className="font-semibold text-[#1D4ED8]">{q.topic}</span>
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500">
+                          <span>
+                            Q{idx + 1} · <span className="font-semibold text-[#1D4ED8]">{q.topic}</span>
+                          </span>
+                          {!selectedTest.isFreeSample && (
+                            <span
+                              className={`inline-flex items-center gap-1 font-sans text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                                idx < (selectedTest.freePreviewCount ?? 0)
+                                  ? 'bg-emerald-50 text-[#059669] border border-emerald-200'
+                                  : 'bg-amber-50 text-[#B45309] border border-amber-200'
+                              }`}
+                            >
+                              {idx < (selectedTest.freePreviewCount ?? 0) ? (
+                                <>
+                                  <Unlock className="w-2.5 h-2.5" />
+                                  Free Preview
+                                </>
+                              ) : (
+                                <>
+                                  <Lock className="w-2.5 h-2.5" />
+                                  Locked · Pass Only
+                                </>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-sm font-semibold text-slate-900 mt-1 whitespace-pre-line">
+                          {q.prompt}
                         </p>
-                        <p className="text-sm font-semibold text-slate-900 mt-1">{q.prompt}</p>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
                         <button
@@ -585,6 +826,311 @@ export function AdminQuestionBankTab({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* AI LATEST-TREND QUESTION GENERATOR MODE                            */}
+      {/* ================================================================== */}
+      {mode === 'ai' && (
+        <div className="space-y-6">
+          <form
+            onSubmit={(e) => void handleGenerateAi(e)}
+            className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+          >
+            <div className="pb-4 border-b border-slate-100">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#1D4ED8] mb-1">
+                <Sparkles className="w-4 h-4" />
+                Latest UPSC 2023–2025 & Modern Exam Pattern Engine
+              </div>
+              <h3 className="text-base font-bold text-slate-900">
+                Auto-Generate Analytical MCQs with Explanations
+              </h3>
+              <p className="text-xs text-slate-600 mt-1">
+                Generates Statement-I / Statement-II, &ldquo;How many of the above pairs are
+                correctly matched&rdquo;, and multi-statement elimination questions. Review and edit
+                every draft before publishing to Firestore.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Exam</label>
+                <select
+                  value={aiExamId}
+                  onChange={(e) => {
+                    const nextExamId = e.target.value;
+                    setAiExamId(nextExamId);
+                    setAiSubjectId('');
+                    const firstTest = tests.find((t) => t.examId === nextExamId);
+                    if (firstTest) setAiTargetTestId(firstTest.id);
+                  }}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  {exams.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Subject
+                </label>
+                <select
+                  value={aiSubjectId}
+                  onChange={(e) => setAiSubjectId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="">Mixed / Auto from Test</option>
+                  {subjects
+                    .filter((s) => !aiExamId || s.examId === aiExamId || s.examId === 'global')
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Target Mock Test (Destination)
+                </label>
+                <select
+                  required
+                  value={aiTargetTestId}
+                  onChange={(e) => setAiTargetTestId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg"
+                >
+                  {tests.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title} ({t.questionCount} Qs)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Topic / Focus Area
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={aiTopic}
+                  onChange={(e) => setAiTopic(e.target.value)}
+                  placeholder="e.g., Monetary Policy & RBI Tools, Wetlands & Ramsar Sites, Data Interpretation"
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Difficulty / Style
+                </label>
+                <select
+                  value={aiDifficulty}
+                  onChange={(e) =>
+                    setAiDifficulty(e.target.value as 'upsc_prelims' | 'moderate' | 'hard')
+                  }
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="upsc_prelims">UPSC Prelims (Latest Pair / Statement Trend)</option>
+                  <option value="moderate">Moderate Standard (SSC / Banking Prelims)</option>
+                  <option value="hard">Hard Analytical (Mains / PO Level)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Count (1–20)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={aiCount}
+                  onChange={(e) => setAiCount(Number(e.target.value))}
+                  className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <button
+                type="submit"
+                disabled={generatingAi || !aiTargetTestId}
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg cursor-pointer"
+              >
+                {generatingAi ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Generating {aiCount} Latest-Trend Questions...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    Auto-Generate Questions (Latest Trend)
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+
+          {/* Editable AI Draft Preview & One-Click Approve/Publish Panel */}
+          {aiDrafts.length > 0 && (
+            <div className="bg-white border border-[#1D4ED8]/40 rounded-xl overflow-hidden">
+              <div className="px-6 py-4 bg-blue-50/50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Review & Edit Generated Questions ({aiDrafts.length})
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Publishing into:{' '}
+                    <span className="font-semibold text-slate-900">
+                      {testsById.get(aiTargetTestId)?.title || aiTargetTestId}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setAiDrafts([])}
+                    disabled={publishingAi}
+                    className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    Discard All
+                  </button>
+                  <button
+                    type="button"
+                    disabled={publishingAi}
+                    onClick={() => void handlePublishAiDrafts()}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#059669] hover:bg-emerald-700 disabled:opacity-60 rounded-lg cursor-pointer"
+                  >
+                    {publishingAi ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Publishing...
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Approve & Publish All ({aiDrafts.length})
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-200">
+                {aiDrafts.map((q, qIdx) => (
+                  <div key={qIdx} className="p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 flex-1">
+                        <span className="font-mono text-xs font-bold text-[#1D4ED8]">
+                          Draft Q{qIdx + 1}
+                        </span>
+                        <input
+                          type="text"
+                          value={q.topic}
+                          onChange={(e) => {
+                            const next = [...aiDrafts];
+                            next[qIdx] = { ...next[qIdx], topic: e.target.value };
+                            setAiDrafts(next);
+                          }}
+                          className="px-2.5 py-1 text-xs font-medium border border-slate-200 rounded-md focus:outline-none focus:border-[#1D4ED8]"
+                          placeholder="Topic tag"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAiDrafts((prev) => prev.filter((_, i) => i !== qIdx))}
+                        className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-[#DC2626] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Remove
+                      </button>
+                    </div>
+
+                    <textarea
+                      rows={4}
+                      value={q.prompt}
+                      onChange={(e) => {
+                        const next = [...aiDrafts];
+                        next[qIdx] = { ...next[qIdx], prompt: e.target.value };
+                        setAiDrafts(next);
+                      }}
+                      className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                    />
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {OPTION_LETTERS.map((letter, optIdx) => (
+                        <div
+                          key={letter}
+                          className={`flex items-center gap-2 p-2.5 rounded-lg border ${
+                            q.correctIndex === optIdx
+                              ? 'border-[#059669] bg-emerald-50/40'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name={`ai-correct-${qIdx}`}
+                            checked={q.correctIndex === optIdx}
+                            onChange={() => {
+                              const next = [...aiDrafts];
+                              next[qIdx] = { ...next[qIdx], correctIndex: optIdx };
+                              setAiDrafts(next);
+                            }}
+                            className="w-4 h-4 accent-[#059669] shrink-0 cursor-pointer"
+                          />
+                          <span className="font-mono text-xs font-bold text-slate-500">
+                            {letter}
+                          </span>
+                          <input
+                            type="text"
+                            value={q.options[optIdx] || ''}
+                            onChange={(e) => {
+                              const next = [...aiDrafts];
+                              const nextOpts: [string, string, string, string] = [
+                                ...next[qIdx].options,
+                              ] as [string, string, string, string];
+                              nextOpts[optIdx] = e.target.value;
+                              next[qIdx] = { ...next[qIdx], options: nextOpts };
+                              setAiDrafts(next);
+                            }}
+                            className="flex-1 text-xs bg-transparent focus:outline-none"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                        Explanation
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={q.explanation}
+                        onChange={(e) => {
+                          const next = [...aiDrafts];
+                          next[qIdx] = { ...next[qIdx], explanation: e.target.value };
+                          setAiDrafts(next);
+                        }}
+                        className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

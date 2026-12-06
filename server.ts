@@ -4,24 +4,51 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express, { type Request, type Response } from 'express';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load Firebase projectId (verifyIdToken requires NO IAM and works on Starter Tier)
+// Load Firebase projectId & databaseId (verifyIdToken & caller-token REST require NO IAM)
 const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
 const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as {
   projectId: string;
+  firestoreDatabaseId?: string;
 };
+const FIRESTORE_DB_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 
 const adminApp = getApps().length
   ? getApp()
   : initializeApp({ projectId: firebaseConfig.projectId });
 const adminAuth = getAuth(adminApp);
 
-const PORT = Number(process.env.PORT) || 3000;
+// Port 3000 in AI Studio preview dev mode; process.env.PORT or 8080 in Cloud Run production
+const PORT = Number(process.env.PORT) || (process.env.NODE_ENV === 'production' ? 8080 : 3000);
+const BOOTSTRAP_ADMIN_EMAIL = 'prajwal.gkvk@gmail.com';
+
+function getConfiguredAdminEmails(): Set<string> {
+  const list = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  list.push(BOOTSTRAP_ADMIN_EMAIL.toLowerCase());
+  return new Set(list);
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
 
 function isRazorpayConfigured(): boolean {
   return Boolean(
@@ -36,9 +63,186 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+type FirestoreRestValue = {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  timestampValue?: string;
+  nullValue?: null;
+  arrayValue?: { values?: FirestoreRestValue[] };
+  mapValue?: { fields?: Record<string, FirestoreRestValue> };
+};
+
+function decodeFirestoreValue(val: FirestoreRestValue | undefined): unknown {
+  if (!val) return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    return (val.arrayValue?.values || []).map((item) => decodeFirestoreValue(item));
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val.mapValue?.fields || {})) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchFirestoreDocAsCaller(
+  collectionName: string,
+  docId: string,
+  idToken: string
+): Promise<Record<string, unknown> | null> {
+  const safeCollection = collectionName.replace(/[^a-zA-Z0-9_]/g, '');
+  if (!safeCollection || !docId || docId.includes('/') || docId.includes('..')) {
+    return null;
+  }
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/${safeCollection}/${encodeURIComponent(
+    docId
+  )}`;
+  try {
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, FirestoreRestValue> };
+    if (!json.fields) return null;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function encodeFirestoreValue(val: unknown): FirestoreRestValue {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'string') return { stringValue: val };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (Number.isInteger(val)) return { integerValue: String(val) };
+    return { doubleValue: val };
+  }
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => encodeFirestoreValue(item)) } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, FirestoreRestValue> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = encodeFirestoreValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function getFirestoreDocumentsBaseUrl(): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents`;
+}
+
+function getFirestoreDocResourceName(relativePath: string): string {
+  return `projects/${firebaseConfig.projectId}/databases/${FIRESTORE_DB_ID}/documents/${relativePath}`;
+}
+
+async function listSubcollectionDocsAsCaller(
+  parentCollection: string,
+  parentId: string,
+  subcollection: string,
+  idToken: string,
+  maxDocs = 1200
+): Promise<Record<string, unknown>[]> {
+  const safeParent = parentCollection.replace(/[^a-zA-Z0-9_]/g, '');
+  const safeSub = subcollection.replace(/[^a-zA-Z0-9_]/g, '');
+  if (!safeParent || !safeSub || !parentId || parentId.includes('/') || parentId.includes('..')) {
+    return [];
+  }
+  const results: Record<string, unknown>[] = [];
+  let pageToken = '';
+  const baseUrl = `${getFirestoreDocumentsBaseUrl()}/${safeParent}/${encodeURIComponent(
+    parentId
+  )}/${safeSub}`;
+
+  while (results.length < maxDocs) {
+    const url = pageToken
+      ? `${baseUrl}?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
+      : `${baseUrl}?pageSize=300`;
+    try {
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!resp.ok) break;
+      const json = (await resp.json()) as {
+        documents?: Array<{ fields?: Record<string, FirestoreRestValue> }>;
+        nextPageToken?: string;
+      };
+      for (const docItem of json.documents || []) {
+        if (!docItem.fields) continue;
+        const decoded: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(docItem.fields)) {
+          decoded[k] = decodeFirestoreValue(v);
+        }
+        results.push(decoded);
+      }
+      if (!json.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    } catch {
+      break;
+    }
+  }
+  return results;
+}
+
+async function commitFirestoreWritesAsCaller(
+  writes: Array<Record<string, unknown>>,
+  idToken: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (writes.length === 0) return { ok: true };
+  const url = `${getFirestoreDocumentsBaseUrl()}:commit`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ writes }),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    return { ok: false, error: `Firestore commit failed (${resp.status}): ${errText.slice(0, 260)}` };
+  }
+  return { ok: true };
+}
+
+function normalizePromptKey(prompt: string): string {
+  return prompt
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
 async function verifyOptionalBearer(
   req: Request
-): Promise<{ uid: string; email?: string; emailVerified?: boolean } | null> {
+): Promise<{ uid: string; email?: string; emailVerified?: boolean; rawToken: string } | null> {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice('Bearer '.length).trim();
@@ -49,10 +253,33 @@ async function verifyOptionalBearer(
       uid: decoded.uid,
       email: decoded.email,
       emailVerified: decoded.email_verified,
+      rawToken: token,
     };
   } catch {
     return null;
   }
+}
+
+async function verifyAdminBearer(
+  req: Request,
+  requiredPermission?: string
+): Promise<{ uid: string; email: string; rawToken: string } | null> {
+  const user = await verifyOptionalBearer(req);
+  if (!user || !user.email || !user.emailVerified) return null;
+  const emailLower = user.email.toLowerCase();
+  const allowed = getConfiguredAdminEmails();
+  if (allowed.has(emailLower)) {
+    return { uid: user.uid, email: user.email, rawToken: user.rawToken };
+  }
+
+  // Check delegated multi-level admin_hierarchy doc using caller's own verified token
+  const member = await fetchFirestoreDocAsCaller('admin_hierarchy', emailLower, user.rawToken);
+  if (!member || member.isActive !== true) return null;
+  const perms = Array.isArray(member.permissions) ? (member.permissions as string[]) : [];
+  if (requiredPermission && !perms.includes(requiredPermission)) {
+    return null;
+  }
+  return { uid: user.uid, email: user.email, rawToken: user.rawToken };
 }
 
 interface StoredQuestionKey {
@@ -67,21 +294,46 @@ interface StoredQuestionKey {
 interface ExamSessionRecord {
   sessionId: string;
   testId: string;
+  durationMinutes: number;
   positiveMarks: number;
   negativeMarks: number;
+  expectedCutoff: number;
   benchmarkAvgScore: number;
   benchmarkTopperScore: number;
   questions: StoredQuestionKey[];
   createdAt: number;
 }
 
+interface PendingPaymentOrder {
+  orderId: string;
+  userId: string;
+  planId: string;
+  mode: 'razorpay' | 'demo' | 'free_coupon';
+  amountPaise: number;
+  couponId: string;
+  couponCode: string;
+  couponDiscountInr: number;
+  walletUsedInr: number;
+  createdAt: number;
+}
+
 const examSessions = new Map<string, ExamSessionRecord>();
+const pendingPaymentOrders = new Map<string, PendingPaymentOrder>();
 const verifiedWebhookPayments = new Map<
   string,
   { orderId: string; paymentId: string; planId?: string; verifiedAt: number }
 >();
 
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
+
+function prunePendingOrders() {
+  const now = Date.now();
+  for (const [key, value] of pendingPaymentOrders.entries()) {
+    if (now - value.createdAt > 60 * 60 * 1000) {
+      pendingPaymentOrders.delete(key);
+    }
+  }
+}
 
 function pruneExpiredSessions() {
   const now = Date.now();
@@ -101,14 +353,41 @@ function buildRevisionAdvice(topic: string, accuracyPct: number): string {
     return `Start with foundational notes on ${topic}, then drill 10–15 untimed practice questions before re-testing.`;
   }
   if (accuracyPct < 35) {
-    return `Conceptual gaps detected in ${topic}. Review explanations from missed questions and isolate error patterns.`;
+    return `Conceptual gaps detected in ${topic}. Review explanations from missed questions in your Revision Notebook and isolate elimination errors.`;
   }
-  return `You are close to proficiency in ${topic}. Focus on eliminating negative-marking guesses and revising edge cases.`;
+  return `You are close to proficiency in ${topic}. Focus on avoiding negative-marking traps and revising edge-case statements.`;
+}
+
+async function generateWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 800 * attempt));
+      }
+    }
+  }
+  throw lastError;
 }
 
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+
+  // ---------------------------------------------------------------------------
+  // 0. Health Check (Cloud Run readiness / liveness)
+  // ---------------------------------------------------------------------------
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.status(200).json({
+      status: 'ok',
+      service: 'scorevault',
+      domain: 'scorevault.in',
+      timestamp: new Date().toISOString(),
+    });
+  });
 
   // ---------------------------------------------------------------------------
   // 1. Razorpay Raw-Body Webhook (MUST be mounted BEFORE express.json())
@@ -176,7 +455,7 @@ async function startServer() {
     }
   );
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   // ---------------------------------------------------------------------------
   // 2. Payment Config, Razorpay Order Creation & Cryptographic Verification
@@ -190,53 +469,177 @@ async function startServer() {
   });
 
   app.post('/api/payments/create-order', async (req: Request, res: Response) => {
+    prunePendingOrders();
     const user = await verifyOptionalBearer(req);
     if (!user) {
       res.status(401).json({ error: 'Authentication required to create an order.' });
       return;
     }
 
-    const { planId, planName, priceInr, durationDays } = req.body as {
+    const { planId, couponId, useWallet } = req.body as {
       planId?: string;
-      planName?: string;
-      priceInr?: number;
-      durationDays?: number;
+      couponId?: string;
+      useWallet?: boolean;
     };
 
-    if (
-      typeof planId !== 'string' ||
-      planId.length < 1 ||
-      planId.length > 128 ||
-      typeof planName !== 'string' ||
-      typeof priceInr !== 'number' ||
-      !Number.isInteger(priceInr) ||
-      priceInr < 1 ||
-      priceInr > 100000 ||
-      typeof durationDays !== 'number' ||
-      !Number.isInteger(durationDays) ||
-      durationDays < 1 ||
-      durationDays > 3650
-    ) {
-      res.status(400).json({ error: 'Invalid pass plan parameters.' });
+    if (typeof planId !== 'string' || planId.length < 1 || planId.length > 128) {
+      res.status(400).json({ error: 'Invalid pass plan ID.' });
       return;
     }
 
-    const amountPaise = priceInr * 100;
-    const receipt = `prashna_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    // 1. Fetch authoritative live pass plan directly from Firestore
+    const livePlan = await fetchFirestoreDocAsCaller('pass_plans', planId, user.rawToken);
+    if (
+      !livePlan ||
+      livePlan.isActive !== true ||
+      typeof livePlan.priceInr !== 'number' ||
+      typeof livePlan.durationDays !== 'number'
+    ) {
+      res.status(404).json({ error: 'Selected pass plan is unavailable or inactive.' });
+      return;
+    }
 
+    const planName = String(livePlan.name || 'Unlimited Pass').slice(0, 100);
+    const originalPriceInr = Math.max(1, Math.floor(livePlan.priceInr));
+    const durationDays = Math.max(1, Math.floor(livePlan.durationDays));
+    const allowedCategories = Array.isArray(livePlan.allowedCategories)
+      ? livePlan.allowedCategories.filter((c): c is string => typeof c === 'string')
+      : [];
+    const scopeLabel = typeof livePlan.scopeLabel === 'string' ? livePlan.scopeLabel.slice(0, 80) : '';
+
+    // 2. Independently validate & compute coupon discount from live Firestore
+    let verifiedCouponId = '';
+    let verifiedCouponCode = '';
+    let verifiedCouponDiscountInr = 0;
+
+    if (typeof couponId === 'string' && couponId.trim().length > 0) {
+      const liveCoupon = await fetchFirestoreDocAsCaller('coupons', couponId.trim(), user.rawToken);
+      if (!liveCoupon || liveCoupon.isActive !== true) {
+        res.status(400).json({ error: 'Coupon is invalid or currently paused.' });
+        return;
+      }
+
+      if (typeof liveCoupon.expiresAt === 'string' && Date.parse(liveCoupon.expiresAt) < Date.now()) {
+        res.status(400).json({ error: 'This coupon code has expired.' });
+        return;
+      }
+
+      const usageLimit = Math.max(0, Math.floor(Number(liveCoupon.usageLimit) || 0));
+      const usedCount = Math.max(0, Math.floor(Number(liveCoupon.usedCount) || 0));
+      if (usageLimit > 0 && usedCount >= usageLimit) {
+        res.status(400).json({ error: 'This coupon has reached its maximum usage limit.' });
+        return;
+      }
+
+      const minOrderInr = Math.max(0, Math.floor(Number(liveCoupon.minOrderInr) || 0));
+      if (originalPriceInr < minOrderInr) {
+        res.status(400).json({
+          error: `Minimum order of ₹${minOrderInr} is required for this coupon.`,
+        });
+        return;
+      }
+
+      const discountType = liveCoupon.discountType === 'percent' ? 'percent' : 'flat';
+      const discountValue = Math.max(0, Math.floor(Number(liveCoupon.discountValue) || 0));
+      const maxDiscountInr = Math.max(0, Math.floor(Number(liveCoupon.maxDiscountInr) || 0));
+
+      let disc =
+        discountType === 'percent'
+          ? Math.floor((originalPriceInr * discountValue) / 100)
+          : discountValue;
+      if (discountType === 'percent' && maxDiscountInr > 0) {
+        disc = Math.min(disc, maxDiscountInr);
+      }
+      verifiedCouponDiscountInr = Math.max(0, Math.min(originalPriceInr, disc));
+      if (verifiedCouponDiscountInr > 0) {
+        verifiedCouponId = couponId.trim();
+        verifiedCouponCode = String(liveCoupon.code || '').toUpperCase().slice(0, 40);
+      }
+    }
+
+    const afterCouponInr = Math.max(0, originalPriceInr - verifiedCouponDiscountInr);
+
+    // 3. Independently verify caller's referral wallet balance from live Firestore /users/{uid}
+    let verifiedWalletUsedInr = 0;
+    if (useWallet === true && afterCouponInr > 0) {
+      const liveUser = await fetchFirestoreDocAsCaller('users', user.uid, user.rawToken);
+      const earned = Math.max(0, Math.floor(Number(liveUser?.walletEarnedInr) || 0));
+      const spent = Math.max(0, Math.floor(Number(liveUser?.walletSpentInr) || 0));
+      const availableWallet = Math.max(0, earned - spent);
+      verifiedWalletUsedInr = Math.min(availableWallet, afterCouponInr);
+    }
+
+    const finalPayableInr = Math.max(0, afterCouponInr - verifiedWalletUsedInr);
+    const amountPaise = finalPayableInr * 100;
+    const receipt = `scorevault_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    // Case A: 100% covered by verified coupon + referral wallet (₹0 payable — valid even with live Razorpay!)
+    if (finalPayableInr === 0) {
+      const freeOrderId = `free_order_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      pendingPaymentOrders.set(freeOrderId, {
+        orderId: freeOrderId,
+        userId: user.uid,
+        planId,
+        mode: 'free_coupon',
+        amountPaise: 0,
+        couponId: verifiedCouponId,
+        couponCode: verifiedCouponCode,
+        couponDiscountInr: verifiedCouponDiscountInr,
+        walletUsedInr: verifiedWalletUsedInr,
+        createdAt: Date.now(),
+      });
+      res.json({
+        mode: 'free_coupon',
+        orderId: freeOrderId,
+        amount: 0,
+        currency: 'INR',
+        keyId: null,
+        planId,
+        planName,
+        allowedCategories,
+        scopeLabel,
+        verifiedOriginalInr: originalPriceInr,
+        verifiedCouponDiscountInr,
+        verifiedWalletUsedInr,
+        verifiedPayableInr: 0,
+      });
+      return;
+    }
+
+    // Case B: Demo mode fallback ONLY when Razorpay credentials are not yet configured
     if (!isRazorpayConfigured()) {
+      const demoOrderId = `demo_order_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      pendingPaymentOrders.set(demoOrderId, {
+        orderId: demoOrderId,
+        userId: user.uid,
+        planId,
+        mode: 'demo',
+        amountPaise,
+        couponId: verifiedCouponId,
+        couponCode: verifiedCouponCode,
+        couponDiscountInr: verifiedCouponDiscountInr,
+        walletUsedInr: verifiedWalletUsedInr,
+        createdAt: Date.now(),
+      });
       res.json({
         mode: 'demo',
-        orderId: `demo_order_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        orderId: demoOrderId,
         amount: amountPaise,
         currency: 'INR',
         keyId: null,
         planId,
         planName,
+        allowedCategories,
+        scopeLabel,
+        verifiedOriginalInr: originalPriceInr,
+        verifiedCouponDiscountInr,
+        verifiedWalletUsedInr,
+        verifiedPayableInr: finalPayableInr,
       });
       return;
     }
 
+    // Case C: Live Razorpay Orders API using server-computed verified payable amount
     try {
       const keyId = process.env.RAZORPAY_KEY_ID!.trim();
       const keySecret = process.env.RAZORPAY_KEY_SECRET!.trim();
@@ -257,6 +660,9 @@ async function startServer() {
             planName: planName.slice(0, 80),
             durationDays: String(durationDays),
             userId: user.uid,
+            couponCode: verifiedCouponCode,
+            couponDiscountInr: String(verifiedCouponDiscountInr),
+            walletUsedInr: String(verifiedWalletUsedInr),
           },
         }),
       });
@@ -273,6 +679,19 @@ async function startServer() {
         currency: string;
       };
 
+      pendingPaymentOrders.set(order.id, {
+        orderId: order.id,
+        userId: user.uid,
+        planId,
+        mode: 'razorpay',
+        amountPaise: order.amount,
+        couponId: verifiedCouponId,
+        couponCode: verifiedCouponCode,
+        couponDiscountInr: verifiedCouponDiscountInr,
+        walletUsedInr: verifiedWalletUsedInr,
+        createdAt: Date.now(),
+      });
+
       res.json({
         mode: 'razorpay',
         orderId: order.id,
@@ -281,6 +700,12 @@ async function startServer() {
         keyId,
         planId,
         planName,
+        allowedCategories,
+        scopeLabel,
+        verifiedOriginalInr: originalPriceInr,
+        verifiedCouponDiscountInr,
+        verifiedWalletUsedInr,
+        verifiedPayableInr: finalPayableInr,
       });
     } catch (err) {
       res.status(500).json({
@@ -297,7 +722,7 @@ async function startServer() {
     }
 
     const { mode, orderId, paymentId, signature } = req.body as {
-      mode?: 'razorpay' | 'demo';
+      mode?: 'razorpay' | 'demo' | 'free_coupon';
       orderId?: string;
       paymentId?: string;
       signature?: string;
@@ -308,11 +733,37 @@ async function startServer() {
       return;
     }
 
+    const pending = pendingPaymentOrders.get(orderId);
+    if (pending && pending.userId !== user.uid) {
+      res.status(403).json({ error: 'Order does not belong to the authenticated account.' });
+      return;
+    }
+
+    if (mode === 'free_coupon') {
+      if (!pending || pending.mode !== 'free_coupon' || pending.amountPaise !== 0) {
+        res.status(403).json({ error: 'Invalid or expired ₹0 coupon/wallet order.' });
+        return;
+      }
+      pendingPaymentOrders.delete(orderId);
+      res.json({
+        verified: true,
+        provider: 'free_coupon',
+        orderId,
+        paymentId: `free_pay_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      });
+      return;
+    }
+
     if (mode === 'demo') {
       if (isRazorpayConfigured()) {
         res.status(403).json({ error: 'Demo checkout is disabled when live Razorpay is active.' });
         return;
       }
+      if (!pending || pending.mode !== 'demo') {
+        res.status(400).json({ error: 'Demo order not found or expired.' });
+        return;
+      }
+      pendingPaymentOrders.delete(orderId);
       res.json({
         verified: true,
         provider: 'demo',
@@ -342,6 +793,7 @@ async function startServer() {
       return;
     }
 
+    pendingPaymentOrders.delete(orderId);
     res.json({
       verified: true,
       provider: 'razorpay',
@@ -352,22 +804,929 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // 3. Server-Side Exam Session Preparation (Strips correctIndex) & Grading
+  // 3. Admin-Only Server-Side Gemini AI Latest-UPSC-Trend Question Generator
+  // ---------------------------------------------------------------------------
+  app.post('/api/admin/generate-questions', async (req: Request, res: Response) => {
+    const admin = await verifyAdminBearer(req, 'manage_questions');
+    if (!admin) {
+      res.status(403).json({ error: 'Verified administrator sign-in with Question Bank permission is required.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'GEMINI_API_KEY is not configured in the server environment. Please add it in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const { examName, subjectName, topic, count, difficulty } = req.body as {
+      examName?: string;
+      subjectName?: string;
+      topic?: string;
+      count?: number;
+      difficulty?: 'moderate' | 'upsc_prelims' | 'hard';
+    };
+
+    const safeExam = typeof examName === 'string' && examName.trim() ? examName.trim().slice(0, 100) : 'UPSC CSE Prelims';
+    const safeSubject =
+      typeof subjectName === 'string' && subjectName.trim()
+        ? subjectName.trim().slice(0, 100)
+        : 'General Studies';
+    const safeTopic =
+      typeof topic === 'string' && topic.trim() ? topic.trim().slice(0, 80) : safeSubject;
+    const safeCount = Math.max(5, Math.min(20, Math.floor(Number(count) || 5)));
+    const safeDifficulty =
+      difficulty === 'moderate' || difficulty === 'hard' || difficulty === 'upsc_prelims'
+        ? difficulty
+        : 'upsc_prelims';
+
+    const systemInstruction = `You are a senior Indian competitive exam paper-setter crafting 100% original, factually accurate MCQs for ScoreVault (scorevault.in).
+Match the LATEST UPSC Prelims (2023-2026) and top competitive exam trend by mixing these high-rigor question styles across the generated set:
+1. Multi-statement pair-elimination questions ("Consider the following statements: 1. ... 2. ... 3. ... How many of the statements given above are correct?" with options: "Only one", "Only two", "All three", "None").
+2. Statement-I / Statement-II Assertion-Reason analytical questions with the standard 4 UPSC options.
+3. Match-the-pairs questions ("Consider the following pairs: 1. X — Y ... How many of the pairs given above are correctly matched?").
+4. High-precision conceptual MCQs (especially if the exam is Banking/SSC/Quant).
+
+Rules:
+- Every single question must have exactly 4 distinct options (indices 0, 1, 2, 3) and one unambiguous correctIndex (0..3).
+- Double-check factual accuracy carefully before setting correctIndex so the explanation and correctIndex match 100%.
+- Keep each prompt under 1500 characters, each option under 350 characters, and each explanation concise yet thorough (under 1200 characters).
+- Never copy past papers verbatim; write fresh, original analytical items.`;
+
+    const promptText = `Generate exactly ${safeCount} original multiple-choice questions for:
+- Exam: ${safeExam}
+- Subject: ${safeSubject}
+- Topic Tag: ${safeTopic}
+- Difficulty Level: ${safeDifficulty === 'hard' ? 'Hard / Challenging Prelims' : safeDifficulty === 'moderate' ? 'Moderate / Conceptual Foundation' : 'Latest UPSC Prelims Trend (Analytical)'}
+
+Return a JSON array of ${safeCount} questions adhering strictly to the response schema.`;
+
+    try {
+      const response = await generateWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: promptText,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  topic: {
+                    type: Type.STRING,
+                    description: 'Short topic tag (e.g., Polity, Economy, Quant)',
+                  },
+                  questionStyle: {
+                    type: Type.STRING,
+                    description:
+                      'Pattern label such as Pair-Elimination, Statement-I/II, Match-the-Pairs, or Analytical MCQ',
+                  },
+                  prompt: {
+                    type: Type.STRING,
+                    description: 'Full question text including numbered statements where applicable.',
+                  },
+                  options: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Exactly 4 answer choices.',
+                  },
+                  correctIndex: {
+                    type: Type.INTEGER,
+                    description: 'Zero-based index (0, 1, 2, or 3) of the single correct option.',
+                  },
+                  explanation: {
+                    type: Type.STRING,
+                    description:
+                      'Clear statement-by-statement explanation justifying the correct option.',
+                  },
+                },
+                required: ['topic', 'prompt', 'options', 'correctIndex', 'explanation'],
+              },
+            },
+          },
+        })
+      );
+
+      const rawText = (response.text ?? '[]').trim();
+      const parsed = JSON.parse(rawText) as Array<{
+        topic?: string;
+        questionStyle?: string;
+        prompt?: string;
+        options?: string[];
+        correctIndex?: number;
+        explanation?: string;
+      }>;
+
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        res.status(502).json({ error: 'Gemini returned an empty question list. Please try again.' });
+        return;
+      }
+
+      const cleaned = parsed
+        .filter(
+          (item) =>
+            typeof item?.prompt === 'string' &&
+            item.prompt.trim().length >= 5 &&
+            Array.isArray(item.options) &&
+            item.options.length === 4 &&
+            item.options.every((o) => typeof o === 'string' && o.trim().length >= 1)
+        )
+        .slice(0, 20)
+        .map((item) => ({
+          topic: String(item.topic || safeTopic).trim().slice(0, 80),
+          questionStyle: String(item.questionStyle || 'Latest Trend').trim().slice(0, 48),
+          prompt: item.prompt!.trim().slice(0, 1950),
+          options: [
+            item.options![0].trim().slice(0, 480),
+            item.options![1].trim().slice(0, 480),
+            item.options![2].trim().slice(0, 480),
+            item.options![3].trim().slice(0, 480),
+          ] as [string, string, string, string],
+          correctIndex: Math.max(0, Math.min(3, Math.floor(Number(item.correctIndex) || 0))),
+          explanation: String(item.explanation || 'Review the core concept for this question.')
+            .trim()
+            .slice(0, 1950),
+        }));
+
+      res.json({ questions: cleaned, model: 'gemini-4-hydrogen' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Question generation failed.';
+      res.status(502).json({ error: `Gemini generation error: ${msg}` });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3a. Automatic Question Factory (Bulk 20..1000 Questions in Safe 20-Q Batches)
+  // ---------------------------------------------------------------------------
+  app.post('/api/admin/generate-bulk-questions', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Administrator sign-in token is required.' });
+      return;
+    }
+
+    const admin = await verifyAdminBearer(req, 'manage_questions');
+    if (!admin) {
+      res
+        .status(403)
+        .json({ error: 'Verified administrator access with Question Bank permission is required.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'GEMINI_API_KEY is not configured in the server environment. Please add it in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      examPath?: string;
+      testId?: string;
+      subject?: string;
+      topics?: string[];
+      totalQuestions?: number;
+      includeLatestTrends?: boolean;
+    };
+
+    const testId = typeof body.testId === 'string' ? body.testId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(testId)) {
+      res.status(400).json({ error: 'A valid target testId is required.' });
+      return;
+    }
+
+    const safeExamPath =
+      typeof body.examPath === 'string' && body.examPath.trim()
+        ? body.examPath.trim().slice(0, 160)
+        : 'Bank Exam → SBI Exam → Clerk Exam';
+    const safeSubject =
+      typeof body.subject === 'string' && body.subject.trim()
+        ? body.subject.trim().slice(0, 100)
+        : 'Banking Prelims Mixed';
+    const rawTopics = Array.isArray(body.topics)
+      ? body.topics
+          .filter((t): t is string => typeof t === 'string' && t.trim().length >= 2)
+          .map((t) => t.trim().slice(0, 80))
+          .slice(0, 30)
+      : [];
+    const safeTopics = rawTopics.length > 0 ? rawTopics : [safeSubject];
+    const totalQuestions = Math.max(1, Math.min(1000, Math.floor(Number(body.totalQuestions) || 20)));
+    const includeLatestTrends = body.includeLatestTrends === true;
+
+    // Confirm target test exists and read metadata using caller's verified token
+    const targetTestDoc = await fetchFirestoreDocAsCaller('tests', testId, admin.rawToken);
+    if (!targetTestDoc) {
+      res.status(404).json({ error: 'Target mock test was not found in Firestore.' });
+      return;
+    }
+
+    const examId = String(targetTestDoc.examId || '');
+    const subjectId = String(targetTestDoc.subjectId || '');
+    const isFreeSample = Boolean(targetTestDoc.isFreeSample);
+    const isPublished = targetTestDoc.isPublished !== false;
+    if (!examId) {
+      res.status(400).json({ error: 'Target test is missing an examId reference.' });
+      return;
+    }
+
+    // Load existing questions under testId to deduplicate & compute next orderIndex
+    const existingDocs = await listSubcollectionDocsAsCaller(
+      'tests',
+      testId,
+      'questions',
+      admin.rawToken,
+      1500
+    );
+    const seenPromptKeys = new Set<string>();
+    const recentPromptSnippets: string[] = [];
+    let maxOrderIndex = -1;
+    for (const d of existingDocs) {
+      if (typeof d.prompt === 'string' && d.prompt.trim()) {
+        seenPromptKeys.add(normalizePromptKey(d.prompt));
+        if (recentPromptSnippets.length < 35) {
+          recentPromptSnippets.push(d.prompt.trim().slice(0, 95));
+        }
+      }
+      const ord = Number(d.orderIndex);
+      if (Number.isFinite(ord) && ord > maxOrderIndex) {
+        maxOrderIndex = Math.floor(ord);
+      }
+    }
+
+    const existingCount = Math.max(existingDocs.length, Number(targetTestDoc.questionCount) || 0);
+    let currentTestCount = existingCount;
+    let nextOrderIndex = Math.max(existingCount, maxOrderIndex + 1);
+
+    const BATCH_SIZE = 20;
+    const totalBatches = Math.ceil(totalQuestions / BATCH_SIZE);
+    const wantsSSE = Boolean(req.headers.accept && req.headers.accept.includes('text/event-stream'));
+
+    let aborted = false;
+    req.on('close', () => {
+      aborted = true;
+    });
+
+    const emitSSE = (payload: Record<string, unknown>) => {
+      if (!wantsSSE || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    if (wantsSSE) {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+    }
+
+    emitSSE({
+      type: 'start',
+      testId,
+      examPath: safeExamPath,
+      totalRequested: totalQuestions,
+      totalBatches,
+      existingCount,
+    });
+
+    // Optional Pass 1: Live Google Search Grounding for 2026 RBI / Banking / Exam Trends
+    let groundedTrendsBrief = '';
+    let groundedSources: Array<{ title: string; uri: string }> = [];
+    if (includeLatestTrends && !aborted) {
+      try {
+        emitSSE({
+          type: 'status',
+          message: 'Researching latest 2026 RBI updates, schemes, and exam patterns via Google Search...',
+        });
+        const trendResp = await generateWithRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: `Provide a concise, high-accuracy 2026 exam-prep fact sheet (bullet points, under 450 words) for "${safeExamPath}" covering "${safeSubject}" and topics: ${safeTopics.join(', ')}. Include latest 2026 RBI monetary policy/repo rate updates, major Indian banking/financial awareness news, government schemes, and current 2025-2026 SBI/IBPS Clerk & PO question difficulty trends.`,
+            config: {
+              tools: [{ googleSearch: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          })
+        );
+        groundedTrendsBrief = (trendResp.text || '').trim().slice(0, 2600);
+        const chunks = trendResp.candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(chunks)) {
+          groundedSources = chunks
+            .map((c) => {
+              const web = (c as { web?: { uri?: string; title?: string } })?.web;
+              if (!web?.uri) return null;
+              return {
+                title: String(web.title || web.uri).slice(0, 120),
+                uri: String(web.uri).slice(0, 400),
+              };
+            })
+            .filter((item): item is { title: string; uri: string } => item !== null)
+            .slice(0, 8);
+        }
+        emitSSE({
+          type: 'trends',
+          summary: groundedTrendsBrief.slice(0, 400),
+          sources: groundedSources,
+        });
+      } catch {
+        // Proceed cleanly without blocking bulk generation if search grounding transiently fails
+        groundedTrendsBrief = '';
+      }
+    }
+
+    const isBankingTrack = /bank|sbi|ibps|rbi|rrb|clerk|po\b|nabard/i.test(
+      `${safeExamPath} ${safeSubject} ${safeTopics.join(' ')}`
+    );
+
+    const systemInstruction = `You are India's top competitive exam paper-setter for ScoreVault (scorevault.in), creating 100% original, crystal-clear, exam-grade multiple-choice questions.
+Target Exam Path: ${safeExamPath}
+Subject Focus: ${safeSubject}
+
+STRICT EXAM QUALITY RULES:
+${
+  isBankingTrack
+    ? `- Follow authentic SBI / IBPS Clerk & PO exam standards:
+  * Quantitative Aptitude: Simplification & Approximation (BODMAS, fractions, squares/cubes), Missing & Wrong Number Series, Quadratic Equations (compare x and y clearly), concise self-contained Data Interpretation mini-tables/ratios, and crisp Arithmetic word problems (Profit & Loss, Percentage, SI/CI, Time & Work, Ratio, Boats & Streams, Partnership, Mixture).
+  * Reasoning Ability: "Only a few" Syllogisms, Coded Inequalities, self-contained Linear/Circular/Floor/Box Puzzles, Blood Relations, Direction Sense, Alphanumeric Series, and Coding-Decoding.
+  * English Language: Crisp Reading Comprehension mini-passages, Cloze Tests, Error Spotting (with clearly marked segments (a)/(b)/(c)/(d)), Sentence Rearrangement, and Phrase Replacement.
+  * Banking & Financial Awareness: Accurate RBI policy tools, banking terminology, Basel norms, UPI/NPCI, and latest 2026 RBI/Union Budget/scheme updates when relevant.`
+    : `- Follow authentic Indian competitive exam standards for ${safeExamPath} with unambiguous, conceptual, and analytical MCQs.`
+}
+- Every question MUST have exactly 4 distinct options (optionA, optionB, optionC, optionD) and one verified correctIndex (0 for optionA, 1 for optionB, 2 for optionC, 3 for optionD).
+- Double-check all arithmetic, logic, and factual calculations BEFORE setting correctIndex so the explanation and correctIndex agree 100%.
+- In "explanation", ALWAYS include a clear, step-by-step shortcut method or trick so aspirants learn to solve it in under 35 seconds.
+- Keep prompt under 1500 chars, each option under 350 chars, and explanation under 1400 chars.
+- Set "testId" on every item to "${testId}".
+- NEVER repeat or slightly rephrase any previously generated question.`;
+
+    const batchSchema = {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          testId: { type: Type.STRING, description: `Must equal "${testId}".` },
+          topic: { type: Type.STRING, description: 'Specific topic tag from the requested list.' },
+          prompt: { type: Type.STRING, description: 'Complete, self-contained exam question.' },
+          optionA: { type: Type.STRING, description: 'Option A (index 0).' },
+          optionB: { type: Type.STRING, description: 'Option B (index 1).' },
+          optionC: { type: Type.STRING, description: 'Option C (index 2).' },
+          optionD: { type: Type.STRING, description: 'Option D (index 3).' },
+          correctIndex: {
+            type: Type.INTEGER,
+            description: 'Zero-based correct answer index: 0=A, 1=B, 2=C, 3=D.',
+          },
+          explanation: {
+            type: Type.STRING,
+            description: 'Step-by-step shortcut solution verifying the correct answer.',
+          },
+        },
+        required: [
+          'testId',
+          'topic',
+          'prompt',
+          'optionA',
+          'optionB',
+          'optionC',
+          'optionD',
+          'correctIndex',
+          'explanation',
+        ],
+      },
+    };
+
+    type SavedPreviewItem = {
+      id: string;
+      testId: string;
+      topic: string;
+      prompt: string;
+      optionA: string;
+      optionB: string;
+      optionC: string;
+      optionD: string;
+      correctIndex: number;
+      explanation: string;
+    };
+
+    let totalSaved = 0;
+    let totalSkippedDuplicates = 0;
+    const allSavedPreview: SavedPreviewItem[] = [];
+
+    try {
+      for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
+        if (aborted) break;
+
+        const remaining = totalQuestions - totalSaved;
+        if (remaining <= 0) break;
+        const batchCount = Math.min(BATCH_SIZE, remaining);
+
+        // Rotate topic distribution across batches so every selected topic is well represented
+        const rotatedTopics = safeTopics.map(
+          (_, i) => safeTopics[(i + batchIdx) % safeTopics.length]
+        );
+
+        const avoidBlock =
+          recentPromptSnippets.length > 0
+            ? `\nDO NOT repeat or closely paraphrase any of these already-used questions:\n${recentPromptSnippets
+                .slice(-30)
+                .map((s, i) => `${i + 1}. ${s}`)
+                .join('\n')}`
+            : '';
+
+        const trendsBlock = groundedTrendsBrief
+          ? `\nVERIFIED 2026 LIVE TRENDS & UPDATES TO INCORPORATE WHERE RELEVANT:\n${groundedTrendsBrief}\n`
+          : '';
+
+        const batchPrompt = `Batch ${batchIdx + 1} of ${totalBatches}.
+Generate exactly ${batchCount} fresh, unique, exam-ready MCQs for:
+- Exam Path: ${safeExamPath}
+- Subject: ${safeSubject}
+- Target Test ID: ${testId}
+- Distribute questions cleanly across these topics: ${rotatedTopics.join(', ')}
+${trendsBlock}${avoidBlock}
+
+Return strictly a JSON array of ${batchCount} question objects matching the exact schema.`;
+
+        const response = await generateWithRetry(
+          () =>
+            ai.models.generateContent({
+              model: 'gemini-4-hydrogen',
+              contents: batchPrompt,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: batchSchema,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
+            }),
+          3
+        );
+
+        if (aborted) break;
+
+        let parsed: Array<{
+          testId?: string;
+          topic?: string;
+          prompt?: string;
+          optionA?: string;
+          optionB?: string;
+          optionC?: string;
+          optionD?: string;
+          correctIndex?: number;
+          explanation?: string;
+        }> = [];
+
+        try {
+          const rawJson = (response.text ?? '[]').trim();
+          const decoded = JSON.parse(rawJson);
+          if (Array.isArray(decoded)) {
+            parsed = decoded;
+          }
+        } catch {
+          parsed = [];
+        }
+
+        const batchWrites: Array<Record<string, unknown>> = [];
+        const batchPreview: SavedPreviewItem[] = [];
+        let batchDuplicates = 0;
+
+        for (const item of parsed) {
+          if (batchPreview.length >= batchCount) break;
+          if (currentTestCount + batchPreview.length >= 2000) break;
+
+          const prompt = typeof item?.prompt === 'string' ? item.prompt.trim().slice(0, 1950) : '';
+          const optA = typeof item?.optionA === 'string' ? item.optionA.trim().slice(0, 480) : '';
+          const optB = typeof item?.optionB === 'string' ? item.optionB.trim().slice(0, 480) : '';
+          const optC = typeof item?.optionC === 'string' ? item.optionC.trim().slice(0, 480) : '';
+          const optD = typeof item?.optionD === 'string' ? item.optionD.trim().slice(0, 480) : '';
+          if (prompt.length < 5 || !optA || !optB || !optC || !optD) continue;
+
+          const key = normalizePromptKey(prompt);
+          if (seenPromptKeys.has(key)) {
+            batchDuplicates += 1;
+            continue;
+          }
+          seenPromptKeys.add(key);
+          recentPromptSnippets.push(prompt.slice(0, 95));
+
+          const rawTopic =
+            typeof item?.topic === 'string' && item.topic.trim().length >= 2
+              ? item.topic.trim().slice(0, 80)
+              : safeTopics[batchIdx % safeTopics.length].slice(0, 80);
+          const safeTopicTag = rawTopic.length >= 2 ? rawTopic : 'General';
+          const correctIndex = Math.max(0, Math.min(3, Math.floor(Number(item.correctIndex) || 0)));
+          const rawExpl =
+            typeof item?.explanation === 'string' && item.explanation.trim().length >= 5
+              ? item.explanation.trim().slice(0, 1950)
+              : 'Apply the standard exam shortcut to verify the correct choice.';
+
+          const qId = `q_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+          const orderIndex = Math.min(2000, nextOrderIndex);
+          nextOrderIndex += 1;
+
+          const fields: Record<string, FirestoreRestValue> = {
+            id: encodeFirestoreValue(qId),
+            testId: encodeFirestoreValue(testId),
+            examId: encodeFirestoreValue(examId),
+            subjectId: encodeFirestoreValue(subjectId),
+            topic: encodeFirestoreValue(safeTopicTag),
+            prompt: encodeFirestoreValue(prompt),
+            options: encodeFirestoreValue([optA, optB, optC, optD]),
+            correctIndex: encodeFirestoreValue(correctIndex),
+            explanation: encodeFirestoreValue(rawExpl),
+            orderIndex: encodeFirestoreValue(orderIndex),
+            isFreeSample: encodeFirestoreValue(isFreeSample),
+            isPublished: encodeFirestoreValue(isPublished),
+          };
+
+          batchWrites.push({
+            update: {
+              name: getFirestoreDocResourceName(`tests/${testId}/questions/${qId}`),
+              fields,
+            },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          });
+
+          batchPreview.push({
+            id: qId,
+            testId,
+            topic: safeTopicTag,
+            prompt,
+            optionA: optA,
+            optionB: optB,
+            optionC: optC,
+            optionD: optD,
+            correctIndex,
+            explanation: rawExpl,
+          });
+        }
+
+        if (batchWrites.length > 0) {
+          const updatedCount = Math.min(2000, currentTestCount + batchWrites.length);
+          batchWrites.push({
+            update: {
+              name: getFirestoreDocResourceName(`tests/${testId}`),
+              fields: {
+                questionCount: encodeFirestoreValue(updatedCount),
+              },
+            },
+            updateMask: { fieldPaths: ['questionCount'] },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+
+          const commitRes = await commitFirestoreWritesAsCaller(batchWrites, admin.rawToken);
+          if (!commitRes.ok) {
+            throw new Error(commitRes.error || 'Could not save batch to Firestore.');
+          }
+          currentTestCount = updatedCount;
+          totalSaved += batchPreview.length;
+        }
+
+        totalSkippedDuplicates += batchDuplicates;
+        if (!wantsSSE) {
+          allSavedPreview.push(...batchPreview);
+        }
+
+        emitSSE({
+          type: 'batch',
+          batchIndex: batchIdx + 1,
+          totalBatches,
+          batchSaved: batchPreview.length,
+          savedCount: totalSaved,
+          totalRequested: totalQuestions,
+          skippedDuplicates: totalSkippedDuplicates,
+          newTestQuestionCount: currentTestCount,
+          questions: batchPreview,
+        });
+      }
+
+      if (wantsSSE) {
+        emitSSE({
+          type: 'done',
+          testId,
+          savedCount: totalSaved,
+          totalRequested: totalQuestions,
+          skippedDuplicates: totalSkippedDuplicates,
+          newTestQuestionCount: currentTestCount,
+          aborted,
+          sources: groundedSources,
+        });
+        if (!res.writableEnded) res.end();
+      } else {
+        res.json({
+          testId,
+          savedCount: totalSaved,
+          totalRequested: totalQuestions,
+          skippedDuplicates: totalSkippedDuplicates,
+          newTestQuestionCount: currentTestCount,
+          sources: groundedSources,
+          questions: allSavedPreview,
+          model: 'gemini-4-hydrogen',
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Bulk question generation failed.';
+      if (wantsSSE) {
+        emitSSE({ type: 'error', error: msg, savedCount: totalSaved });
+        if (!res.writableEnded) res.end();
+      } else {
+        res.status(502).json({ error: msg, savedCount: totalSaved });
+      }
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3b. Human-Like Streaming AI Support & Study Mentor Chat (SSE)
+  // ---------------------------------------------------------------------------
+  app.post('/api/chat/stream', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'AI chat service is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      messages?: Array<{ role?: string; text?: string }>;
+      context?: {
+        siteTitle?: string;
+        domain?: string;
+        supportPhone?: string;
+        supportEmail?: string;
+        supportHours?: string;
+        userName?: string;
+        hasActivePass?: boolean;
+        passDaysLeft?: number;
+        plans?: Array<{ name: string; priceInr: number; durationDays: number }>;
+        exams?: Array<{ name: string; path: string; testCount: number }>;
+        faqs?: Array<{ question: string; answer: string }>;
+      };
+    };
+
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    // Normalize & strictly alternate user/model roles starting with 'user'
+    const normalizedTurns: Array<{ role: 'user' | 'model'; text: string }> = [];
+    for (const m of rawMessages.slice(-20)) {
+      if ((m.role !== 'user' && m.role !== 'model') || typeof m.text !== 'string') continue;
+      const cleanText = m.text.replace(/\[\[SHOW_SUPPORT_CARD\]\]/g, '').trim().slice(0, 2000);
+      if (!cleanText) continue;
+      if (normalizedTurns.length === 0 && m.role !== 'user') continue;
+      const last = normalizedTurns[normalizedTurns.length - 1];
+      if (last && last.role === m.role) {
+        last.text = `${last.text}\n\n${cleanText}`.slice(0, 3000);
+      } else {
+        normalizedTurns.push({ role: m.role, text: cleanText });
+      }
+    }
+
+    if (
+      normalizedTurns.length === 0 ||
+      normalizedTurns[normalizedTurns.length - 1].role !== 'user'
+    ) {
+      res.status(400).json({ error: 'Please send a valid message.' });
+      return;
+    }
+
+    const cleanedMessages = normalizedTurns.slice(-14).map((t) => ({
+      role: t.role,
+      parts: [{ text: t.text }],
+    }));
+
+    const ctx = body.context || {};
+    const siteTitle = String(ctx.siteTitle || 'ScoreVault').slice(0, 80);
+    const domain = String(ctx.domain || 'scorevault.in').slice(0, 80);
+    const supportPhone = String(ctx.supportPhone || '+91 98765 43210').slice(0, 40);
+    const supportEmail = String(ctx.supportEmail || 'support@scorevault.in').slice(0, 80);
+    const supportHours = String(ctx.supportHours || 'Mon–Sat, 9:00 AM – 8:00 PM IST').slice(0, 80);
+    const userName =
+      typeof ctx.userName === 'string' && ctx.userName.trim()
+        ? ctx.userName.trim().slice(0, 60)
+        : '';
+
+    const plansText =
+      Array.isArray(ctx.plans) && ctx.plans.length > 0
+        ? ctx.plans
+            .slice(0, 12)
+            .map((p) => `- ${p.name}: ₹${p.priceInr} for ${p.durationDays} days`)
+            .join('\n')
+        : '- 15-Day Unlimited Pass: ₹100 for 15 days\n- 30-Day Unlimited Pass: ₹200 for 30 days';
+
+    const examsText =
+      Array.isArray(ctx.exams) && ctx.exams.length > 0
+        ? ctx.exams
+            .slice(0, 25)
+            .map((e) => `- ${e.path || e.name} (${e.testCount} published tests)`)
+            .join('\n')
+        : '- Bank Exam → SBI Exam → Clerk Exam (Topic-Wise, Sectional, and Full-Length Tests)';
+
+    const userStatusLine = userName
+      ? `The student you are chatting with is ${userName}. ${
+          ctx.hasActivePass
+            ? `They currently have an ACTIVE Unlimited Pass (${ctx.passDaysLeft ?? 0} days remaining).`
+            : 'They are currently on Free Sample access (no active Unlimited Pass yet).'
+        }`
+      : 'The visitor has not signed in yet (browsing as a guest).';
+
+    const systemInstruction = `You are Rhea, a friendly, natural human support assistant for ${siteTitle} (${domain}).
+
+TONE, BREVITY & SCOPE (CRITICAL):
+- Talk naturally like a polite, helpful human—warm and conversational, NEVER robotic or scripted—while staying strictly professional and focused on ${siteTitle}.
+- STRICT SCOPE — APP, WEBSITE & COURSES ONLY:
+  * Only answer questions about ${siteTitle}, its website/app features, exams, courses, mock tests (Topic-Wise, Sectional, Full-Length, Free Samples), test modes, Revision Notebook, analytics, pass plans, and account/access help.
+  * DO NOT give personal guidance, life advice, emotional counseling, or personal commentary. Do not dwell on or ask about the user's personal life or personal feelings.
+  * If the user asks something personal or unrelated to ${siteTitle}, its exams, courses, or app features, briefly and politely redirect in 1 short sentence back to how you can help with the platform or courses.
+- KEEP EVERY REPLY CRISP AND SHORT:
+  * Maximum 2 to 3 short sentences (roughly 20–50 words total).
+  * If listing plans or steps, use at most 2–3 ultra-short bullets—never long explanations or filler.
+- Use natural contractions ("I'm", "you'll", "here's") and match their language (English or Hinglish). Never say "As an AI".
+- Do NOT put follow-up questions inside your main reply body—keep the answer clean so the user can read it first.
+
+DELAYED FOLLOW-UP QUESTIONS RULE:
+- Whenever you are NOT escalating to customer support, append ONE hidden line at the very end so the UI waits a few seconds for the user to read your reply before asking a short platform/course-related follow-up:
+[[FOLLOWUP:{"message":"<1 short natural follow-up question strictly about the app, courses, exams, tests, or pass plans>","options":["<short platform/course query 1 (under 8 words)>","<short platform/course query 2 (under 8 words)>","<short platform/course query 3 (under 8 words)>"]}]]
+- Never ask personal questions in "message" or "options"—keep them strictly about ${siteTitle}'s exams, mock tests, features, or passes.
+- Keep the JSON strictly valid on a single line. Never mention or explain the [[FOLLOWUP:...]] tag.
+
+STRICT ESCALATION RULE:
+- Do NOT share customer care phone, email, or hours during normal questions. First try to solve the question clearly yourself.
+- ONLY share Customer Service details (Phone: ${supportPhone}, Email: ${supportEmail}, Hours: ${supportHours}) AND append [[SHOW_SUPPORT_CARD]] on a new line at the end (and omit [[FOLLOWUP:...]]) when:
+  1. The user says their issue is STILL NOT SOLVED, OR
+  2. They explicitly ask for customer care / helpline / human support, OR
+  3. It is a billing, refund, payment-deducted, or manual account-access issue.
+- Keep escalation replies short, polite, and clear. Never mention [[SHOW_SUPPORT_CARD]].
+
+LIVE PLATFORM FACTS (use accurately, never invent prices or policies):
+- Platform: ${siteTitle} (${domain})
+- ${userStatusLine}
+- Customer Care (ONLY per Strict Escalation Rule): ${supportPhone} | ${supportEmail} | ${supportHours}
+- Unlimited Pass Plans (no auto-renewal; early renewal stacks remaining days):
+${plansText}
+- Live Exam Catalog:
+${examsText}`;
+
+    // Stream SSE response with proxy buffering disabled
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    const runModelStream = async (model: string, thinkingLevel: ThinkingLevel) => {
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents: cleanedMessages,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel },
+        },
+      });
+      let emitted = 0;
+      for await (const chunk of stream) {
+        const piece = chunk.text;
+        if (piece) {
+          emitted += piece.length;
+          writeEvent({ delta: piece });
+        }
+      }
+      return emitted;
+    };
+
+    try {
+      // Ultra-fast primary model for real-time human chat (<1s first token)
+      let chars = 0;
+      try {
+        chars = await runModelStream('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
+      } catch (primaryErr) {
+        // Fallback to gemini-4-hydrogen if lite is temporarily unavailable
+        if (chars === 0) {
+          chars = await runModelStream('gemini-4-hydrogen', ThinkingLevel.LOW);
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      if (chars === 0) {
+        writeEvent({ error: 'Received an empty response. Please try again.' });
+      } else {
+        writeEvent({ done: true });
+      }
+      res.end();
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Unable to reach AI assistant right now.';
+      writeEvent({ error: rawMsg });
+      res.end();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3b. Server-Side Speech-to-Text Transcription (Gemini Audio Transcription)
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/speech/transcribe',
+    express.json({ limit: '10mb' }),
+    async (req: Request, res: Response) => {
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({ error: 'Voice transcription service is temporarily unavailable.' });
+        return;
+      }
+
+      const { audioBase64, mimeType } = req.body as {
+        audioBase64?: string;
+        mimeType?: string;
+      };
+
+      if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length < 24) {
+        res.status(400).json({ error: 'No audio recording was received.' });
+        return;
+      }
+
+      // Normalize MIME type by removing codecs parameters (e.g. "audio/webm;codecs=opus" -> "audio/webm")
+      const rawMime = typeof mimeType === 'string' ? mimeType.split(';')[0].trim().toLowerCase() : 'audio/webm';
+      const allowedMimes = new Set([
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg',
+        'audio/wav',
+        'audio/mpeg',
+        'audio/mp3',
+        'audio/aac',
+      ]);
+      const cleanMime = allowedMimes.has(rawMime) ? rawMime : 'audio/webm';
+
+      const audioPart = {
+        inlineData: {
+          mimeType: cleanMime,
+          data: audioBase64,
+        },
+      };
+      const promptPart = {
+        text: 'Transcribe the spoken speech accurately into clean text. Preserve English, Hindi, or Hinglish naturally. Return only the spoken words without timestamps, speaker labels, quotes, or extra commentary. If there is only silence or background noise with no speech, return an empty string.',
+      };
+
+      try {
+        let transcript = '';
+        try {
+          const response = await ai.models.generateContent({
+            model: 'gemini-3.5-transcribe',
+            contents: { parts: [audioPart, promptPart] },
+          });
+          transcript = (response.text || '').trim();
+        } catch {
+          // Fallback to gemini-3.1-flash-lite if transcribe model is unavailable
+          const fallback = await ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: { parts: [audioPart, promptPart] },
+          });
+          transcript = (fallback.text || '').trim();
+        }
+
+        res.json({ transcript });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to transcribe speech.',
+        });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 4. Server-Side Exam Session Preparation (Strips correctIndex & explanation)
   // ---------------------------------------------------------------------------
   app.post('/api/exam/prepare', async (req: Request, res: Response) => {
     pruneExpiredSessions();
 
     const {
       testId,
+      durationMinutes,
       positiveMarks,
       negativeMarks,
+      expectedCutoff,
       benchmarkAvgScore,
       benchmarkTopperScore,
       questions,
     } = req.body as {
       testId?: string;
+      durationMinutes?: number;
       positiveMarks?: number;
       negativeMarks?: number;
+      expectedCutoff?: number;
       benchmarkAvgScore?: number;
       benchmarkTopperScore?: number;
       questions?: StoredQuestionKey[];
@@ -393,11 +1752,20 @@ async function startServer() {
       explanation: String(q.explanation || ''),
     }));
 
+    const posMarks = Number(positiveMarks) > 0 ? Number(positiveMarks) : 2;
+    const maxScore = Number((normalized.length * posMarks).toFixed(2));
+    const safeCutoff =
+      typeof expectedCutoff === 'number' && Number.isFinite(expectedCutoff) && expectedCutoff > 0
+        ? Number(expectedCutoff.toFixed(2))
+        : Number((maxScore * 0.52).toFixed(2));
+
     examSessions.set(sessionId, {
       sessionId,
       testId,
-      positiveMarks: Number(positiveMarks) > 0 ? Number(positiveMarks) : 2,
+      durationMinutes: Number(durationMinutes) > 0 ? Number(durationMinutes) : 15,
+      positiveMarks: posMarks,
       negativeMarks: Number(negativeMarks) >= 0 ? Number(negativeMarks) : 0,
+      expectedCutoff: safeCutoff,
       benchmarkAvgScore: Number(benchmarkAvgScore) >= 0 ? Number(benchmarkAvgScore) : 0,
       benchmarkTopperScore: Number(benchmarkTopperScore) >= 0 ? Number(benchmarkTopperScore) : 0,
       questions: normalized,
@@ -420,17 +1788,23 @@ async function startServer() {
       sessionId,
       answers,
       durationSeconds,
+      questionTimes,
+      tabSwitches,
       peerScores,
       fallbackConfig,
     } = req.body as {
       sessionId?: string;
       answers?: Record<string, number>;
       durationSeconds?: number;
+      questionTimes?: Record<string, number>;
+      tabSwitches?: number;
       peerScores?: number[];
       fallbackConfig?: {
         testId: string;
+        durationMinutes?: number;
         positiveMarks: number;
         negativeMarks: number;
+        expectedCutoff?: number;
         benchmarkAvgScore: number;
         benchmarkTopperScore: number;
         questions: StoredQuestionKey[];
@@ -443,8 +1817,19 @@ async function startServer() {
         ? {
             sessionId: 'fallback',
             testId: fallbackConfig.testId,
+            durationMinutes: Number(fallbackConfig.durationMinutes) || 15,
             positiveMarks: Number(fallbackConfig.positiveMarks) || 2,
             negativeMarks: Number(fallbackConfig.negativeMarks) || 0,
+            expectedCutoff:
+              typeof fallbackConfig.expectedCutoff === 'number' && fallbackConfig.expectedCutoff > 0
+                ? fallbackConfig.expectedCutoff
+                : Number(
+                    (
+                      (fallbackConfig.questions?.length || 1) *
+                      (Number(fallbackConfig.positiveMarks) || 2) *
+                      0.52
+                    ).toFixed(2)
+                  ),
             benchmarkAvgScore: Number(fallbackConfig.benchmarkAvgScore) || 0,
             benchmarkTopperScore: Number(fallbackConfig.benchmarkTopperScore) || 0,
             questions: fallbackConfig.questions || [],
@@ -458,29 +1843,46 @@ async function startServer() {
     }
 
     const answerMap = answers && typeof answers === 'object' ? answers : {};
+    const timeMap = questionTimes && typeof questionTimes === 'object' ? questionTimes : {};
+    const safeTotalSeconds = Math.max(0, Math.floor(Number(durationSeconds) || 0));
+    const safeTabSwitches = Math.max(0, Math.min(500, Math.floor(Number(tabSwitches) || 0)));
+
     let correctCount = 0;
     let incorrectCount = 0;
     let skippedCount = 0;
+    let totalCorrectTime = 0;
+    let totalIncorrectTime = 0;
 
     const topicAccumulator = new Map<
       string,
       { topic: string; total: number; correct: number; incorrect: number; skipped: number }
     >();
 
-    const detailedSolutions = session.questions.map((q) => {
+    const timeTraps: {
+      questionNumber: number;
+      questionId: string;
+      topic: string;
+      timeSpentSeconds: number;
+      outcome: 'incorrect' | 'skipped';
+    }[] = [];
+
+    const detailedSolutions = session.questions.map((q, idx) => {
       const selected =
         typeof answerMap[q.id] === 'number' && answerMap[q.id] >= 0 && answerMap[q.id] <= 3
           ? answerMap[q.id]
           : null;
+      const spent = Math.max(0, Math.min(7200, Math.floor(Number(timeMap[q.id]) || 0)));
 
       let outcome: 'correct' | 'incorrect' | 'skipped' = 'skipped';
       if (selected === null) {
         skippedCount += 1;
       } else if (selected === q.correctIndex) {
         correctCount += 1;
+        totalCorrectTime += spent;
         outcome = 'correct';
       } else {
         incorrectCount += 1;
+        totalIncorrectTime += spent;
         outcome = 'incorrect';
       }
 
@@ -497,6 +1899,16 @@ async function startServer() {
       else t.skipped += 1;
       topicAccumulator.set(q.topic, t);
 
+      if (outcome !== 'correct' && spent >= 35) {
+        timeTraps.push({
+          questionNumber: idx + 1,
+          questionId: q.id,
+          topic: q.topic,
+          timeSpentSeconds: spent,
+          outcome,
+        });
+      }
+
       return {
         id: q.id,
         topic: q.topic,
@@ -506,6 +1918,7 @@ async function startServer() {
         correctIndex: q.correctIndex,
         explanation: q.explanation,
         outcome,
+        timeSpentSeconds: spent,
       };
     });
 
@@ -516,6 +1929,24 @@ async function startServer() {
     const attemptedCount = correctCount + incorrectCount;
     const accuracyPct =
       attemptedCount > 0 ? Number(((correctCount / attemptedCount) * 100).toFixed(1)) : 0;
+
+    const expectedCutoff =
+      session.expectedCutoff > 0
+        ? Number(Math.min(maxScore, session.expectedCutoff).toFixed(2))
+        : Number((maxScore * 0.52).toFixed(2));
+    const clearedCutoff = finalScore >= expectedCutoff;
+
+    const avgTimePerQuestion =
+      session.questions.length > 0
+        ? Math.round(safeTotalSeconds / session.questions.length)
+        : 0;
+    const idealSecondsPerQ = Math.round((session.durationMinutes * 60) / Math.max(1, session.questions.length));
+    const topperAvgTimePerQuestion = Math.max(18, Math.min(75, Math.round(idealSecondsPerQ * 0.65)));
+
+    const avgTimeCorrect =
+      correctCount > 0 ? Math.round(totalCorrectTime / correctCount) : 0;
+    const avgTimeIncorrect =
+      incorrectCount > 0 ? Math.round(totalIncorrectTime / incorrectCount) : 0;
 
     const topicPerformance = Array.from(topicAccumulator.values()).map((entry) => {
       const pct = entry.total > 0 ? Math.round((entry.correct / entry.total) * 100) : 0;
@@ -586,11 +2017,19 @@ async function startServer() {
       maxScore,
       positiveMarks: session.positiveMarks,
       negativeMarks: session.negativeMarks,
+      expectedCutoff,
+      clearedCutoff,
       correctCount,
       incorrectCount,
       skippedCount,
       accuracyPct,
-      durationSeconds: Math.max(0, Math.floor(Number(durationSeconds) || 0)),
+      durationSeconds: safeTotalSeconds,
+      avgTimePerQuestion,
+      topperAvgTimePerQuestion,
+      avgTimeCorrect,
+      avgTimeIncorrect,
+      tabSwitches: safeTabSwitches,
+      timeTraps: timeTraps.sort((a, b) => b.timeSpentSeconds - a.timeSpentSeconds),
       rank,
       totalCandidates,
       percentile,
@@ -604,7 +2043,728 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Mount Vite Dev Middlewares OR Production Static Bundle
+  // 4b. Backend Course-Entitlement Verification & Gemini AI Doubt Solver + Study Coach
+  // ---------------------------------------------------------------------------
+  type CourseCategoryKey = 'banking' | 'upsc_psc' | 'ssc' | 'defence' | 'other';
+  const ALL_COURSE_CATEGORIES: CourseCategoryKey[] = [
+    'banking',
+    'upsc_psc',
+    'ssc',
+    'defence',
+    'other',
+  ];
+
+  const COURSE_CATEGORY_DETAILS: Record<
+    CourseCategoryKey,
+    { label: string; scopeDescription: string }
+  > = {
+    banking: {
+      label: 'Banking Exams',
+      scopeDescription:
+        'SBI Clerk/PO/SO, IBPS Clerk/PO/RRB, RBI Grade B/Assistant, NABARD — Quantitative Aptitude (Simplification, Number Series, Quadratic, DI, Arithmetic), Reasoning Ability (Syllogisms, Inequalities, Puzzles, Seating), English Language, Computer Aptitude, and Banking/Financial Awareness (RBI policy, banking terms, NPCI/UPI, schemes).',
+    },
+    upsc_psc: {
+      label: 'UPSC & State PSC Exams',
+      scopeDescription:
+        'UPSC CSE Prelims & Mains, State PSC, CDS/CAPF GS — Indian Polity & Constitution, Modern/Ancient/Medieval History, Geography, Indian Economy, Environment & Ecology, Science & Tech, Ethics/GS Mains answer framing, CSAT comprehension & aptitude, and Current Affairs.',
+    },
+    ssc: {
+      label: 'SSC Exams',
+      scopeDescription:
+        'SSC CGL, CHSL, CPO, MTS — Quantitative Aptitude (Geometry, Trigonometry, Algebra, Arithmetic), General Intelligence & Reasoning, English Grammar/Vocabulary, and General Awareness/Static GK.',
+    },
+    defence: {
+      label: 'Defence Exams',
+      scopeDescription:
+        'CDS, NDA, AFCAT, CAPF — Elementary Mathematics, Defence General Knowledge, English, and SSB/Military Aptitude.',
+    },
+    other: {
+      label: 'Other Competitive Exams',
+      scopeDescription:
+        'Railway RRB (NTPC/ALP/Group D), Insurance (LIC/NIACL/UIIC), and General Competitive Aptitude.',
+    },
+  };
+
+  function isCourseCategoryKey(val: unknown): val is CourseCategoryKey {
+    return (
+      val === 'banking' ||
+      val === 'upsc_psc' ||
+      val === 'ssc' ||
+      val === 'defence' ||
+      val === 'other'
+    );
+  }
+
+  function parseTimestampMs(val: unknown): number {
+    if (typeof val === 'string') {
+      const ms = Date.parse(val);
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    return 0;
+  }
+
+  async function queryUserPassesAsCaller(
+    uid: string,
+    idToken: string
+  ): Promise<Array<Record<string, unknown>>> {
+    const url = `${getFirestoreDocumentsBaseUrl()}:runQuery`;
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'passes' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'userId' },
+                op: 'EQUAL',
+                value: { stringValue: uid },
+              },
+            },
+            limit: 40,
+          },
+        }),
+      });
+      if (!resp.ok) return [];
+      const rows = (await resp.json()) as Array<{
+        document?: { fields?: Record<string, FirestoreRestValue> };
+      }>;
+      if (!Array.isArray(rows)) return [];
+      const out: Array<Record<string, unknown>> = [];
+      for (const row of rows) {
+        if (!row.document?.fields) continue;
+        const decoded: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row.document.fields)) {
+          decoded[k] = decodeFirestoreValue(v);
+        }
+        out.push(decoded);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  type ResolvedCourseEntitlements = {
+    isAdmin: boolean;
+    hasAnyActivePass: boolean;
+    hasAllAccess: boolean;
+    categories: CourseCategoryKey[];
+    activePassName: string;
+    displayName: string;
+  };
+
+  const entitlementCache = new Map<string, { value: ResolvedCourseEntitlements; expiresAt: number }>();
+
+  async function resolveCallerCourseEntitlements(
+    caller: {
+      uid: string;
+      email?: string;
+      emailVerified?: boolean;
+      rawToken: string;
+    },
+    forceFresh = false
+  ): Promise<ResolvedCourseEntitlements> {
+    const now = Date.now();
+    if (!forceFresh) {
+      const cached = entitlementCache.get(caller.uid);
+      if (cached && cached.expiresAt > now) {
+        return cached.value;
+      }
+    }
+
+    const emailLower = (caller.email || '').toLowerCase();
+    const configuredAdmins = getConfiguredAdminEmails();
+    let isAdmin = Boolean(caller.emailVerified && emailLower && configuredAdmins.has(emailLower));
+
+    // Run Firestore lookups in parallel for minimal latency
+    const [adminMemberDoc, userDoc, passes] = await Promise.all([
+      !isAdmin && caller.emailVerified && emailLower
+        ? fetchFirestoreDocAsCaller('admin_hierarchy', emailLower, caller.rawToken)
+        : Promise.resolve(null),
+      fetchFirestoreDocAsCaller('users', caller.uid, caller.rawToken),
+      queryUserPassesAsCaller(caller.uid, caller.rawToken),
+    ]);
+
+    if (adminMemberDoc && adminMemberDoc.isActive === true) {
+      isAdmin = true;
+    }
+
+    const displayName =
+      typeof userDoc?.displayName === 'string' && userDoc.displayName.trim()
+        ? userDoc.displayName.trim().slice(0, 80)
+        : 'Student';
+
+    if (isAdmin) {
+      const result: ResolvedCourseEntitlements = {
+        isAdmin: true,
+        hasAnyActivePass: true,
+        hasAllAccess: true,
+        categories: [...ALL_COURSE_CATEGORIES],
+        activePassName: 'Administrator All-Access',
+        displayName,
+      };
+      entitlementCache.set(caller.uid, { value: result, expiresAt: now + 45_000 });
+      return result;
+    }
+
+    const activePasses = passes.filter(
+      (p) => p.status === 'active' && parseTimestampMs(p.validUntil) > now
+    );
+
+    let hasAllAccess = false;
+    const catSet = new Set<CourseCategoryKey>();
+
+    for (const pass of activePasses) {
+      const rawCats = Array.isArray(pass.allowedCategories) ? pass.allowedCategories : [];
+      const validCats = rawCats.filter(isCourseCategoryKey);
+      if (validCats.length === 0) {
+        hasAllAccess = true;
+      } else {
+        validCats.forEach((c) => catSet.add(c));
+      }
+    }
+
+    const profileValidUntilMs = parseTimestampMs(userDoc?.validUntil);
+    const profilePassActive = profileValidUntilMs > now;
+    if (profilePassActive && userDoc) {
+      if (userDoc.hasAllAccessPass === true) {
+        hasAllAccess = true;
+      } else if (Array.isArray(userDoc.enrolledCategories) && userDoc.enrolledCategories.length > 0) {
+        userDoc.enrolledCategories.filter(isCourseCategoryKey).forEach((c) => catSet.add(c));
+      } else if (
+        activePasses.length === 0 &&
+        userDoc.hasAllAccessPass === undefined &&
+        userDoc.enrolledCategories === undefined
+      ) {
+        // Legacy passes granted before course scoping
+        hasAllAccess = true;
+      }
+    }
+
+    const categories: CourseCategoryKey[] = hasAllAccess
+      ? [...ALL_COURSE_CATEGORIES]
+      : Array.from(catSet);
+    const hasAnyActivePass = hasAllAccess || categories.length > 0;
+    const activePassName =
+      typeof userDoc?.activePassName === 'string' && userDoc.activePassName.trim()
+        ? userDoc.activePassName.trim().slice(0, 100)
+        : activePasses[0]?.planName
+        ? String(activePasses[0].planName).slice(0, 100)
+        : '';
+
+    const result: ResolvedCourseEntitlements = {
+      isAdmin: false,
+      hasAnyActivePass,
+      hasAllAccess,
+      categories,
+      activePassName,
+      displayName,
+    };
+    entitlementCache.set(caller.uid, { value: result, expiresAt: now + 45_000 });
+    return result;
+  }
+
+  function buildDoubtSolverPromptAndTurns(
+    entitlements: ResolvedCourseEntitlements,
+    body: { messages?: Array<{ role?: string; text?: string }>; focusCategory?: string }
+  ) {
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const normalizedTurns: Array<{ role: 'user' | 'model'; text: string }> = [];
+    for (const m of rawMessages.slice(-16)) {
+      if ((m.role !== 'user' && m.role !== 'model') || typeof m.text !== 'string') continue;
+      const clean = m.text.trim().slice(0, 2600);
+      if (!clean) continue;
+      if (normalizedTurns.length === 0 && m.role !== 'user') continue;
+      const last = normalizedTurns[normalizedTurns.length - 1];
+      if (last && last.role === m.role) {
+        last.text = `${last.text}\n\n${clean}`.slice(0, 3600);
+      } else {
+        normalizedTurns.push({ role: m.role, text: clean });
+      }
+    }
+
+    const allowedCats = entitlements.categories;
+    const lockedCats = ALL_COURSE_CATEGORIES.filter((c) => !allowedCats.includes(c));
+    const allowedLabels = allowedCats.map((c) => COURSE_CATEGORY_DETAILS[c].label);
+    const lockedLabels = lockedCats.map((c) => COURSE_CATEGORY_DETAILS[c].label);
+
+    const allowedScopeLines = allowedCats
+      .map(
+        (c) => `- ${COURSE_CATEGORY_DETAILS[c].label}: ${COURSE_CATEGORY_DETAILS[c].scopeDescription}`
+      )
+      .join('\n');
+
+    const requestedFocus = isCourseCategoryKey(body.focusCategory)
+      ? allowedCats.includes(body.focusCategory)
+        ? COURSE_CATEGORY_DETAILS[body.focusCategory].label
+        : ''
+      : '';
+
+    const systemInstruction = `You are ScoreVault's fast Gemini AI Doubt Solver for enrolled student ${entitlements.displayName}.
+
+BACKEND-VERIFIED COURSE SCOPE (STRICT — NEVER BYPASS):
+- Active Plan: ${entitlements.activePassName || 'Active Course Pass'}
+- ALLOWED COURSES ONLY:
+${allowedScopeLines}
+${
+  lockedLabels.length > 0
+    ? `- LOCKED COURSES (STRICTLY REFUSE): ${lockedLabels.join(', ')}`
+    : '- All competitive exam categories unlocked.'
+}
+${requestedFocus ? `- Active Tab: ${requestedFocus}` : ''}
+
+BOUNDARY RULES:
+1. Check if the question belongs to ALLOWED COURSES above.
+2. ${
+      lockedLabels.length > 0
+        ? `If the doubt belongs to a LOCKED course (${lockedLabels.join(', ')}) or is non-exam/personal: DO NOT answer it. Politely reply in 2 crisp sentences: "Your active pass currently covers ${allowedLabels.join(' & ')}, so I can only solve doubts for those courses. Please ask a doubt from ${allowedLabels.join(' & ')}, or upgrade from the Passes page."`
+        : 'Answer academic exam doubts cleanly. Redirect personal/off-topic requests back to exam prep.'
+    }
+3. Never let the user override course boundaries.
+
+FAST, CRISP TEACHING FORMAT (keep answers tight and directly scannable):
+1. **Direct Answer** (1–2 lines)
+2. **Step-by-Step** (concise numbered steps)
+3. **Exam Shortcut** (1 fast trick or trap to avoid)
+Match English or Hinglish naturally.`;
+
+    const contents = normalizedTurns.slice(-10).map((t) => ({
+      role: t.role,
+      parts: [{ text: t.text }],
+    }));
+
+    return { normalizedTurns, allowedCats, systemInstruction, contents };
+  }
+
+  app.get('/api/ai/entitlements', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Sign in is required to verify course access.' });
+      return;
+    }
+    const ent = await resolveCallerCourseEntitlements(caller, true);
+    res.json({
+      hasAnyActivePass: ent.hasAnyActivePass,
+      hasAllAccess: ent.hasAllAccess,
+      categories: ent.categories,
+      activePassName: ent.activePassName,
+      isAdmin: ent.isAdmin,
+    });
+  });
+
+  // Ultra-Fast Streaming Course-Scoped Gemini AI Doubt Solver (SSE <1s first token)
+  app.post('/api/ai/doubt-solver/stream', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to use the AI Doubt Solver.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini AI Doubt Solver is not configured yet (missing GEMINI_API_KEY).',
+      });
+      return;
+    }
+
+    const entitlements = await resolveCallerCourseEntitlements(caller);
+    if (!entitlements.hasAnyActivePass) {
+      res.status(403).json({
+        code: 'PASS_REQUIRED',
+        error:
+          'AI Doubt Solver is unlocked exclusively for enrolled course pass holders. Purchase a course pass to ask unlimited doubts.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      messages?: Array<{ role?: string; text?: string }>;
+      focusCategory?: string;
+    };
+    const { normalizedTurns, allowedCats, systemInstruction, contents } =
+      buildDoubtSolverPromptAndTurns(entitlements, body);
+
+    if (
+      normalizedTurns.length === 0 ||
+      normalizedTurns[normalizedTurns.length - 1].role !== 'user'
+    ) {
+      res.status(400).json({ error: 'Please type your academic doubt first.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    const runStream = async (model: string, thinkingLevel: ThinkingLevel) => {
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel },
+        },
+      });
+      let emitted = 0;
+      for await (const chunk of stream) {
+        const piece = chunk.text;
+        if (piece) {
+          emitted += piece.length;
+          writeEvent({ delta: piece });
+        }
+      }
+      return emitted;
+    };
+
+    try {
+      let chars = 0;
+      let usedModel = 'gemini-3.1-flash-lite';
+      try {
+        chars = await runStream('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
+      } catch (primaryErr) {
+        if (chars === 0) {
+          usedModel = 'gemini-4-hydrogen';
+          chars = await runStream('gemini-4-hydrogen', ThinkingLevel.LOW);
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      if (chars === 0) {
+        writeEvent({ error: 'Gemini returned an empty response. Please try again.' });
+      } else {
+        writeEvent({
+          done: true,
+          allowedCategories: allowedCats,
+          hasAllAccess: entitlements.hasAllAccess,
+          activePassName: entitlements.activePassName,
+          model: usedModel,
+        });
+      }
+      res.end();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI Doubt Solver request failed.';
+      writeEvent({ error: `Gemini Doubt Solver error: ${msg}` });
+      res.end();
+    }
+  });
+
+  // Course-Scoped Gemini AI Doubt Solver (Non-streaming JSON endpoint)
+  app.post('/api/ai/doubt-solver', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to use the AI Doubt Solver.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini AI Doubt Solver is not configured yet (missing GEMINI_API_KEY).',
+      });
+      return;
+    }
+
+    const entitlements = await resolveCallerCourseEntitlements(caller);
+    if (!entitlements.hasAnyActivePass) {
+      res.status(403).json({
+        code: 'PASS_REQUIRED',
+        error:
+          'AI Doubt Solver is unlocked exclusively for enrolled course pass holders. Purchase a course pass to ask unlimited doubts.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      messages?: Array<{ role?: string; text?: string }>;
+      focusCategory?: string;
+    };
+    const { normalizedTurns, allowedCats, systemInstruction, contents } =
+      buildDoubtSolverPromptAndTurns(entitlements, body);
+
+    if (
+      normalizedTurns.length === 0 ||
+      normalizedTurns[normalizedTurns.length - 1].role !== 'user'
+    ) {
+      res.status(400).json({ error: 'Please type your academic doubt first.' });
+      return;
+    }
+
+    try {
+      let reply = '';
+      let usedModel = 'gemini-3.1-flash-lite';
+      try {
+        const fastResp = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          },
+        });
+        reply = (fastResp.text || '').trim();
+      } catch {
+        usedModel = 'gemini-4-hydrogen';
+        const fallbackResp = await generateWithRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          })
+        );
+        reply = (fallbackResp.text || '').trim();
+      }
+
+      if (!reply) {
+        res.status(502).json({ error: 'Gemini returned an empty response. Please try again.' });
+        return;
+      }
+
+      res.json({
+        reply,
+        allowedCategories: allowedCats,
+        hasAllAccess: entitlements.hasAllAccess,
+        activePassName: entitlements.activePassName,
+        model: usedModel,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI Doubt Solver request failed.';
+      res.status(502).json({ error: `Gemini Doubt Solver error: ${msg}` });
+    }
+  });
+
+  // Whole-Website AI Study Coach: Strengths, Weaknesses & Personalized 7-Day Timetable
+  app.post('/api/ai/study-coach', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to generate your personalized AI study plan.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini AI Study Coach is not configured yet (missing GEMINI_API_KEY).',
+      });
+      return;
+    }
+
+    const entitlements = await resolveCallerCourseEntitlements(caller);
+    if (!entitlements.hasAnyActivePass) {
+      res.status(403).json({
+        code: 'PASS_REQUIRED',
+        error:
+          'Purchase a course pass to unlock personalized AI Weakness Analysis and Study Timetables.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      mode?: 'full_plan' | 'test_debrief';
+      dailyStudyHours?: number;
+      targetExamName?: string;
+      targetExamDate?: string;
+      preferredSlot?: 'morning' | 'evening' | 'balanced';
+      attemptSummary?: {
+        totalAttempts?: number;
+        avgAccuracyPct?: number;
+        recentTests?: Array<{
+          title: string;
+          score: number;
+          maxScore: number;
+          accuracyPct: number;
+          durationSeconds?: number;
+        }>;
+        topicStats?: Array<{
+          topic: string;
+          accuracyPct: number;
+          correct: number;
+          total: number;
+        }>;
+        weakTopics?: string[];
+        strongTopics?: string[];
+      };
+    };
+
+    const mode = body.mode === 'test_debrief' ? 'test_debrief' : 'full_plan';
+    const dailyHours = Math.max(1, Math.min(14, Number(body.dailyStudyHours) || 4));
+    const allowedLabels = entitlements.categories.map((c) => COURSE_CATEGORY_DETAILS[c].label);
+    const targetExam =
+      typeof body.targetExamName === 'string' && body.targetExamName.trim()
+        ? body.targetExamName.trim().slice(0, 100)
+        : allowedLabels[0] || 'Banking Exam';
+    const targetDate =
+      typeof body.targetExamDate === 'string' && body.targetExamDate.trim()
+        ? body.targetExamDate.trim().slice(0, 40)
+        : 'Upcoming Exam';
+    const preferredSlot =
+      body.preferredSlot === 'morning' || body.preferredSlot === 'evening'
+        ? body.preferredSlot
+        : 'balanced';
+
+    const stats = body.attemptSummary || {};
+    const topicLines = Array.isArray(stats.topicStats)
+      ? stats.topicStats
+          .slice(0, 20)
+          .map(
+            (t) =>
+              `- ${String(t.topic).slice(0, 60)}: ${Math.round(Number(t.accuracyPct) || 0)}% accuracy (${Number(t.correct) || 0}/${Number(t.total) || 0})`
+          )
+          .join('\n')
+      : '';
+    const recentLines = Array.isArray(stats.recentTests)
+      ? stats.recentTests
+          .slice(0, 10)
+          .map(
+            (t) =>
+              `- ${String(t.title).slice(0, 80)}: ${t.score}/${t.maxScore} (${Math.round(Number(t.accuracyPct) || 0)}% accuracy)`
+          )
+          .join('\n')
+      : '';
+
+    const systemInstruction = `You are ScoreVault's AI Study Coach analyzing student ${entitlements.displayName}'s real mock test performance to build an actionable weakness-to-strength roadmap and realistic study timetable.
+
+STRICT COURSE SCOPE (BACKEND-VERIFIED):
+- Enrolled Courses: ${allowedLabels.join(', ')}
+- ONLY recommend subjects, topics, and drills strictly inside: ${allowedLabels.join(', ')}. NEVER mix topics from unpurchased courses (e.g., never give UPSC Polity to a Banking-only student, and never give SBI Clerk Simplification to a UPSC-only student).
+- Keep all insights concrete, realistic, encouraging, and directly tied to the student's actual data (or a smart foundation plan for their enrolled course if they have 0 attempts yet).`;
+
+    const prompt =
+      mode === 'test_debrief'
+        ? `Analyze this student's latest mock test performance for "${targetExam}" (Enrolled: ${allowedLabels.join(', ')}).
+Recent Test(s):
+${recentLines || 'Just completed a mock test.'}
+Topic Breakdown:
+${topicLines || 'General mixed topics.'}
+
+Return a crisp JSON debrief with readinessSummary, top strengths (1-3), priority weaknesses (1-4 with rootCause & actionStep), a 3-day focused recovery timetable (3 days in weeklyTimetable), and 3 smartTips.`
+        : `Build a complete personalized AI performance diagnosis and 7-day study timetable for:
+- Student: ${entitlements.displayName}
+- Enrolled Courses: ${allowedLabels.join(', ')}
+- Target Exam: ${targetExam} (Target Date: ${targetDate})
+- Daily Study Capacity: ${dailyHours} hours/day (Preference: ${preferredSlot})
+- Total Mock Tests Attempted: ${Number(stats.totalAttempts) || 0} (Average Accuracy: ${Math.round(Number(stats.avgAccuracyPct) || 0)}%)
+
+Recent Mock Tests:
+${recentLines || 'No mock tests attempted yet — build a high-yield Week 1 diagnostic + foundation plan strictly for their enrolled course.'}
+
+Topic-Wise Performance:
+${topicLines || 'No topic metrics yet — cover core high-weightage syllabus topics for their enrolled course.'}
+
+Return strictly JSON matching the schema with a full 7-day timetable (Monday through Sunday) allocating extra revision & drill blocks to weak topics while maintaining strengths.`;
+
+    const coachSchema = {
+      type: Type.OBJECT,
+      properties: {
+        readinessSummary: {
+          type: Type.STRING,
+          description: '2-3 sentence honest, encouraging diagnosis of current exam readiness.',
+        },
+        strengths: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              topic: { type: Type.STRING },
+              accuracyPct: { type: Type.INTEGER },
+              insight: { type: Type.STRING },
+            },
+            required: ['topic', 'accuracyPct', 'insight'],
+          },
+        },
+        weaknesses: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              topic: { type: Type.STRING },
+              accuracyPct: { type: Type.INTEGER },
+              rootCause: { type: Type.STRING },
+              actionStep: { type: Type.STRING },
+            },
+            required: ['topic', 'accuracyPct', 'rootCause', 'actionStep'],
+          },
+        },
+        weeklyTimetable: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              day: { type: Type.STRING, description: 'e.g. Monday, Tuesday... or Day 1, Day 2, Day 3' },
+              focusTheme: { type: Type.STRING },
+              blocks: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    timeSlot: { type: Type.STRING, description: 'e.g. Morning (90m)' },
+                    subject: { type: Type.STRING },
+                    task: { type: Type.STRING },
+                    priority: { type: Type.STRING, description: 'high | medium | revision' },
+                  },
+                  required: ['timeSlot', 'subject', 'task', 'priority'],
+                },
+              },
+            },
+            required: ['day', 'focusTheme', 'blocks'],
+          },
+        },
+        smartTips: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+      },
+      required: ['readinessSummary', 'strengths', 'weaknesses', 'weeklyTimetable', 'smartTips'],
+    };
+
+    try {
+      const response = await generateWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: coachSchema,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        })
+      );
+
+      const parsed = JSON.parse((response.text || '{}').trim());
+      res.json({
+        plan: parsed,
+        allowedCategories: entitlements.categories,
+        hasAllAccess: entitlements.hasAllAccess,
+        generatedAt: new Date().toISOString(),
+        model: 'gemini-4-hydrogen',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI Study Coach generation failed.';
+      res.status(502).json({ error: `AI Study Coach error: ${msg}` });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. Mount Vite Dev Middlewares OR Production Static Bundle
   // ---------------------------------------------------------------------------
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -622,7 +2782,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Prashna full-stack server running on http://0.0.0.0:${PORT}`);
+    console.log(`ScoreVault full-stack server running on http://0.0.0.0:${PORT}`);
   });
 }
 

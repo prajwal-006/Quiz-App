@@ -6,12 +6,21 @@
       "type": "object",
       "properties": {
         "siteTitle": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "domain": { "type": "string", "maxLength": 100 },
         "heroHeadline": { "type": "string", "minLength": 5, "maxLength": 160 },
         "heroSubtitle": { "type": "string", "minLength": 10, "maxLength": 400 },
         "announcementText": { "type": "string", "maxLength": 240 },
         "showAnnouncement": { "type": "boolean" },
         "freeTrialLimit": { "type": "number" },
         "maintenanceMode": { "type": "boolean" },
+        "dailyQuizTestId": { "type": "string", "maxLength": 128 },
+        "dailyQuizTitle": { "type": "string", "maxLength": 120 },
+        "chatbotEnabled": { "type": "boolean" },
+        "chatbotWelcome": { "type": "string", "maxLength": 300 },
+        "supportPhone": { "type": "string", "maxLength": 40 },
+        "supportEmail": { "type": "string", "maxLength": 120 },
+        "supportHours": { "type": "string", "maxLength": 120 },
+        "chatbotFaqs": { "type": "array", "description": "Up to 40 pre-loaded Q&A objects for the support chatbot." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -35,6 +44,8 @@
         "description": { "type": "string", "minLength": 5, "maxLength": 260 },
         "priceInr": { "type": "number" },
         "durationDays": { "type": "number" },
+        "allowedCategories": { "type": "array", "description": "Optional list of ExamCategory values unlocked by this pass (empty = All Exams)." },
+        "scopeLabel": { "type": "string", "maxLength": 80 },
         "isActive": { "type": "boolean" },
         "isPopular": { "type": "boolean" },
         "sortOrder": { "type": "number" },
@@ -56,15 +67,18 @@
     },
     "Exam": {
       "title": "Exam",
-      "description": "Top-level competitive exam category (e.g., UPSC CSE, Banking Exams, SSC CGL).",
+      "description": "Hierarchical competitive exam node supporting unlimited nesting via parentId (e.g., Bank Exam -> SBI Exam -> Clerk Exam).",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "nodeType": { "type": "string", "enum": ["category", "organization", "exam"] },
         "name": { "type": "string", "minLength": 2, "maxLength": 100 },
         "shortCode": { "type": "string", "minLength": 2, "maxLength": 24 },
         "description": { "type": "string", "minLength": 5, "maxLength": 360 },
         "badgeText": { "type": "string", "maxLength": 40 },
         "coverKey": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["upsc_psc", "banking", "ssc", "defence", "other"] },
         "isActive": { "type": "boolean" },
         "sortOrder": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -108,14 +122,19 @@
         "subjectId": { "type": "string", "maxLength": 128 },
         "title": { "type": "string", "minLength": 3, "maxLength": 140 },
         "description": { "type": "string", "minLength": 5, "maxLength": 400 },
-        "testType": { "type": "string", "enum": ["full", "sectional", "subject"] },
+        "testType": { "type": "string", "enum": ["full", "sectional", "subject", "pyp"] },
         "sectionLabel": { "type": "string", "maxLength": 80 },
+        "topicLabel": { "type": "string", "maxLength": 100 },
         "durationMinutes": { "type": "number" },
         "positiveMarks": { "type": "number" },
         "negativeMarks": { "type": "number" },
         "questionCount": { "type": "number" },
         "isFreeSample": { "type": "boolean" },
+        "freePreviewCount": { "type": "number" },
+        "isDailyDose": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
+        "expectedCutoff": { "type": "number" },
+        "sectionalTimers": { "type": "array", "description": "Optional up to 12 per-section timer configs." },
         "benchmarkAvgScore": { "type": "number" },
         "benchmarkTopperScore": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -151,10 +170,10 @@
         "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "subjectId": { "type": "string", "maxLength": 128 },
         "topic": { "type": "string", "minLength": 2, "maxLength": 80 },
-        "prompt": { "type": "string", "minLength": 5, "maxLength": 900 },
-        "options": { "type": "array", "description": "Exactly 4 answer choice strings, each 1-300 chars." },
+        "prompt": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "options": { "type": "array", "description": "Exactly 4 answer choice strings, each 1-500 chars." },
         "correctIndex": { "type": "number" },
-        "explanation": { "type": "string", "minLength": 5, "maxLength": 900 },
+        "explanation": { "type": "string", "minLength": 5, "maxLength": 2000 },
         "orderIndex": { "type": "number" },
         "isFreeSample": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
@@ -184,13 +203,26 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "email": { "type": "string", "maxLength": 200 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "photoUrl": { "type": "string", "maxLength": 500 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "authMethod": { "type": "string", "enum": ["google", "phone"] },
+        "state": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "targetExam": { "type": "string", "enum": ["upsc_psc", "banking", "ssc", "defence", "other"] },
+        "qualification": { "type": "string", "maxLength": 80 },
+        "registrationCompleted": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
         "activePassPlanId": { "type": "string", "maxLength": 128 },
         "activePassName": { "type": "string", "maxLength": 100 },
         "validUntil": { "type": "string", "format": "date-time" },
         "lastPassId": { "type": "string", "maxLength": 128 },
+        "enrolledCategories": { "type": "array", "description": "Active course categories unlocked by scoped passes." },
+        "hasAllAccessPass": { "type": "boolean" },
+        "referralCode": { "type": "string", "maxLength": 32 },
+        "walletEarnedInr": { "type": "number" },
+        "walletSpentInr": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -217,9 +249,16 @@
         "userEmail": { "type": "string", "maxLength": 200 },
         "planId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "planName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "allowedCategories": { "type": "array", "description": "Course categories unlocked by this pass (empty = All Exams)." },
+        "scopeLabel": { "type": "string", "maxLength": 80 },
         "amountInr": { "type": "number" },
+        "originalAmountInr": { "type": "number" },
+        "couponId": { "type": "string", "maxLength": 128 },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "couponDiscountInr": { "type": "number" },
+        "walletUsedInr": { "type": "number" },
         "durationDays": { "type": "number" },
-        "paymentProvider": { "type": "string", "enum": ["razorpay", "demo", "admin_grant"] },
+        "paymentProvider": { "type": "string", "enum": ["razorpay", "demo", "free_coupon", "admin_grant"] },
         "razorpayOrderId": { "type": "string", "maxLength": 128 },
         "razorpayPaymentId": { "type": "string", "maxLength": 128 },
         "status": { "type": "string", "enum": ["active"] },
@@ -302,7 +341,7 @@
     },
     "AdminUser": {
       "title": "AdminUser",
-      "description": "Trusted admin allowlist keyed by Firebase Auth UID.",
+      "description": "Legacy trusted admin allowlist keyed by Firebase Auth UID.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -311,40 +350,180 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "addedBy", "createdAt"]
+    },
+    "CouponCode": {
+      "title": "CouponCode",
+      "description": "Admin-managed checkout discount coupon with percent or flat INR discount.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "description": { "type": "string", "maxLength": 200 },
+        "discountType": { "type": "string", "enum": ["percent", "flat"] },
+        "discountValue": { "type": "number" },
+        "maxDiscountInr": { "type": "number" },
+        "minOrderInr": { "type": "number" },
+        "usageLimit": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "description", "discountType", "discountValue", "maxDiscountInr", "minOrderInr", "usageLimit", "usedCount", "isActive", "createdAt", "updatedAt"]
+    },
+    "ReferralRecord": {
+      "title": "ReferralRecord",
+      "description": "Immutable one-time referral claim per referee linking referrer and locked reward values.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referralCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "referrerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referrerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "refereeUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "refereeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "referrerRewardInr": { "type": "number" },
+        "refereeRewardInr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "referralCode", "referrerUid", "referrerName", "refereeUid", "refereeName", "referrerRewardInr", "refereeRewardInr", "createdAt"]
+    },
+    "AdminHierarchyMember": {
+      "title": "AdminHierarchyMember",
+      "description": "Multi-level delegated admin node with ancestorPath and strict subset permissions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "email", "maxLength": 200 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "roleTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "level": { "type": "number" },
+        "parentEmail": { "type": "string", "maxLength": 200 },
+        "ancestorPath": { "type": "array" },
+        "permissions": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "format": "email", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "displayName", "roleTitle", "level", "parentEmail", "ancestorPath", "permissions", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable activity record visible to the actor and every superior in ancestorPath.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorRoleTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorLevel": { "type": "number" },
+        "parentEmail": { "type": "string", "maxLength": 200 },
+        "ancestorPath": { "type": "array" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "category": { "type": "string" },
+        "targetLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorEmail", "actorName", "actorRoleTitle", "actorLevel", "parentEmail", "ancestorPath", "action", "category", "targetLabel", "details", "createdAt"]
+    },
+    "BroadcastBanner": {
+      "title": "BroadcastBanner",
+      "description": "Segregated website update, urgent alert, new-user entry ad, spotlight, or floating offer banner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "slot": { "type": "string", "enum": ["top_bar", "urgent_alert", "welcome_ad", "promo_spotlight", "floating_offer"] },
+        "audience": { "type": "string", "enum": ["all", "new_visitors", "free_users", "pass_holders"] },
+        "theme": { "type": "string", "enum": ["royal", "urgent", "emerald", "amber", "slate"] },
+        "badgeText": { "type": "string", "maxLength": 48 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 360 },
+        "ctaLabel": { "type": "string", "maxLength": 40 },
+        "ctaAction": { "type": "string", "enum": ["none", "passes", "refer", "exams", "leaderboard", "planner"] },
+        "highlightCode": { "type": "string", "maxLength": 32 },
+        "dismissible": { "type": "boolean" },
+        "priority": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slot", "audience", "theme", "badgeText", "title", "message", "ctaLabel", "ctaAction", "highlightCode", "dismissible", "priority", "isActive", "createdAt", "updatedAt"]
+    },
+    "TestComment": {
+      "title": "TestComment",
+      "description": "Learner discussion comment, doubt, exam tip, or verified educator reply linked to an exam or mock test (zero PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "scopeType": { "type": "string", "enum": ["exam", "test"] },
+        "scopeId": { "type": "string", "maxLength": 128 },
+        "scopeTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["doubt", "tip", "question_issue", "feedback"] },
+        "body": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "helpfulCount": { "type": "number" },
+        "isPinned": { "type": "boolean" },
+        "facultyReply": { "type": "string", "maxLength": 1000 },
+        "facultyRepliedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "scopeType", "scopeId", "scopeTitle", "authorUid", "authorName", "category", "body", "helpfulCount", "isPinned", "facultyReply", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/site_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SiteSettings" },
-      "description": "Publicly readable site settings (global document); writable only by admins."
+      "description": "Publicly readable site settings (global document); writable only by authorized admins."
+    },
+    "/broadcast_banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/BroadcastBanner" },
+      "description": "Segregated website banners, urgent alerts, and new-user entry advertisements."
     },
     "/pass_plans/{planId}": {
       "schema": { "$ref": "#/entities/PassPlan" },
-      "description": "Admin-controlled subscription pass plans; active plans are public, writable only by admins."
+      "description": "Admin-controlled subscription pass plans; active plans are public, writable only by manage_plans admins."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/CouponCode" },
+      "description": "Admin-managed checkout discount coupon codes."
+    },
+    "/referral_codes/{codeKey}": {
+      "schema": { "type": "object" },
+      "description": "Zero-PII referral code lookup mapping code -> ownerUid and ownerName."
+    },
+    "/referrals/{refereeUid}": {
+      "schema": { "$ref": "#/entities/ReferralRecord" },
+      "description": "One-time immutable referral reward claims locked to live site_settings rewards."
     },
     "/exams/{examId}": {
       "schema": { "$ref": "#/entities/Exam" },
-      "description": "Unlimited competitive exam tracks; active exams are public, writable only by admins."
+      "description": "Unlimited competitive exam tracks; active exams are public, writable only by manage_curriculum admins."
     },
     "/subjects/{subjectId}": {
       "schema": { "$ref": "#/entities/Subject" },
-      "description": "Unlimited subjects linked to exams or global; readable publicly, writable only by admins."
+      "description": "Unlimited subjects linked to exams or global; readable publicly, writable only by manage_curriculum admins."
     },
     "/tests/{testId}": {
       "schema": { "$ref": "#/entities/MockTest" },
-      "description": "Full-length, sectional, and subject-wise mock tests; published tests are browseable, writable only by admins."
+      "description": "Full-length, sectional, and subject-wise mock tests; published tests are browseable, writable only by manage_curriculum admins."
     },
     "/tests/{testId}/questions/{questionId}": {
       "schema": { "$ref": "#/entities/TestQuestion" },
-      "description": "Questions for a mock test; free-sample questions are open, paid questions require sign-in, writable only by admins."
+      "description": "Questions for a mock test; free-sample questions are open, paid questions require sign-in, writable by curriculum/question admins."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private learner profile and active pass validUntil timestamp."
+      "description": "Private learner profile, active pass validUntil timestamp, and atomic referral wallet ledger."
     },
     "/passes/{passId}": {
       "schema": { "$ref": "#/entities/PassPurchase" },
-      "description": "Immutable pass purchase and admin-grant receipts."
+      "description": "Immutable pass purchase and admin-grant receipts with verified coupon/wallet math."
     },
     "/attempts/{attemptId}": {
       "schema": { "$ref": "#/entities/TestAttempt" },
@@ -354,9 +533,21 @@
       "schema": { "$ref": "#/entities/TestScoreBenchmark" },
       "description": "Anonymized numeric test scores for calculating live average, topper, and percentile."
     },
+    "/admin_hierarchy/{memberEmail}": {
+      "schema": { "$ref": "#/entities/AdminHierarchyMember" },
+      "description": "Multi-level delegated admin hierarchy tree enforcing subset permissions."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable activity audit log readable by each actor and all superiors in ancestorPath."
+    },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
-      "description": "Admin role membership collection managed exclusively by admins."
+      "description": "Legacy admin role membership collection managed by root admin."
+    },
+    "/test_comments/{commentId}": {
+      "schema": { "$ref": "#/entities/TestComment" },
+      "description": "Publicly readable learner comments, exam tips, doubts, and educator replies (zero PII)."
     }
   }
 }

@@ -1,7 +1,14 @@
 import { useState } from 'react';
-import { Check, Edit3, Plus, Star, Trash2, X } from 'lucide-react';
+import { Check, Edit3, Layers, Plus, Star, Trash2, X } from 'lucide-react';
 import { deletePassPlan, upsertPassPlan } from '../../lib/platformService';
-import type { PassPlan } from '../../types/platform';
+import {
+  ALL_EXAM_CATEGORIES,
+  EXAM_CATEGORY_LABELS,
+  getPassPlanScopeLabel,
+  type ExamCategory,
+  type PassPlan,
+} from '../../types/platform';
+import { DoubleConfirmModal, type DoubleConfirmSpec } from './DoubleConfirmModal';
 
 interface AdminPassPlansTabProps {
   plans: PassPlan[];
@@ -14,6 +21,7 @@ interface PlanDraft {
   description: string;
   priceInr: number;
   durationDays: number;
+  allowedCategories: ExamCategory[]; // [] = All Exams
   sortOrder: number;
   isActive: boolean;
   isPopular: boolean;
@@ -23,18 +31,19 @@ interface PlanDraft {
 const EMPTY_DRAFT: PlanDraft = {
   name: '',
   description: '',
-  priceInr: 100,
-  durationDays: 15,
+  priceInr: 149,
+  durationDays: 30,
+  allowedCategories: ['banking'],
   sortOrder: 3,
   isActive: true,
   isPopular: false,
-  highlightsText: 'Unlimited access to all exams and subjects\nFull-length, sectional, and topic-wise mock tests\nDetailed solutions & topic accuracy analytics',
+  highlightsText:
+    'Unlocks all mock tests in the selected course category\nFull-length, sectional, and topic-wise mock tests\nIncludes Formulas, Short Tricks & detailed analytics',
 };
 
 export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
   const [editing, setEditing] = useState<PlanDraft | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmSpec, setConfirmSpec] = useState<DoubleConfirmSpec | null>(null);
 
   const openCreate = () => {
     setEditing({ ...EMPTY_DRAFT, sortOrder: plans.length + 1 });
@@ -47,6 +56,7 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
       description: plan.description,
       priceInr: plan.priceInr,
       durationDays: plan.durationDays,
+      allowedCategories: Array.isArray(plan.allowedCategories) ? [...plan.allowedCategories] : [],
       sortOrder: plan.sortOrder,
       isActive: plan.isActive,
       isPopular: plan.isPopular,
@@ -54,7 +64,7 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
     });
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSaveRequest = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     if (editing.name.trim().length < 2) {
@@ -65,57 +75,153 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
       onNotify('Plan description must be at least 5 characters.', 'error');
       return;
     }
-    setSaving(true);
-    try {
-      await upsertPassPlan({
-        id: editing.id,
-        name: editing.name,
-        description: editing.description,
-        priceInr: Number(editing.priceInr) || 1,
-        durationDays: Number(editing.durationDays) || 1,
-        sortOrder: Number(editing.sortOrder) || 0,
-        isActive: editing.isActive,
-        isPopular: editing.isPopular,
-        highlights: editing.highlightsText
-          .split('\n')
-          .map((line) => line.trim())
-          .filter(Boolean),
-      });
-      onNotify(editing.id ? 'Pass plan updated live.' : 'New pass tier created.');
-      setEditing(null);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to save pass plan.', 'error');
-    } finally {
-      setSaving(false);
-    }
+
+    const isUpdate = Boolean(editing.id);
+    const existing = editing.id ? plans.find((p) => p.id === editing.id) : null;
+    const nextPrice = Number(editing.priceInr) || 1;
+    const nextDays = Number(editing.durationDays) || 1;
+
+    const computedScopeLabel = getPassPlanScopeLabel({
+      allowedCategories: editing.allowedCategories,
+    });
+
+    setConfirmSpec({
+      tone: isUpdate ? 'warning' : 'primary',
+      step1Title: isUpdate ? 'Confirm Pass Plan Changes' : 'Confirm New Pass Plan',
+      step1Question: isUpdate
+        ? `Are you sure you want to update "${existing?.name || editing.name}" pricing and course access scope?`
+        : `Are you sure you want to publish the new pass tier "${editing.name.trim()}"?`,
+      step1Details: [
+        { label: 'Plan Name', value: editing.name.trim() },
+        { label: 'Course Scope', value: computedScopeLabel },
+        {
+          label: 'Price (INR)',
+          value: existing ? `₹${existing.priceInr} → ₹${nextPrice}` : `₹${nextPrice}`,
+        },
+        {
+          label: 'Validity Duration',
+          value: existing ? `${existing.durationDays} days → ${nextDays} days` : `${nextDays} days`,
+        },
+        { label: 'Live Checkout Status', value: editing.isActive ? 'Visible & Purchasable' : 'Hidden' },
+      ],
+      step1NextLabel: 'Continue to Final Pricing Check',
+      step2Title: 'Final Safety Check — Live Checkout Pricing',
+      step2Warning:
+        'Plan prices, course access scope, and validity days sync immediately to the Home Page, Passes Page, and Razorpay checkout orders.',
+      step2Impacts: [
+        `Customers purchasing "${editing.name.trim()}" will be billed ₹${nextPrice} for ${nextDays} days (${computedScopeLabel}).`,
+        editing.allowedCategories.length > 0
+          ? `Students buying this pass can ONLY unlock ${computedScopeLabel} — other course categories remain strictly locked.`
+          : 'Students buying this pass unlock all competitive exam categories on the platform.',
+        'Existing active passes already bought by customers keep their original expiry dates.',
+      ],
+      step2AcknowledgeLabel: `I have verified the ₹${nextPrice} / ${nextDays}-day (${computedScopeLabel}) settings and want to publish them live.`,
+      step2ConfirmLabel: isUpdate ? 'Confirm & Update Plan' : 'Confirm & Create Plan',
+      onConfirm: async () => {
+        try {
+          await upsertPassPlan({
+            id: editing.id,
+            name: editing.name,
+            description: editing.description,
+            priceInr: nextPrice,
+            durationDays: nextDays,
+            allowedCategories: editing.allowedCategories,
+            scopeLabel: computedScopeLabel,
+            sortOrder: Number(editing.sortOrder) || 0,
+            isActive: editing.isActive,
+            isPopular: editing.isPopular,
+            highlights: editing.highlightsText
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean),
+          });
+          onNotify(isUpdate ? 'Pass plan updated live.' : 'New pass tier created.');
+          setEditing(null);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Failed to save pass plan.', 'error');
+        }
+      },
+    });
   };
 
-  const handleToggleActive = async (plan: PassPlan) => {
-    try {
-      await upsertPassPlan({ ...plan, isActive: !plan.isActive });
-      onNotify(`${plan.name} is now ${!plan.isActive ? 'active' : 'hidden'}.`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not update plan.', 'error');
-    }
+  const requestToggleActive = (plan: PassPlan) => {
+    const nextActive = !plan.isActive;
+    setConfirmSpec({
+      tone: nextActive ? 'primary' : 'warning',
+      step1Title: nextActive ? 'Activate Pass Plan' : 'Hide Pass Plan from Customers',
+      step1Question: nextActive
+        ? `Are you sure you want to make "${plan.name}" visible for customer checkout?`
+        : `Are you sure you want to pause and hide "${plan.name}" from the website?`,
+      step1Details: [
+        { label: 'Plan Name', value: plan.name },
+        { label: 'Price & Validity', value: `₹${plan.priceInr} / ${plan.durationDays} days` },
+        { label: 'Status Change', value: `${plan.isActive ? 'Active' : 'Hidden'} → ${nextActive ? 'Active' : 'Hidden'}` },
+      ],
+      step1NextLabel: 'Continue to Final Check',
+      step2Title: 'Final Safety Check — Storefront Visibility',
+      step2Warning: nextActive
+        ? 'Customers will immediately see and be able to purchase this plan.'
+        : 'New customers will no longer see or be able to buy this plan until you re-enable it.',
+      step2Impacts: [
+        nextActive
+          ? `Displays "${plan.name}" (₹${plan.priceInr}) on Home Page and Passes Page.`
+          : `Removes "${plan.name}" from storefront pricing cards and checkout modal.`,
+        'Existing customers who already purchased this plan retain full validity.',
+      ],
+      step2AcknowledgeLabel: `I confirm changing "${plan.name}" to ${nextActive ? 'Active' : 'Hidden'}.`,
+      step2ConfirmLabel: nextActive ? 'Confirm & Activate Plan' : 'Confirm & Hide Plan',
+      onConfirm: async () => {
+        try {
+          await upsertPassPlan({ ...plan, isActive: nextActive });
+          onNotify(`${plan.name} is now ${nextActive ? 'active' : 'hidden'}.`);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Could not update plan.', 'error');
+        }
+      },
+    });
   };
 
-  const handleDelete = async (plan: PassPlan) => {
-    try {
-      await deletePassPlan(plan.id);
-      setConfirmDeleteId(null);
-      onNotify(`Deleted "${plan.name}".`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not delete plan.', 'error');
-    }
+  const requestDelete = (plan: PassPlan) => {
+    setConfirmSpec({
+      tone: 'danger',
+      step1Title: 'Delete Pass Plan Tier',
+      step1Question: `Are you sure you want to cancel and permanently delete "${plan.name}"?`,
+      step1Details: [
+        { label: 'Plan Name', value: plan.name },
+        { label: 'Plan ID', value: plan.id },
+        { label: 'Price & Duration', value: `₹${plan.priceInr} / ${plan.durationDays} days` },
+      ],
+      step1NextLabel: 'Continue to Final Deletion Check',
+      step2Title: 'Final Safety Warning — Permanent Plan Deletion',
+      step2Warning:
+        'Deleting a pass tier removes it permanently from Firestore. If you only want to change the price or pause sales, use "Edit Plan" or toggle it off instead.',
+      step2Impacts: [
+        `Permanently removes "${plan.name}" from pricing cards and checkout.`,
+        'Existing users who already purchased this plan keep their validUntil date until expiry.',
+        'This action cannot be undone automatically.',
+      ],
+      step2AcknowledgeLabel: `I confirm I want to permanently delete pass plan "${plan.name}".`,
+      step2ConfirmLabel: 'Permanently Delete Plan',
+      onConfirm: async () => {
+        try {
+          await deletePassPlan(plan.id);
+          if (editing?.id === plan.id) setEditing(null);
+          onNotify(`Deleted "${plan.name}".`);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Could not delete plan.', 'error');
+        }
+      },
+    });
   };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">Pass Plans & Pricing</h2>
+          <h2 className="text-xl font-bold text-slate-900">Pass Plans &amp; Pricing</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Changes sync immediately to the Home Page pricing cards, Passes page, and Razorpay checkout amounts.
+            Edit plan prices, durations, or features anytime—all plan changes are protected by
+            2-step confirmation.
           </p>
         </div>
         <button
@@ -131,7 +237,7 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
       {/* Inline Editor Card */}
       {editing && (
         <form
-          onSubmit={(e) => void handleSave(e)}
+          onSubmit={handleSaveRequest}
           className="bg-white border border-[#1D4ED8]/40 rounded-xl p-6 space-y-5"
         >
           <div className="flex items-center justify-between gap-4 pb-3 border-b border-slate-100">
@@ -216,9 +322,61 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
               required
               value={editing.description}
               onChange={(e) => setEditing({ ...editing, description: e.target.value })}
-              placeholder="Ideal for structured multi-exam preparation..."
+              placeholder="Ideal for structured Banking or multi-exam preparation..."
               className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
             />
+          </div>
+
+          {/* Course Access Isolation Scope Selector */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <Layers className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                Course Access Scope (Course Isolation)
+              </span>
+              <span className="text-xs font-semibold text-[#1D4ED8]">
+                {getPassPlanScopeLabel({ allowedCategories: editing.allowedCategories })}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setEditing({ ...editing, allowedCategories: [] })}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                  editing.allowedCategories.length === 0
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                All Competitive Exams
+              </button>
+              {ALL_EXAM_CATEGORIES.map((cat) => {
+                const active = editing.allowedCategories.includes(cat);
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      const next = active
+                        ? editing.allowedCategories.filter((c) => c !== cat)
+                        : [...editing.allowedCategories, cat];
+                      setEditing({ ...editing, allowedCategories: next });
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {EXAM_CATEGORY_LABELS[cat]}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Select specific course categories (e.g., Banking Exams) to restrict this pass strictly
+              to those exams. Leave all unselected for an All-Access pass.
+            </p>
           </div>
 
           <div>
@@ -241,7 +399,7 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
                 onChange={(e) => setEditing({ ...editing, isActive: e.target.checked })}
                 className="w-4 h-4 accent-[#1D4ED8]"
               />
-              Visible & purchasable on live site
+              Visible &amp; purchasable on live site
             </label>
             <label className="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer">
               <input
@@ -264,10 +422,9 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg cursor-pointer"
+              className="px-5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
-              {saving ? 'Saving...' : 'Save Pass Plan'}
+              Review &amp; Save Pass Plan
             </button>
           </div>
         </form>
@@ -297,14 +454,18 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
                   <p className="text-xs font-mono text-slate-500 mt-1 tabular-nums">
                     ID: {plan.id} · Order #{plan.sortOrder}
                   </p>
+                  <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1D4ED8]">
+                    <Layers className="w-3 h-3" />
+                    {getPassPlanScopeLabel(plan)}
+                  </p>
                 </div>
 
-                {/* Live Active Toggle Switch */}
+                {/* Live Active Toggle Switch (with 2-step warning) */}
                 <button
                   type="button"
                   role="switch"
                   aria-checked={plan.isActive}
-                  onClick={() => void handleToggleActive(plan)}
+                  onClick={() => requestToggleActive(plan)}
                   className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
                     plan.isActive ? 'bg-[#059669]' : 'bg-slate-300'
                   }`}
@@ -323,7 +484,8 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
                   ₹{plan.priceInr}
                 </span>
                 <span className="text-xs font-mono text-slate-500 tabular-nums">
-                  / {plan.durationDays} days (₹{(plan.priceInr / Math.max(1, plan.durationDays)).toFixed(2)}/day)
+                  / {plan.durationDays} days (₹
+                  {(plan.priceInr / Math.max(1, plan.durationDays)).toFixed(2)}/day)
                 </span>
               </div>
 
@@ -343,43 +505,27 @@ export function AdminPassPlansTab({ plans, onNotify }: AdminPassPlansTabProps) {
               <button
                 type="button"
                 onClick={() => openEdit(plan)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D4ED8] hover:text-[#1E40AF] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 Edit Plan
               </button>
 
-              {confirmDeleteId === plan.id ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(plan)}
-                    className="px-2.5 py-1 text-xs font-semibold text-white bg-[#DC2626] rounded-md cursor-pointer"
-                  >
-                    Confirm Delete
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteId(null)}
-                    className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteId(plan.id)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#DC2626] cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Delete
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => requestDelete(plan)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#DC2626] cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete
+              </button>
             </div>
           </div>
         ))}
       </div>
+
+      {/* 2-Step Double Confirmation Safety Modal */}
+      <DoubleConfirmModal spec={confirmSpec} onClose={() => setConfirmSpec(null)} />
     </div>
   );
 }
