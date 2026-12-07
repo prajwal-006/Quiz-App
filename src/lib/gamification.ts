@@ -18,6 +18,11 @@ export interface ResolvedGamificationConfig {
   advanceWithoutPassing: boolean;
   pointsPerLevel: number;
   totalTrackLevels: number;
+  pointsToCashEnabled: boolean;
+  pointsPerCashUnit: number;
+  rupeesPerCashUnit: number;
+  minPointsToConvert: number;
+  maxMonthlyCashoutInr: number;
 }
 
 export interface MoverMeta {
@@ -89,6 +94,105 @@ export function resolveGamificationConfig(
     advanceWithoutPassing: siteSettings?.advanceWithoutPassing !== false,
     pointsPerLevel: Math.max(50, Math.min(2000, Number(siteSettings?.pointsPerLevel) || 150)),
     totalTrackLevels: Math.max(5, Math.min(20, Number(siteSettings?.totalTrackLevels) || 10)),
+    pointsToCashEnabled: siteSettings?.pointsToCashEnabled !== false,
+    pointsPerCashUnit: Math.max(
+      10,
+      Math.min(10000, Math.floor(Number(siteSettings?.pointsPerCashUnit) || 100))
+    ),
+    rupeesPerCashUnit: Math.max(
+      1,
+      Math.min(1000, Math.floor(Number(siteSettings?.rupeesPerCashUnit) || 10))
+    ),
+    minPointsToConvert: Math.max(
+      10,
+      Math.min(50000, Math.floor(Number(siteSettings?.minPointsToConvert) || 100))
+    ),
+    maxMonthlyCashoutInr: Math.max(
+      10,
+      Math.min(50000, Math.floor(Number(siteSettings?.maxMonthlyCashoutInr) || 1000))
+    ),
+  };
+}
+
+export interface PointsCashSummary {
+  enabled: boolean;
+  totalEarnedPoints: number;
+  redeemedPoints: number;
+  availablePoints: number;
+  pointsPerCashUnit: number;
+  rupeesPerCashUnit: number;
+  minPointsToConvert: number;
+  maxCashoutCapInr: number;
+  alreadyCashedInr: number;
+  remainingCapInr: number;
+  convertibleUnits: number;
+  convertiblePoints: number;
+  convertibleRupees: number;
+  remainderPoints: number;
+  pointsNeededForNextUnit: number;
+  progressToNextUnitPct: number;
+  totalLifetimeWorthInr: number;
+  canConvertNow: boolean;
+}
+
+export function computePointsCashSummary(
+  totalEarnedPoints: number,
+  redeemedPoints: number,
+  alreadyCashedInr: number,
+  siteSettings?: Partial<SiteSettings> | null
+): PointsCashSummary {
+  const cfg = resolveGamificationConfig(siteSettings);
+  const safeEarned = Math.max(0, Math.floor(totalEarnedPoints || 0));
+  const safeRedeemed = Math.max(0, Math.min(safeEarned, Math.floor(redeemedPoints || 0)));
+  const safeCashedInr = Math.max(0, Math.floor(alreadyCashedInr || 0));
+  const availablePoints = Math.max(0, safeEarned - safeRedeemed);
+  const remainingCapInr = Math.max(0, cfg.maxMonthlyCashoutInr - safeCashedInr);
+
+  const rawUnits = Math.floor(availablePoints / cfg.pointsPerCashUnit);
+  const maxUnitsByCap = Math.floor(remainingCapInr / cfg.rupeesPerCashUnit);
+  const convertibleUnits = Math.max(0, Math.min(rawUnits, maxUnitsByCap));
+  const convertiblePoints = convertibleUnits * cfg.pointsPerCashUnit;
+  const convertibleRupees = convertibleUnits * cfg.rupeesPerCashUnit;
+  const remainderPoints = availablePoints % cfg.pointsPerCashUnit;
+  const pointsNeededForNextUnit =
+    remainderPoints === 0 && availablePoints === 0
+      ? cfg.pointsPerCashUnit
+      : remainderPoints === 0
+      ? cfg.pointsPerCashUnit
+      : cfg.pointsPerCashUnit - remainderPoints;
+  const progressToNextUnitPct =
+    availablePoints >= cfg.pointsPerCashUnit
+      ? 100
+      : Math.min(100, Math.round((remainderPoints / cfg.pointsPerCashUnit) * 100));
+
+  const totalLifetimeWorthInr = Math.floor(
+    (safeEarned / cfg.pointsPerCashUnit) * cfg.rupeesPerCashUnit
+  );
+  const canConvertNow =
+    cfg.pointsToCashEnabled &&
+    convertiblePoints >= cfg.minPointsToConvert &&
+    convertibleRupees > 0 &&
+    remainingCapInr >= cfg.rupeesPerCashUnit;
+
+  return {
+    enabled: cfg.pointsToCashEnabled,
+    totalEarnedPoints: safeEarned,
+    redeemedPoints: safeRedeemed,
+    availablePoints,
+    pointsPerCashUnit: cfg.pointsPerCashUnit,
+    rupeesPerCashUnit: cfg.rupeesPerCashUnit,
+    minPointsToConvert: cfg.minPointsToConvert,
+    maxCashoutCapInr: cfg.maxMonthlyCashoutInr,
+    alreadyCashedInr: safeCashedInr,
+    remainingCapInr,
+    convertibleUnits,
+    convertiblePoints,
+    convertibleRupees,
+    remainderPoints,
+    pointsNeededForNextUnit,
+    progressToNextUnitPct,
+    totalLifetimeWorthInr,
+    canConvertNow,
   };
 }
 

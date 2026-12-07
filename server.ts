@@ -3,15 +3,17 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAppCheck } from 'firebase-admin/app-check';
 import { getAuth } from 'firebase-admin/auth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load Firebase projectId & databaseId (verifyIdToken & caller-token REST require NO IAM)
+// Load Firebase projectId & databaseId (verifyIdToken, AppCheck verifyToken & caller-token REST require NO IAM)
 const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
 const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as {
   projectId: string;
@@ -23,6 +25,173 @@ const adminApp = getApps().length
   ? getApp()
   : initializeApp({ projectId: firebaseConfig.projectId });
 const adminAuth = getAuth(adminApp);
+const adminAppCheck = getAppCheck(adminApp);
+
+const SERVER_DISPOSABLE_EMAIL_DOMAINS = new Set<string>([
+  'mailinator.com',
+  'mailinator.net',
+  'mailinator.org',
+  'tempmail.com',
+  'temp-mail.org',
+  'temp-mail.io',
+  'tempmailo.com',
+  '10minutemail.com',
+  '10minutemail.net',
+  'guerrillamail.com',
+  'guerrillamail.net',
+  'guerrillamail.org',
+  'guerrillamailblock.com',
+  'sharklasers.com',
+  'grr.la',
+  'yopmail.com',
+  'yopmail.fr',
+  'yopmail.net',
+  'trashmail.com',
+  'trashmail.net',
+  'getnada.com',
+  'nada.email',
+  'dispostable.com',
+  'fakeinbox.com',
+  'maildrop.cc',
+  'throwawaymail.com',
+  'mintemail.com',
+  'mohmal.com',
+  'emailondeck.com',
+  'tempail.com',
+  'burnermail.io',
+  'mailnesia.com',
+  'tmpmail.org',
+  'tmpmail.net',
+  'crazymailing.com',
+  'mytemp.email',
+  'inboxkitten.com',
+  'moakt.com',
+]);
+
+function isDisposableEmailServer(email?: string): boolean {
+  if (!email) return false;
+  const atIdx = email.lastIndexOf('@');
+  if (atIdx < 0) return false;
+  const domain = email.slice(atIdx + 1).trim().toLowerCase();
+  if (!domain) return false;
+  if (SERVER_DISPOSABLE_EMAIL_DOMAINS.has(domain)) return true;
+  for (const blocked of SERVER_DISPOSABLE_EMAIL_DOMAINS) {
+    if (domain.endsWith(`.${blocked}`)) return true;
+  }
+  return false;
+}
+
+function isAppCheckEnforced(): boolean {
+  return (
+    process.env.ENFORCE_APP_CHECK === 'true' ||
+    Boolean(process.env.VITE_RECAPTCHA_SITE_KEY?.trim())
+  );
+}
+
+async function verifyAppCheckMiddleware(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const token = req.header('X-Firebase-AppCheck')?.trim();
+  if (token) {
+    try {
+      await adminAppCheck.verifyToken(token);
+      next();
+      return;
+    } catch {
+      res.status(401).json({
+        error: 'App verification failed (invalid X-Firebase-AppCheck token).',
+      });
+      return;
+    }
+  }
+  if (isAppCheckEnforced()) {
+    res.status(401).json({
+      error: 'Missing X-Firebase-AppCheck verification header.',
+    });
+    return;
+  }
+  next();
+}
+
+function buildRateLimitKey(req: Request): string {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ') && authHeader.length > 20) {
+    const tokenHash = crypto
+      .createHash('sha256')
+      .update(authHeader.slice(7, 128))
+      .digest('hex')
+      .slice(0, 16);
+    return `${ip}:${tokenHash}`;
+  }
+  return ip;
+}
+
+const testStartRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 12,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: buildRateLimitKey,
+  message: {
+    error: 'Too many test start requests from this session. Please wait a few minutes and try again.',
+  },
+});
+
+const weakPracticeRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 8,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: buildRateLimitKey,
+  message: {
+    error: 'Too many weak-area drill requests. Please wait a few minutes before generating another drill.',
+  },
+});
+
+const paymentOrderRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: buildRateLimitKey,
+  message: {
+    error: 'Too many checkout requests detected. Please wait a few minutes before retrying.',
+  },
+});
+
+const examApiRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: buildRateLimitKey,
+  message: {
+    error: 'Rate limit exceeded for exam session requests. Please slow down.',
+  },
+});
+
+// Strict per-user cap: max 3 active test starts per user per rolling hour
+const userHourlyTestStarts = new Map<string, number[]>();
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const MAX_ACTIVE_TEST_STARTS_PER_HOUR = 3;
+
+function consumeHourlyTestStartQuota(uid: string): { allowed: boolean; remaining: number } {
+  const now = Date.now();
+  const recent = (userHourlyTestStarts.get(uid) || []).filter((ts) => now - ts < ONE_HOUR_MS);
+  if (recent.length >= MAX_ACTIVE_TEST_STARTS_PER_HOUR) {
+    userHourlyTestStarts.set(uid, recent);
+    return { allowed: false, remaining: 0 };
+  }
+  recent.push(now);
+  userHourlyTestStarts.set(uid, recent);
+  return {
+    allowed: true,
+    remaining: Math.max(0, MAX_ACTIVE_TEST_STARTS_PER_HOUR - recent.length),
+  };
+}
 
 // Port 3000 in AI Studio preview dev mode; process.env.PORT or 8080 in Cloud Run production
 const PORT = Number(process.env.PORT) || (process.env.NODE_ENV === 'production' ? 8080 : 3000);
@@ -242,7 +411,13 @@ function normalizePromptKey(prompt: string): string {
 
 async function verifyOptionalBearer(
   req: Request
-): Promise<{ uid: string; email?: string; emailVerified?: boolean; rawToken: string } | null> {
+): Promise<{
+  uid: string;
+  email?: string;
+  emailVerified?: boolean;
+  phoneNumber?: string;
+  rawToken: string;
+} | null> {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice('Bearer '.length).trim();
@@ -253,6 +428,7 @@ async function verifyOptionalBearer(
       uid: decoded.uid,
       email: decoded.email,
       emailVerified: decoded.email_verified,
+      phoneNumber: decoded.phone_number,
       rawToken: token,
     };
   } catch {
@@ -302,6 +478,7 @@ interface StoredQuestionKey {
 
 interface ExamSessionRecord {
   sessionId: string;
+  userId?: string;
   testId: string;
   durationMinutes: number;
   positiveMarks: number;
@@ -310,6 +487,7 @@ interface ExamSessionRecord {
   benchmarkAvgScore: number;
   benchmarkTopperScore: number;
   questions: StoredQuestionKey[];
+  startedAt: number;
   createdAt: number;
 }
 
@@ -485,13 +663,21 @@ async function startServer() {
     });
   });
 
-  app.post('/api/payments/create-order', async (req: Request, res: Response) => {
-    prunePendingOrders();
-    const user = await verifyOptionalBearer(req);
-    if (!user) {
-      res.status(401).json({ error: 'Authentication required to create an order.' });
-      return;
-    }
+  app.post(
+    '/api/payments/create-order',
+    verifyAppCheckMiddleware,
+    paymentOrderRateLimiter,
+    async (req: Request, res: Response) => {
+      prunePendingOrders();
+      const user = await verifyOptionalBearer(req);
+      if (!user) {
+        res.status(401).json({ error: 'Authentication required to create an order.' });
+        return;
+      }
+      if (isDisposableEmailServer(user.email)) {
+        res.status(403).json({ error: 'Disposable email addresses cannot be used for checkout.' });
+        return;
+      }
 
     const { planId, couponId, useWallet } = req.body as {
       planId?: string;
@@ -1726,8 +1912,13 @@ ${examsText}`;
   // ---------------------------------------------------------------------------
   // 4. Server-Side Exam Session Preparation (Strips correctIndex & explanation)
   // ---------------------------------------------------------------------------
-  app.post('/api/exam/prepare', async (req: Request, res: Response) => {
-    pruneExpiredSessions();
+  app.post(
+    '/api/exam/prepare',
+    verifyAppCheckMiddleware,
+    examApiRateLimiter,
+    async (req: Request, res: Response) => {
+      pruneExpiredSessions();
+      const caller = await verifyOptionalBearer(req);
 
     const {
       testId,
@@ -1788,8 +1979,10 @@ ${examsText}`;
         ? Number(expectedCutoff.toFixed(2))
         : Number((maxScore * 0.52).toFixed(2));
 
+    const nowMs = Date.now();
     examSessions.set(sessionId, {
       sessionId,
+      userId: caller?.uid,
       testId,
       durationMinutes: Number(durationMinutes) > 0 ? Number(durationMinutes) : 15,
       positiveMarks: posMarks,
@@ -1798,7 +1991,8 @@ ${examsText}`;
       benchmarkAvgScore: Number(benchmarkAvgScore) >= 0 ? Number(benchmarkAvgScore) : 0,
       benchmarkTopperScore: Number(benchmarkTopperScore) >= 0 ? Number(benchmarkTopperScore) : 0,
       questions: normalized,
-      createdAt: Date.now(),
+      startedAt: nowMs,
+      createdAt: nowMs,
     });
 
     // Strip correctIndex, explanation, and shortcutTip before sending to the exam runner
@@ -1819,64 +2013,71 @@ ${examsText}`;
     res.json({ sessionId, questions: sanitizedQuestions });
   });
 
-  app.post('/api/exam/grade', async (req: Request, res: Response) => {
-    const {
-      sessionId,
-      answers,
-      durationSeconds,
-      questionTimes,
-      tabSwitches,
-      peerScores,
-      fallbackConfig,
-    } = req.body as {
-      sessionId?: string;
-      answers?: Record<string, number>;
-      durationSeconds?: number;
-      questionTimes?: Record<string, number>;
-      tabSwitches?: number;
-      peerScores?: number[];
-      fallbackConfig?: {
-        testId: string;
-        durationMinutes?: number;
-        positiveMarks: number;
-        negativeMarks: number;
-        expectedCutoff?: number;
-        benchmarkAvgScore: number;
-        benchmarkTopperScore: number;
-        questions: StoredQuestionKey[];
+  app.post(
+    '/api/exam/grade',
+    verifyAppCheckMiddleware,
+    examApiRateLimiter,
+    async (req: Request, res: Response) => {
+      const {
+        sessionId,
+        answers,
+        durationSeconds,
+        questionTimes,
+        tabSwitches,
+        peerScores,
+        fallbackConfig,
+      } = req.body as {
+        sessionId?: string;
+        answers?: Record<string, number>;
+        durationSeconds?: number;
+        questionTimes?: Record<string, number>;
+        tabSwitches?: number;
+        peerScores?: number[];
+        fallbackConfig?: {
+          testId: string;
+          durationMinutes?: number;
+          positiveMarks: number;
+          negativeMarks: number;
+          expectedCutoff?: number;
+          benchmarkAvgScore: number;
+          benchmarkTopperScore: number;
+          questions: StoredQuestionKey[];
+        };
       };
-    };
 
-    const session =
-      (typeof sessionId === 'string' ? examSessions.get(sessionId) : undefined) ??
-      (fallbackConfig
-        ? {
-            sessionId: 'fallback',
-            testId: fallbackConfig.testId,
-            durationMinutes: Number(fallbackConfig.durationMinutes) || 15,
-            positiveMarks: Number(fallbackConfig.positiveMarks) || 2,
-            negativeMarks: Number(fallbackConfig.negativeMarks) || 0,
-            expectedCutoff:
-              typeof fallbackConfig.expectedCutoff === 'number' && fallbackConfig.expectedCutoff > 0
-                ? fallbackConfig.expectedCutoff
-                : Number(
-                    (
-                      (fallbackConfig.questions?.length || 1) *
-                      (Number(fallbackConfig.positiveMarks) || 2) *
-                      0.52
-                    ).toFixed(2)
-                  ),
-            benchmarkAvgScore: Number(fallbackConfig.benchmarkAvgScore) || 0,
-            benchmarkTopperScore: Number(fallbackConfig.benchmarkTopperScore) || 0,
-            questions: fallbackConfig.questions || [],
-            createdAt: Date.now(),
-          }
-        : undefined);
+      const storedSession =
+        typeof sessionId === 'string' ? examSessions.get(sessionId) : undefined;
+      const session =
+        storedSession ??
+        (fallbackConfig
+          ? {
+              sessionId: 'fallback',
+              testId: fallbackConfig.testId,
+              durationMinutes: Number(fallbackConfig.durationMinutes) || 15,
+              positiveMarks: Number(fallbackConfig.positiveMarks) || 2,
+              negativeMarks: Number(fallbackConfig.negativeMarks) || 0,
+              expectedCutoff:
+                typeof fallbackConfig.expectedCutoff === 'number' && fallbackConfig.expectedCutoff > 0
+                  ? fallbackConfig.expectedCutoff
+                  : Number(
+                      (
+                        (fallbackConfig.questions?.length || 1) *
+                        (Number(fallbackConfig.positiveMarks) || 2) *
+                        0.52
+                      ).toFixed(2)
+                    ),
+              benchmarkAvgScore: Number(fallbackConfig.benchmarkAvgScore) || 0,
+              benchmarkTopperScore: Number(fallbackConfig.benchmarkTopperScore) || 0,
+              questions: fallbackConfig.questions || [],
+              startedAt: Date.now(),
+              createdAt: Date.now(),
+            }
+          : undefined);
 
-    if (!session || session.questions.length === 0) {
-      res.status(404).json({ error: 'Exam session expired or not found.' });
-      return;
-    }
+      if (!session || session.questions.length === 0) {
+        res.status(404).json({ error: 'Exam session expired or not found.' });
+        return;
+      }
 
     const answerMap = answers && typeof answers === 'object' ? answers : {};
     const timeMap = questionTimes && typeof questionTimes === 'object' ? questionTimes : {};
@@ -2104,6 +2305,34 @@ ${examsText}`;
       rank = Math.max(1, Math.round(((100 - percentile) / 100) * totalCandidates) + 1);
     }
 
+    // Validate realistic human telemetry before awarding XP, streaks, or leaderboard rank
+    const hasAuthoritativeSession = Boolean(storedSession);
+    const serverElapsedSeconds = hasAuthoritativeSession
+      ? Math.max(0, Math.floor((Date.now() - session.startedAt) / 1000))
+      : safeTotalSeconds;
+    const answeredTimeTotal = totalCorrectTime + totalIncorrectTime;
+    const avgAnsweredSeconds =
+      attemptedCount > 0 ? answeredTimeTotal / attemptedCount : serverElapsedSeconds;
+
+    let telemetryVerified = true;
+    let telemetryNote = '';
+
+    if (attemptedCount >= 3) {
+      const minRealisticSeconds = Math.max(6, Math.floor(attemptedCount * 1.5));
+      if (hasAuthoritativeSession && serverElapsedSeconds < minRealisticSeconds) {
+        telemetryVerified = false;
+        telemetryNote = `Unusually fast submission (${serverElapsedSeconds}s for ${attemptedCount} answered questions). Score recorded for review, but XP and leaderboard rank are withheld.`;
+      } else if (avgAnsweredSeconds > 0 && avgAnsweredSeconds < 1.2) {
+        telemetryVerified = false;
+        telemetryNote =
+          'Sub-second per-question answer burst detected. XP and leaderboard rank are withheld for fair play.';
+      } else if (hasAuthoritativeSession && safeTotalSeconds > serverElapsedSeconds + 45) {
+        telemetryVerified = false;
+        telemetryNote =
+          'Session timer mismatch detected. XP and leaderboard rank are withheld for fair play.';
+      }
+    }
+
     if (typeof sessionId === 'string') {
       examSessions.delete(sessionId);
     }
@@ -2119,7 +2348,13 @@ ${examsText}`;
       incorrectCount,
       skippedCount,
       accuracyPct,
-      durationSeconds: safeTotalSeconds,
+      durationSeconds: hasAuthoritativeSession
+        ? Math.min(safeTotalSeconds || serverElapsedSeconds, serverElapsedSeconds + 5)
+        : safeTotalSeconds,
+      serverElapsedSeconds,
+      telemetryVerified,
+      rewardsEligible: telemetryVerified,
+      ...(telemetryNote ? { telemetryNote } : {}),
       avgTimePerQuestion,
       topperAvgTimePerQuestion,
       avgTimeCorrect,
@@ -2909,82 +3144,261 @@ Return strictly JSON matching the schema with a full 7-day timetable (Monday thr
     return 'banking';
   }
 
-  app.post('/api/tests/:templateId/start', async (req: Request, res: Response) => {
-    const templateId = String(req.params.templateId || '').trim();
-    if (!templateId || templateId.includes('/') || templateId.includes('..')) {
-      res.status(400).json({ error: 'Invalid test ID.' });
-      return;
-    }
-
-    const caller = await verifyOptionalBearer(req);
-    if (!caller) {
-      res.status(401).json({ error: 'Sign in required to start this exam.' });
-      return;
-    }
-
-    const testDoc = await fetchFirestoreDocAsCaller('tests', templateId, caller.rawToken);
-    if (!testDoc) {
-      res.status(404).json({ error: 'Mock test not found.' });
-      return;
-    }
-
-    const isFreeSample = testDoc.isFreeSample === true;
-    const isDailyDose = testDoc.isDailyDose === true;
-    const freePreviewCount =
-      typeof testDoc.freePreviewCount === 'number' && testDoc.freePreviewCount > 0
-        ? Math.floor(testDoc.freePreviewCount)
-        : 0;
-
-    if (isFreeSample || isDailyDose) {
-      res.json({ allowed: true, previewOnly: false, freePreviewCount: 0 });
-      return;
-    }
-
-    const entitlements = await resolveCallerCourseEntitlements(caller);
-    if (entitlements.isAdmin || entitlements.hasAllAccess) {
-      res.json({
-        allowed: true,
-        previewOnly: false,
-        freePreviewCount: 0,
-        entitledCategories: entitlements.categories,
+  async function queryPublishedTestQuestionsAsCaller(
+    testId: string,
+    idToken: string,
+    freeSampleOnly: boolean,
+    maxLimit = 100
+  ): Promise<Record<string, unknown>[]> {
+    const url = `${getFirestoreDocumentsBaseUrl()}/tests/${encodeURIComponent(testId)}:runQuery`;
+    const filters: Array<Record<string, unknown>> = [
+      {
+        fieldFilter: {
+          field: { fieldPath: 'isPublished' },
+          op: 'EQUAL',
+          value: { booleanValue: true },
+        },
+      },
+      {
+        fieldFilter: {
+          field: { fieldPath: 'testId' },
+          op: 'EQUAL',
+          value: { stringValue: testId },
+        },
+      },
+    ];
+    if (freeSampleOnly) {
+      filters.push({
+        fieldFilter: {
+          field: { fieldPath: 'isFreeSample' },
+          op: 'EQUAL',
+          value: { booleanValue: true },
+        },
       });
-      return;
     }
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'questions' }],
+            where: {
+              compositeFilter: {
+                op: 'AND',
+                filters,
+              },
+            },
+            limit: Math.max(1, Math.min(100, maxLimit)),
+          },
+        }),
+      });
+      if (!resp.ok) return [];
+      const rows = (await resp.json()) as Array<{
+        document?: { fields?: Record<string, FirestoreRestValue> };
+      }>;
+      if (!Array.isArray(rows)) return [];
+      const out: Record<string, unknown>[] = [];
+      for (const row of rows) {
+        if (!row.document?.fields) continue;
+        const decoded: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row.document.fields)) {
+          decoded[k] = decodeFirestoreValue(v);
+        }
+        out.push(decoded);
+      }
+      return out.sort(
+        (a, b) => (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0)
+      );
+    } catch {
+      return [];
+    }
+  }
 
-    const examId = typeof testDoc.examId === 'string' ? testDoc.examId : '';
-    const examDoc = examId
-      ? await fetchFirestoreDocAsCaller('exams', examId, caller.rawToken)
-      : null;
-    const requiredCategory = inferExamCategoryFromDoc(examDoc, testDoc);
+  app.post(
+    '/api/tests/:templateId/start',
+    verifyAppCheckMiddleware,
+    testStartRateLimiter,
+    async (req: Request, res: Response) => {
+      pruneExpiredSessions();
+      const templateId = String(req.params.templateId || '').trim();
+      if (!templateId || templateId.includes('/') || templateId.includes('..')) {
+        res.status(400).json({ error: 'Invalid test ID.' });
+        return;
+      }
 
-    if (entitlements.categories.includes(requiredCategory)) {
+      const caller = await verifyOptionalBearer(req);
+      if (!caller) {
+        res.status(401).json({ error: 'Sign in required to start this exam.' });
+        return;
+      }
+
+      const isPhoneVerified = Boolean(caller.phoneNumber && caller.phoneNumber.length >= 8);
+      if (!isPhoneVerified && !caller.emailVerified) {
+        res.status(403).json({
+          error: 'Please verify your email address before starting mock tests.',
+        });
+        return;
+      }
+      if (isDisposableEmailServer(caller.email)) {
+        res.status(403).json({
+          error: 'Disposable or temporary email accounts are blocked from taking exams.',
+        });
+        return;
+      }
+
+      const testDoc = await fetchFirestoreDocAsCaller('tests', templateId, caller.rawToken);
+      if (!testDoc) {
+        res.status(404).json({ error: 'Mock test not found.' });
+        return;
+      }
+
+      const entitlements = await resolveCallerCourseEntitlements(caller);
+
+      // Enforce max 3 active test starts per authenticated student per rolling hour
+      if (!entitlements.isAdmin) {
+        const quota = consumeHourlyTestStartQuota(caller.uid);
+        if (!quota.allowed) {
+          res.status(429).json({
+            allowed: false,
+            error:
+              'Hourly limit reached (max 3 active test starts per hour). Please complete your test or try again shortly.',
+          });
+          return;
+        }
+      }
+
+      const isFreeSample = testDoc.isFreeSample === true;
+      const isDailyDose = testDoc.isDailyDose === true;
+      const freePreviewCount =
+        typeof testDoc.freePreviewCount === 'number' && testDoc.freePreviewCount > 0
+          ? Math.floor(testDoc.freePreviewCount)
+          : 0;
+
+      const examId = typeof testDoc.examId === 'string' ? testDoc.examId : '';
+      const examDoc = examId
+        ? await fetchFirestoreDocAsCaller('exams', examId, caller.rawToken)
+        : null;
+      const requiredCategory = inferExamCategoryFromDoc(examDoc, testDoc);
+
+      const hasFullAccess =
+        isFreeSample ||
+        isDailyDose ||
+        entitlements.isAdmin ||
+        entitlements.hasAllAccess ||
+        entitlements.categories.includes(requiredCategory);
+
+      if (!hasFullAccess && freePreviewCount === 0) {
+        res.status(403).json({
+          allowed: false,
+          code: 'PASS_REQUIRED',
+          requiredCategory,
+          error: `This test requires an active ${COURSE_CATEGORY_DETAILS[requiredCategory].label} Pass or All-Access Pro Pass.`,
+        });
+        return;
+      }
+
+      const previewOnly = !hasFullAccess && freePreviewCount > 0;
+      const rawQuestionDocs = await queryPublishedTestQuestionsAsCaller(
+        templateId,
+        caller.rawToken,
+        previewOnly,
+        previewOnly ? Math.min(100, freePreviewCount) : 100
+      );
+
+      const slicedDocs = previewOnly ? rawQuestionDocs.slice(0, freePreviewCount) : rawQuestionDocs;
+      const normalizedQuestions: StoredQuestionKey[] = slicedDocs
+        .filter((d) => typeof d.prompt === 'string' && Array.isArray(d.options) && d.options.length === 4)
+        .map((q) => {
+          const opts = q.options as unknown[];
+          return {
+            id: String(q.id || `q_${Math.random().toString(36).slice(2, 8)}`),
+            topic: String(q.topic || 'General'),
+            prompt: String(q.prompt || ''),
+            options: [
+              String(opts[0] ?? ''),
+              String(opts[1] ?? ''),
+              String(opts[2] ?? ''),
+              String(opts[3] ?? ''),
+            ],
+            correctIndex: Math.max(0, Math.min(3, Math.floor(Number(q.correctIndex) || 0))),
+            explanation: String(q.explanation || ''),
+            ...(typeof q.questionType === 'string'
+              ? { questionType: q.questionType as StoredQuestionKey['questionType'] }
+              : {}),
+            ...(typeof q.passageOrSetData === 'string' && q.passageOrSetData.trim()
+              ? { passageOrSetData: q.passageOrSetData.trim() }
+              : {}),
+            ...(Array.isArray(q.statements) && q.statements.length > 0
+              ? { statements: q.statements.map((s) => String(s)) }
+              : {}),
+            ...(typeof q.shortcutTip === 'string' && q.shortcutTip.trim()
+              ? { shortcutTip: q.shortcutTip.trim() }
+              : {}),
+            ...(q.difficulty ? { difficulty: q.difficulty as StoredQuestionKey['difficulty'] } : {}),
+            ...(typeof q.pyqTag === 'string' && q.pyqTag.trim() ? { pyqTag: q.pyqTag.trim() } : {}),
+          };
+        });
+
+      const sessionId = `sess_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+      const posMarks = Number(testDoc.positiveMarks) > 0 ? Number(testDoc.positiveMarks) : 1;
+      const negMarks = Number(testDoc.negativeMarks) >= 0 ? Number(testDoc.negativeMarks) : 0;
+      const durMins = Number(testDoc.durationMinutes) > 0 ? Number(testDoc.durationMinutes) : 20;
+      const maxScore = Number((normalizedQuestions.length * posMarks).toFixed(2));
+      const expectedCutoff =
+        typeof testDoc.expectedCutoff === 'number' && testDoc.expectedCutoff > 0
+          ? Number(testDoc.expectedCutoff.toFixed(2))
+          : Number((maxScore * 0.52).toFixed(2));
+
+      const nowMs = Date.now();
+      if (normalizedQuestions.length > 0) {
+        examSessions.set(sessionId, {
+          sessionId,
+          userId: caller.uid,
+          testId: templateId,
+          durationMinutes: durMins,
+          positiveMarks: posMarks,
+          negativeMarks: negMarks,
+          expectedCutoff,
+          benchmarkAvgScore: Number(testDoc.benchmarkAvgScore) >= 0 ? Number(testDoc.benchmarkAvgScore) : 0,
+          benchmarkTopperScore:
+            Number(testDoc.benchmarkTopperScore) >= 0 ? Number(testDoc.benchmarkTopperScore) : 0,
+          questions: normalizedQuestions,
+          startedAt: nowMs,
+          createdAt: nowMs,
+        });
+      }
+
+      // Strictly strip answer keys, explanations, and shortcuts before returning to the browser
+      const sanitizedQuestions = normalizedQuestions.map(
+        ({ id, topic, prompt, options, questionType, passageOrSetData, statements, difficulty, pyqTag }) => ({
+          id,
+          topic,
+          prompt,
+          options,
+          ...(questionType ? { questionType } : {}),
+          ...(passageOrSetData ? { passageOrSetData } : {}),
+          ...(statements ? { statements } : {}),
+          ...(difficulty ? { difficulty } : {}),
+          ...(pyqTag ? { pyqTag } : {}),
+        })
+      );
+
       res.json({
         allowed: true,
-        previewOnly: false,
-        freePreviewCount: 0,
+        sessionId: normalizedQuestions.length > 0 ? sessionId : undefined,
+        questions: sanitizedQuestions,
+        previewOnly,
+        previewLimit: previewOnly ? freePreviewCount : 0,
+        freePreviewCount: previewOnly ? freePreviewCount : 0,
         requiredCategory,
         entitledCategories: entitlements.categories,
       });
-      return;
     }
-
-    if (freePreviewCount > 0) {
-      res.json({
-        allowed: true,
-        previewOnly: true,
-        freePreviewCount,
-        requiredCategory,
-      });
-      return;
-    }
-
-    res.status(403).json({
-      allowed: false,
-      code: 'PASS_REQUIRED',
-      requiredCategory,
-      error: `This test requires an active ${COURSE_CATEGORY_DETAILS[requiredCategory].label} Pass or All-Access Pro Pass.`,
-    });
-  });
+  );
 
   // ---------------------------------------------------------------------------
   // 4d. Zero-Drudgery Owner Command Center: AI Exam & Test Architect
@@ -3395,12 +3809,20 @@ Rules:
   // 4e. AI Weak-Area Remedial Practice Generator
   // POST /api/practice/generate-weak-variants
   // ---------------------------------------------------------------------------
-  app.post('/api/practice/generate-weak-variants', async (req: Request, res: Response) => {
-    const caller = await verifyOptionalBearer(req);
-    if (!caller) {
-      res.status(401).json({ error: 'Please sign in to generate a personalized weak-area drill.' });
-      return;
-    }
+  app.post(
+    '/api/practice/generate-weak-variants',
+    verifyAppCheckMiddleware,
+    weakPracticeRateLimiter,
+    async (req: Request, res: Response) => {
+      const caller = await verifyOptionalBearer(req);
+      if (!caller) {
+        res.status(401).json({ error: 'Please sign in to generate a personalized weak-area drill.' });
+        return;
+      }
+      if (isDisposableEmailServer(caller.email)) {
+        res.status(403).json({ error: 'Disposable email addresses are not permitted.' });
+        return;
+      }
 
     const ai = getGeminiClient();
     if (!ai) {

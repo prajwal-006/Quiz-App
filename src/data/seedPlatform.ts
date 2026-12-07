@@ -87,6 +87,11 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   advanceWithoutPassing: true,
   pointsPerLevel: 150,
   totalTrackLevels: 10,
+  pointsToCashEnabled: true,
+  pointsPerCashUnit: 100,
+  rupeesPerCashUnit: 10,
+  minPointsToConvert: 100,
+  maxMonthlyCashoutInr: 1000,
   requireMicPrePrompt: true,
   voiceInputEnabled: true,
 };

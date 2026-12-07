@@ -1,17 +1,16 @@
 import { initializeApp } from 'firebase/app';
+import { getToken as getAppCheckToken, initializeAppCheck, ReCaptchaV3Provider, type AppCheck } from 'firebase/app-check';
 import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
-  RecaptchaVerifier,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
-  signInWithPhoneNumber,
+  signInWithPopup,
   updateProfile,
-  type ConfirmationResult,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -23,17 +22,95 @@ auth.useDeviceLanguage();
 void setPersistence(auth, browserLocalPersistence).catch((err) => {
   console.warn('Auth persistence fallback:', err);
 });
+
+let appCheckInstance: AppCheck | null = null;
+const recaptchaSiteKey =
+  (import.meta.env.VITE_RECAPTCHA_SITE_KEY as string | undefined)?.trim() ||
+  ((firebaseConfig as { recaptchaSiteKey?: string }).recaptchaSiteKey?.trim() ?? '');
+
+if (typeof window !== 'undefined' && recaptchaSiteKey) {
+  try {
+    appCheckInstance = initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (err) {
+    console.warn('App Check init skipped:', err);
+  }
+}
+
+export async function getAppCheckTokenHeader(): Promise<Record<string, string>> {
+  if (!appCheckInstance) return {};
+  try {
+    const res = await getAppCheckToken(appCheckInstance, false);
+    return res?.token ? { 'X-Firebase-AppCheck': res.token } : {};
+  } catch {
+    return {};
+  }
+}
+
+const WORKSPACE_TOKEN_KEY = 'scorevault_google_workspace_token';
+const WORKSPACE_EMAIL_KEY = 'scorevault_google_workspace_email';
+
+export function getWorkspaceAccessToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(WORKSPACE_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function getWorkspaceConnectedEmail(): string | null {
+  try {
+    return window.sessionStorage.getItem(WORKSPACE_EMAIL_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearWorkspaceAccessToken(): void {
+  try {
+    window.sessionStorage.removeItem(WORKSPACE_TOKEN_KEY);
+    window.sessionStorage.removeItem(WORKSPACE_EMAIL_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function connectGoogleWorkspace(): Promise<{ accessToken: string; email: string }> {
+  const provider = new GoogleAuthProvider();
+  provider.addScope('https://www.googleapis.com/auth/calendar.events');
+  provider.addScope('https://www.googleapis.com/auth/tasks');
+  provider.addScope('https://www.googleapis.com/auth/forms.body');
+  provider.addScope('https://www.googleapis.com/auth/forms.responses.readonly');
+  provider.addScope('https://www.googleapis.com/auth/contacts');
+  provider.setCustomParameters({ prompt: 'consent select_account' });
+
+  const result = await signInWithPopup(auth, provider);
+  const cred = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = cred?.accessToken || '';
+  const email = result.user.email || '';
+  if (!accessToken) {
+    throw new Error('Google did not return a Workspace access token. Please retry.');
+  }
+  try {
+    window.sessionStorage.setItem(WORKSPACE_TOKEN_KEY, accessToken);
+    if (email) window.sessionStorage.setItem(WORKSPACE_EMAIL_KEY, email);
+  } catch {
+    // Ignore storage errors
+  }
+  return { accessToken, email };
+}
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
 export {
   createUserWithEmailAndPassword,
-  RecaptchaVerifier,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPhoneNumber,
   updateProfile,
-  type ConfirmationResult,
 };
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;

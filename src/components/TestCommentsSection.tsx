@@ -16,6 +16,7 @@ import {
   toggleCommentHelpful,
   updateOwnTestComment,
 } from '../lib/platformService';
+import { validateHumanFormSubmission } from '../lib/botGuard';
 import {
   formatDateShort,
   type CommentCategory,
@@ -108,6 +109,8 @@ export function TestCommentsSection({
   const [editCategory, setEditCategory] = useState<CommentCategory>('doubt');
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [honeypotValue, setHoneypotValue] = useState('');
+  const [formOpenedAtMs, setFormOpenedAtMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     setLoading(true);
@@ -137,6 +140,15 @@ export function TestCommentsSection({
       setError('Please write at least 2 characters before posting.');
       return;
     }
+    const humanCheck = validateHumanFormSubmission({
+      honeypotValue,
+      formOpenedAtMs,
+      minFillMs: 1200,
+    });
+    if (!humanCheck.ok) {
+      setError(humanCheck.reason || 'Please review your comment and try again.');
+      return;
+    }
     setPosting(true);
     setError(null);
     try {
@@ -150,6 +162,7 @@ export function TestCommentsSection({
         body: trimmed,
       });
       setDraftBody('');
+      setFormOpenedAtMs(Date.now());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not post comment. Please try again.');
     } finally {
@@ -255,7 +268,20 @@ export function TestCommentsSection({
 
       {/* Composer */}
       {user ? (
-        <form onSubmit={(e) => void handlePost(e)} className="space-y-3">
+        <form onSubmit={(e) => void handlePost(e)} className="space-y-3 relative">
+          {/* Silent anti-bot honeypot field (invisible to humans) */}
+          <div aria-hidden="true" className="absolute -left-[9999px] top-auto w-px h-px overflow-hidden">
+            <label htmlFor="comment-website-field">Website</label>
+            <input
+              id="comment-website-field"
+              type="text"
+              name="website"
+              tabIndex={-1}
+              autoComplete="off"
+              value={honeypotValue}
+              onChange={(e) => setHoneypotValue(e.target.value)}
+            />
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-slate-500 font-medium mr-1">Topic:</span>

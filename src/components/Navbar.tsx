@@ -9,6 +9,7 @@ import {
   Menu,
   ShieldCheck,
   Ticket,
+  User as UserIcon,
   Wallet,
   X,
 } from 'lucide-react';
@@ -90,11 +91,13 @@ export function Navbar({
         { id: 'home', label: 'Exams', target: { view: 'home' } },
         { id: 'doubt_solver', label: 'AI Doubt Solver', target: { view: 'doubt_solver' } },
         { id: 'revision', label: 'Revision Notebook', target: { view: 'revision' } },
+        { id: 'workspace', label: 'Workspace', target: { view: 'workspace' } },
         { id: 'history', label: 'Analytics', target: { view: 'history' } },
         { id: 'passes', label: 'Passes', target: { view: 'passes' } },
       ]
     : [
         { id: 'home', label: 'Exams', target: { view: 'home' } },
+        { id: 'workspace', label: 'Workspace', target: { view: 'workspace' } },
         { id: 'passes', label: 'Passes', target: { view: 'passes' } },
       ];
 
@@ -305,6 +308,17 @@ export function Navbar({
                     </div>
 
                     <div className="pt-2 space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onNavigate({ view: 'profile' });
+                        }}
+                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-bold text-[#0F172A] hover:bg-[#FEFCE8] rounded-lg transition-colors cursor-pointer"
+                      >
+                        <UserIcon className="w-3.5 h-3.5 text-amber-600" />
+                        My Profile &amp; Preferences
+                      </button>
                       <button
                         type="button"
                         onClick={() => {

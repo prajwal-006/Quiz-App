@@ -21,6 +21,7 @@ import { Navbar } from './components/Navbar';
 import { PassesPage } from './components/PassesPage';
 import { PermissionsPreferencesModal } from './components/PermissionsPreferencesModal';
 import { PreTestModal } from './components/PreTestModal';
+import { ProfilePage } from './components/ProfilePage';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { RazorpayCheckoutModal } from './components/RazorpayCheckoutModal';
 import { ReferAndEarnPage } from './components/ReferAndEarnPage';
@@ -126,6 +127,7 @@ function parsePathToRoute(pathname: string): AppRoute {
   if (clean === '/refer') return { view: 'refer' };
   if (clean === '/leaderboard') return { view: 'leaderboard' };
   if (clean === '/planner') return { view: 'planner' };
+  if (clean === '/profile') return { view: 'profile' };
   if (clean === '/legal') return { view: 'legal', section: 'terms' };
   if (clean.startsWith('/legal/')) {
     const sec = clean.slice('/legal/'.length) as LegalSectionId;
@@ -161,6 +163,8 @@ function routeToPath(route: AppRoute): string | null {
       return '/leaderboard';
     case 'planner':
       return '/planner';
+    case 'profile':
+      return '/profile';
     case 'legal':
       return `/legal/${route.section || 'terms'}`;
     case 'admin':
@@ -324,7 +328,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [route.view]);
 
-  // Auth listener
+  // Auth listener (Google Sign-In and Email & Password only)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
@@ -333,6 +337,12 @@ export default function App() {
         const empty = buildEmptyAdminContext(null);
         setAdminAccess(empty);
         setActiveAdminAuditContext(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      if (!nextUser.emailVerified) {
+        setProfile(null);
         setAuthLoading(false);
         return;
       }
@@ -1029,8 +1039,12 @@ export default function App() {
           />
         )}
 
-        {/* Segregated Top Announcement Bar & Urgent User Alert Strip */}
-        {route.view !== 'runner' && route.view !== 'admin' && !isMaintenanceBlocked && (
+        {/* Segregated Top Announcement Bar & Urgent User Alert Strip (hidden on clean Explore Exams & Exam Names pages) */}
+        {route.view !== 'runner' &&
+          route.view !== 'admin' &&
+          route.view !== 'home' &&
+          route.view !== 'exam' &&
+          !isMaintenanceBlocked && (
           <BroadcastBannerRenderer
             banners={broadcastBanners}
             isSignedIn={Boolean(user)}
@@ -1095,21 +1109,7 @@ export default function App() {
           ) : (
             <>
               {route.view === 'home' && (
-                <>
-                  {broadcastBanners.some((b) => b.isActive && b.slot === 'promo_spotlight') && (
-                    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6">
-                      <BroadcastBannerRenderer
-                        banners={broadcastBanners}
-                        isSignedIn={Boolean(user)}
-                        hasPass={isAdmin || hasActivePass(profile)}
-                        attemptCount={userAttempts.length}
-                        variant="spotlight"
-                        onAction={handleBannerCtaAction}
-                        onNotify={(msg) => showNotice(msg)}
-                      />
-                    </div>
-                  )}
-                  <HomePage
+                <HomePage
                     siteSettings={siteSettings}
                     exams={exams}
                     subjects={subjects}
@@ -1144,7 +1144,6 @@ export default function App() {
                     onSeedDemoData={() => void handleSeedDemoData()}
                     onSeedAllSixCategories={() => void handleSeedAllSixCategories()}
                   />
-                </>
               )}
 
               {route.view === 'exam' &&
@@ -1154,6 +1153,7 @@ export default function App() {
                     allExams={exams}
                     subjects={subjects}
                     tests={tests}
+                    siteSettings={siteSettings}
                     userAttempts={userAttempts}
                     userPasses={userPasses}
                     attemptCountsByTest={attemptCountsByTest}
@@ -1378,6 +1378,23 @@ export default function App() {
                 />
               )}
 
+              {route.view === 'profile' && (
+                <ProfilePage
+                  user={user}
+                  profile={profile}
+                  siteSettings={siteSettings}
+                  userAttempts={userAttempts}
+                  walletBalanceInr={walletBalanceInr}
+                  isAdmin={isAdmin}
+                  adminAccess={adminAccess}
+                  onNavigate={navigate}
+                  onOpenPermissions={() => setPermissionsModalOpen(true)}
+                  onSignIn={() => void handleSignIn()}
+                  onSignOut={() => void handleSignOut()}
+                  onNotify={showNotice}
+                />
+              )}
+
               {route.view === 'legal' && (
                 <LegalCompliancePage
                   siteSettings={siteSettings}
@@ -1413,8 +1430,11 @@ export default function App() {
           )}
         </div>
 
-          {/* Modern Indian EdTech Footer with Legal & Compliance Links (hidden during runner & admin console) */}
-          {route.view !== 'runner' && !(route.view === 'admin' && isAdmin) && (
+          {/* Modern Indian EdTech Footer with Legal & Compliance Links (hidden on minimal Explore Exams, Exam Names, runner & admin views) */}
+          {route.view !== 'runner' &&
+            route.view !== 'home' &&
+            route.view !== 'exam' &&
+            !(route.view === 'admin' && isAdmin) && (
             <footer className="border-t border-slate-200 bg-white mt-12">
               <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-6 text-xs text-slate-600">
@@ -1464,6 +1484,13 @@ export default function App() {
                         className="hover:text-[#1D4ED8] cursor-pointer"
                       >
                         Refer &amp; Earn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate({ view: 'profile' })}
+                        className="hover:text-[#1D4ED8] cursor-pointer"
+                      >
+                        My Profile
                       </button>
                       <button
                         type="button"
@@ -1620,7 +1647,11 @@ export default function App() {
         />
 
         {/* Segregated New-User Entry Ad Popup & Bottom-Left Floating Offer Card */}
-        {route.view !== 'runner' && route.view !== 'admin' && !isMaintenanceBlocked && (
+        {route.view !== 'runner' &&
+          route.view !== 'admin' &&
+          route.view !== 'home' &&
+          route.view !== 'exam' &&
+          !isMaintenanceBlocked && (
           <BroadcastBannerRenderer
             banners={broadcastBanners}
             isSignedIn={Boolean(user)}

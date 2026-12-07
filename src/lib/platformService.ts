@@ -67,7 +67,14 @@ import {
   type UserLastSessionState,
   type UserProfile,
 } from '../types/platform';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  auth,
+  db,
+  getAppCheckTokenHeader,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
+import { isDisposableEmail } from './botGuard';
 
 let activeAdminAuditActor: AdminAccessContext | null = null;
 
@@ -248,12 +255,19 @@ export async function checkIsAdmin(user: User): Promise<boolean> {
 }
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
+  const appCheckHeaders = await getAppCheckTokenHeader();
   const current = auth.currentUser;
-  if (!current) return { 'Content-Type': 'application/json' };
+  if (!current) {
+    return {
+      'Content-Type': 'application/json',
+      ...appCheckHeaders,
+    };
+  }
   const token = await current.getIdToken();
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
+    ...appCheckHeaders,
   };
 }
 
@@ -263,7 +277,21 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
-  const isPhoneAuth = Boolean(user.phoneNumber && !user.email);
+  const primaryProviderId = user.providerData?.[0]?.providerId || '';
+  const isPhoneAuth = Boolean(user.phoneNumber && !user.email) || primaryProviderId === 'phone';
+  const detectedAuthMethod: 'google' | 'email' | 'phone' =
+    primaryProviderId === 'password'
+      ? 'email'
+      : isPhoneAuth
+      ? 'phone'
+      : 'google';
+
+  if (!isPhoneAuth && user.email && isDisposableEmail(user.email)) {
+    throw new Error('Disposable or temporary email domains are blocked on ScoreVault.');
+  }
+  if (!isPhoneAuth && !user.emailVerified) {
+    throw new Error('Please verify your email address before activating your student profile.');
+  }
   const safeName = (
     user.displayName?.trim() ||
     user.email?.split('@')[0] ||
@@ -276,7 +304,6 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
     const snap = await getDoc(userRef);
     if (snap.exists()) {
       const data = snap.data() as Partial<UserProfile>;
-      // Migrate older v1 profile shape cleanly to v2 schema
       if (data.activePassPlanId === undefined) {
         const legacyExpiry =
           ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ?? null;
@@ -286,7 +313,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
           displayName: safeName,
           photoUrl: safePhoto,
           phone: (data.phone ?? safePhone).slice(0, 30),
-          authMethod: data.authMethod ?? (isPhoneAuth ? 'phone' : 'google'),
+          authMethod: data.authMethod ?? detectedAuthMethod,
           activePassPlanId: '',
           activePassName: '',
           validUntil: legacyExpiry,
@@ -310,7 +337,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
         displayName: data.displayName ?? safeName,
         photoUrl: data.photoUrl ?? safePhoto,
         phone: data.phone ?? safePhone,
-        authMethod: data.authMethod ?? (isPhoneAuth ? 'phone' : 'google'),
+        authMethod: data.authMethod ?? detectedAuthMethod,
         state: data.state ?? '',
         city: data.city ?? '',
         targetExam: data.targetExam,
@@ -330,6 +357,8 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
         referralCode: data.referralCode ?? '',
         walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
         walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
+        pointsRedeemed: Math.max(0, Math.floor(Number(data.pointsRedeemed) || 0)),
+        pointsCashEarnedInr: Math.max(0, Math.floor(Number(data.pointsCashEarnedInr) || 0)),
         createdAt: data.createdAt,
         updatedAt: data.updatedAt,
       };
@@ -341,7 +370,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
       displayName: safeName,
       photoUrl: safePhoto,
       phone: safePhone,
-      authMethod: isPhoneAuth ? 'phone' : 'google',
+      authMethod: detectedAuthMethod,
       registrationCompleted: false,
       activePassPlanId: '',
       activePassName: '',
@@ -368,7 +397,7 @@ export async function completeStudentRegistration(
     displayName: string;
     phone?: string;
     email?: string;
-    authMethod: 'google' | 'phone' | 'email';
+    authMethod: 'google' | 'email' | 'phone';
     state: string;
     city: string;
     targetExam: ExamCategory;
@@ -386,16 +415,153 @@ export async function completeStudentRegistration(
     registrationCompleted: true,
     updatedAt: serverTimestamp(),
   };
-  if (payload.phone && payload.phone.trim()) {
+  if (payload.phone !== undefined) {
     updates.phone = payload.phone.trim().slice(0, 30);
-  }
-  if (payload.authMethod === 'phone' && payload.email && payload.email.trim().length >= 3) {
-    updates.email = payload.email.trim().toLowerCase().slice(0, 200);
   }
   try {
     await updateDoc(doc(db, 'users', uid), updates);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+/**
+ * Updates a signed-in student's editable profile fields in Firestore.
+ * Strictly mutates only keys allowed by Firestore Security Rules.
+ */
+export async function updateStudentProfile(
+  uid: string,
+  payload: {
+    displayName: string;
+    phone: string;
+    state: string;
+    city: string;
+    targetExam: ExamCategory;
+    qualification: string;
+  }
+): Promise<void> {
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      displayName: payload.displayName.trim().slice(0, 100),
+      phone: payload.phone.trim().slice(0, 30),
+      state: payload.state.trim().slice(0, 80),
+      city: payload.city.trim().slice(0, 80),
+      targetExam: payload.targetExam,
+      qualification: payload.qualification.trim().slice(0, 80),
+      registrationCompleted: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+/**
+ * Converts a student's earned Gamification Points into real Wallet Cash (₹)
+ * according to the live Admin-configured exchange rate (default: 100 pts = ₹10).
+ * Strictly validated both client-side and in Firestore Security Rules (Action 6).
+ */
+export async function convertPointsToWalletCash(params: {
+  uid: string;
+  totalEarnedPoints: number;
+  pointsToConvert: number;
+}): Promise<{ convertedPoints: number; creditedRupees: number; newWalletEarnedInr: number }> {
+  const userPath = `users/${params.uid}`;
+  const userRef = doc(db, 'users', params.uid);
+  const settingsRef = doc(db, 'site_settings', 'global');
+
+  try {
+    const [userSnap, settingsSnap] = await Promise.all([getDoc(userRef), getDoc(settingsRef)]);
+    if (!userSnap.exists()) {
+      throw new Error('Student profile not found. Please refresh and sign in again.');
+    }
+
+    const userData = userSnap.data() as Partial<UserProfile>;
+    const rawSettings = settingsSnap.exists()
+      ? (settingsSnap.data() as Partial<SiteSettings>)
+      : DEFAULT_SITE_SETTINGS;
+
+    const enabled = rawSettings.pointsToCashEnabled !== false;
+    if (!enabled) {
+      throw new Error('Points-to-Rupees conversion is currently paused by the administrator.');
+    }
+
+    const pointsPerUnit = Math.max(
+      10,
+      Math.min(10000, Math.floor(Number(rawSettings.pointsPerCashUnit) || 100))
+    );
+    const rupeesPerUnit = Math.max(
+      1,
+      Math.min(1000, Math.floor(Number(rawSettings.rupeesPerCashUnit) || 10))
+    );
+    const minPoints = Math.max(
+      10,
+      Math.min(50000, Math.floor(Number(rawSettings.minPointsToConvert) || 100))
+    );
+    const maxCapInr = Math.max(
+      10,
+      Math.min(50000, Math.floor(Number(rawSettings.maxMonthlyCashoutInr) || 1000))
+    );
+
+    const existingRedeemed = Math.max(0, Math.floor(Number(userData.pointsRedeemed) || 0));
+    const existingCashEarned = Math.max(0, Math.floor(Number(userData.pointsCashEarnedInr) || 0));
+    const existingWalletEarned = Math.max(0, Math.floor(Number(userData.walletEarnedInr) || 0));
+
+    const availablePoints = Math.max(
+      0,
+      Math.floor(params.totalEarnedPoints) - existingRedeemed
+    );
+    const requestedPoints = Math.floor(params.pointsToConvert);
+
+    if (requestedPoints < minPoints) {
+      throw new Error(`Minimum ${minPoints} points required to convert into Wallet Cash.`);
+    }
+    if (requestedPoints > availablePoints) {
+      throw new Error(`You only have ${availablePoints} convertible points available right now.`);
+    }
+    if (requestedPoints % pointsPerUnit !== 0) {
+      throw new Error(`Points must be converted in multiples of ${pointsPerUnit} pts.`);
+    }
+
+    const units = Math.floor(requestedPoints / pointsPerUnit);
+    const creditedRupees = units * rupeesPerUnit;
+    if (creditedRupees <= 0) {
+      throw new Error('Not enough points for a cash unit yet.');
+    }
+    if (existingCashEarned + creditedRupees > maxCapInr) {
+      const remaining = Math.max(0, maxCapInr - existingCashEarned);
+      throw new Error(
+        `This exceeds the ₹${maxCapInr} points-to-cash cap (₹${remaining} remaining).`
+      );
+    }
+
+    const nextRedeemed = existingRedeemed + requestedPoints;
+    const nextCashEarned = existingCashEarned + creditedRupees;
+    const nextWalletEarned = existingWalletEarned + creditedRupees;
+
+    await updateDoc(userRef, {
+      pointsRedeemed: nextRedeemed,
+      pointsCashEarnedInr: nextCashEarned,
+      walletEarnedInr: nextWalletEarned,
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      convertedPoints: requestedPoints,
+      creditedRupees,
+      newWalletEarnedInr: nextWalletEarned,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.toLowerCase().includes('permission') &&
+      !error.message.toLowerCase().includes('missing or insufficient')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+    throw error;
   }
 }
 
@@ -587,6 +753,8 @@ export function subscribeToUserProfile(
         referralCode: data.referralCode ?? '',
         walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
         walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
+        pointsRedeemed: Math.max(0, Math.floor(Number(data.pointsRedeemed) || 0)),
+        pointsCashEarnedInr: Math.max(0, Math.floor(Number(data.pointsCashEarnedInr) || 0)),
         xp: typeof data.xp === 'number' ? data.xp : undefined,
         level: typeof data.level === 'number' ? data.level : undefined,
         currentStreakDays: typeof data.currentStreakDays === 'number' ? data.currentStreakDays : undefined,
@@ -933,6 +1101,10 @@ export async function fetchQuestionsForTest(
 ): Promise<TestQuestion[]> {
   const path = `tests/${test.id}/questions`;
   try {
+    const safeLimit =
+      typeof previewLimitOnly === 'number' && previewLimitOnly > 0
+        ? Math.min(100, Math.max(1, Math.floor(previewLimitOnly)))
+        : 100;
     const useFreeSampleFilter =
       !isBootAdmin && (test.isFreeSample || (typeof previewLimitOnly === 'number' && previewLimitOnly > 0));
     const q = isBootAdmin
@@ -942,12 +1114,14 @@ export async function fetchQuestionsForTest(
           collection(db, 'tests', test.id, 'questions'),
           where('isPublished', '==', true),
           where('testId', '==', test.id),
-          where('isFreeSample', '==', true)
+          where('isFreeSample', '==', true),
+          limit(safeLimit)
         )
       : query(
           collection(db, 'tests', test.id, 'questions'),
           where('isPublished', '==', true),
-          where('testId', '==', test.id)
+          where('testId', '==', test.id),
+          limit(safeLimit)
         );
     const snap = await getDocs(q);
     const sorted = snap.docs
@@ -1081,9 +1255,12 @@ export async function saveTestAttemptAndScore(params: {
   examName: string;
   mode: ExamMode;
   result: GradedResult;
+  includeInLeaderboard?: boolean;
 }): Promise<void> {
   const attemptId = makeUniqueId('att');
   const scoreId = makeUniqueId('scr');
+  const shouldPublishLeaderboardScore =
+    params.includeInLeaderboard !== false && params.result.rewardsEligible !== false;
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'attempts', attemptId), {
@@ -1106,15 +1283,17 @@ export async function saveTestAttemptAndScore(params: {
       completedAt: serverTimestamp(),
     });
 
-    batch.set(doc(db, 'test_scores', scoreId), {
-      id: scoreId,
-      testId: params.test.id,
-      userId: params.userId,
-      score: params.result.score,
-      maxScore: params.result.maxScore,
-      isPublicBenchmark: true,
-      createdAt: serverTimestamp(),
-    });
+    if (shouldPublishLeaderboardScore) {
+      batch.set(doc(db, 'test_scores', scoreId), {
+        id: scoreId,
+        testId: params.test.id,
+        userId: params.userId,
+        score: params.result.score,
+        maxScore: params.result.maxScore,
+        isPublicBenchmark: true,
+        createdAt: serverTimestamp(),
+      });
+    }
 
     await batch.commit();
   } catch (error) {
@@ -1437,6 +1616,23 @@ export async function saveSiteSettings(settings: Omit<SiteSettings, 'updatedAt'>
       advanceWithoutPassing: settings.advanceWithoutPassing !== false,
       pointsPerLevel: Math.max(50, Math.min(5000, Math.floor(settings.pointsPerLevel ?? 150))),
       totalTrackLevels: Math.max(5, Math.min(20, Math.floor(settings.totalTrackLevels ?? 10))),
+      pointsToCashEnabled: settings.pointsToCashEnabled !== false,
+      pointsPerCashUnit: Math.max(
+        10,
+        Math.min(10000, Math.floor(settings.pointsPerCashUnit ?? 100))
+      ),
+      rupeesPerCashUnit: Math.max(
+        1,
+        Math.min(1000, Math.floor(settings.rupeesPerCashUnit ?? 10))
+      ),
+      minPointsToConvert: Math.max(
+        10,
+        Math.min(50000, Math.floor(settings.minPointsToConvert ?? 100))
+      ),
+      maxMonthlyCashoutInr: Math.max(
+        10,
+        Math.min(50000, Math.floor(settings.maxMonthlyCashoutInr ?? 1000))
+      ),
       requireMicPrePrompt: settings.requireMicPrePrompt !== false,
       voiceInputEnabled: settings.voiceInputEnabled !== false,
       updatedAt: serverTimestamp(),
@@ -3996,9 +4192,12 @@ export async function saveUserLastSessionState(
 
 export async function requestServerTestStart(testId: string): Promise<{
   allowed: boolean;
+  sessionId?: string;
+  questions?: SanitizedQuestion[];
   previewOnly?: boolean;
   previewLimit?: number;
   requiredCategory?: ExamCategory;
+  rateLimited?: boolean;
   error?: string;
 }> {
   const headers = await getAuthHeaders();
@@ -4009,11 +4208,23 @@ export async function requestServerTestStart(testId: string): Promise<{
   });
   const data = (await res.json().catch(() => ({}))) as {
     allowed?: boolean;
+    sessionId?: string;
+    questions?: SanitizedQuestion[];
     previewOnly?: boolean;
     previewLimit?: number;
+    freePreviewCount?: number;
     requiredCategory?: ExamCategory;
     error?: string;
   };
+  if (res.status === 429) {
+    return {
+      allowed: false,
+      rateLimited: true,
+      error:
+        data.error ||
+        'You have reached the hourly limit of 3 active test starts. Please wait before starting another test.',
+    };
+  }
   if (res.status === 403 || res.status === 401) {
     return {
       allowed: false,
@@ -4022,12 +4233,17 @@ export async function requestServerTestStart(testId: string): Promise<{
     };
   }
   if (!res.ok) {
-    return { allowed: true };
+    return {
+      allowed: false,
+      error: data.error || 'Could not start exam session right now.',
+    };
   }
   return {
     allowed: data.allowed !== false,
+    sessionId: data.sessionId,
+    questions: Array.isArray(data.questions) ? data.questions : undefined,
     previewOnly: Boolean(data.previewOnly),
-    previewLimit: data.previewLimit,
+    previewLimit: data.previewLimit ?? data.freePreviewCount,
     requiredCategory: data.requiredCategory,
   };
 }
@@ -4125,17 +4341,492 @@ export async function seedAllSixFlagshipCategories(): Promise<{
     testsAdded += res.testsAdded;
     questionsAdded += res.questionsAdded;
   }
+
+  // Enrich with full 5-level Quest Tree branches (SBI PO/CBO/SO, IBPS, RBI, IBPS RRB, UPSC CSE Stages, CDS/NDA, IES)
+  const extraQuestExams: Omit<Exam, 'createdAt' | 'updatedAt'>[] = [
+    // BANKING -> SBI posts
+    {
+      id: 'sbi_po',
+      parentId: 'sbi_exam',
+      nodeType: 'exam',
+      name: 'SBI PO',
+      shortCode: 'SBI PO',
+      description: 'State Bank of India Probationary Officer Prelims & Mains CBT series.',
+      badgeText: 'Probationary Officer',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 0,
+    },
+    {
+      id: 'sbi_cbo',
+      parentId: 'sbi_exam',
+      nodeType: 'exam',
+      name: 'SBI CBO',
+      shortCode: 'SBI CBO',
+      description: 'Circle Based Officer Banking Knowledge, English & Computer Aptitude mocks.',
+      badgeText: 'Circle Based Officer',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 2,
+    },
+    {
+      id: 'sbi_so',
+      parentId: 'sbi_exam',
+      nodeType: 'exam',
+      name: 'SBI SO',
+      shortCode: 'SBI SO',
+      description: 'Specialist Cadre Officer professional knowledge & aptitude mock suite.',
+      badgeText: 'Specialist Officer',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 3,
+    },
+    // BANKING -> IBPS posts (under existing ibps_org) + RBI / IBPS RRB
+    {
+      id: 'ibps_clerk',
+      parentId: 'ibps_org',
+      nodeType: 'exam',
+      name: 'IBPS Clerk',
+      shortCode: 'IBPS CLERK',
+      description: 'IBPS Clerical Cadre speed-math, reasoning & English timed mocks.',
+      badgeText: 'Customer Service',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 2,
+    },
+    {
+      id: 'ibps_so',
+      parentId: 'ibps_org',
+      nodeType: 'exam',
+      name: 'IBPS SO',
+      shortCode: 'IBPS SO',
+      description: 'IBPS Specialist Officer IT, Agriculture, Law & Marketing mock tests.',
+      badgeText: 'Specialist Officer',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 3,
+    },
+    {
+      id: 'rbi_exam',
+      parentId: 'bank_exam',
+      nodeType: 'organization',
+      name: 'RBI',
+      shortCode: 'RBI',
+      description: 'Reserve Bank of India Grade B Officer & Assistant mock series.',
+      badgeText: 'Central Bank',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 3,
+    },
+    {
+      id: 'rbi_grade_b',
+      parentId: 'rbi_exam',
+      nodeType: 'exam',
+      name: 'RBI Grade B',
+      shortCode: 'RBI GR-B',
+      description: 'Phase I General Awareness, Quant, Reasoning & Phase II ESI/FM practice.',
+      badgeText: 'Officer Grade B',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 1,
+    },
+    {
+      id: 'ibps_rrb_exam',
+      parentId: 'bank_exam',
+      nodeType: 'organization',
+      name: 'IBPS RRB',
+      shortCode: 'RRB BANK',
+      description: 'Regional Rural Banks Officer Scale I (PO) & Office Assistant (Clerk).',
+      badgeText: 'Regional Rural Banks',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 4,
+    },
+    {
+      id: 'ibps_rrb_officer',
+      parentId: 'ibps_rrb_exam',
+      nodeType: 'exam',
+      name: 'IBPS RRB Officer',
+      shortCode: 'RRB PO',
+      description: 'Regional Rural Bank Officer Scale I Prelims & Mains CBT series.',
+      badgeText: 'Officer Scale I',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 1,
+    },
+    {
+      id: 'ibps_rrb_assistant',
+      parentId: 'ibps_rrb_exam',
+      nodeType: 'exam',
+      name: 'IBPS RRB Assistant',
+      shortCode: 'RRB CLERK',
+      description: 'Composite 45-min Reasoning & Numerical Ability speed drills.',
+      badgeText: 'Office Assistant',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 2,
+    },
+    {
+      id: 'lic_niacl_exam',
+      parentId: 'bank_exam',
+      nodeType: 'organization',
+      name: 'LIC / NIACL',
+      shortCode: 'INSURANCE',
+      description: 'LIC AAO, LIC ADO, NIACL AO & Assistant Insurance exam mocks.',
+      badgeText: 'Insurance Sector',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 5,
+    },
+    {
+      id: 'lic_aao',
+      parentId: 'lic_niacl_exam',
+      nodeType: 'exam',
+      name: 'LIC AAO & NIACL AO',
+      shortCode: 'LIC AAO',
+      description: 'Insurance & Financial Market Awareness + Quant, Reasoning & English.',
+      badgeText: 'Administrative Officer',
+      coverKey: 'economics_finance',
+      category: 'banking',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 1,
+    },
+    // UPSC branches & CSE 3-stage path (under existing upsc_prelims_org & upsc_root)
+    {
+      id: 'upsc_cse_mains',
+      parentId: 'upsc_prelims_org',
+      nodeType: 'exam',
+      name: 'Mains',
+      shortCode: 'CSE MAINS',
+      description: 'Written mastery across Essay, GS I–IV & Optional papers.',
+      badgeText: 'Written Mastery',
+      coverKey: 'polity_governance',
+      category: 'upsc_psc',
+      defaultMarking: { positive: 2, negative: 0 },
+      isActive: true,
+      sortOrder: 2,
+    },
+    {
+      id: 'upsc_cse_interview',
+      parentId: 'upsc_prelims_org',
+      nodeType: 'exam',
+      name: 'Interview',
+      shortCode: 'CSE DAF',
+      description: 'Personality Test simulator, current affairs board questions & DAF prep.',
+      badgeText: 'Personality Test',
+      coverKey: 'polity_governance',
+      category: 'upsc_psc',
+      defaultMarking: { positive: 2, negative: 0 },
+      isActive: true,
+      sortOrder: 3,
+    },
+    {
+      id: 'upsc_capf_branch',
+      parentId: 'upsc_root',
+      nodeType: 'organization',
+      name: 'CAPF (AC)',
+      shortCode: 'CAPF AC',
+      description: 'UPSC Central Armed Police Forces Assistant Commandant Paper I & II.',
+      badgeText: 'Assistant Commandant',
+      coverKey: 'history_culture',
+      category: 'upsc_psc',
+      defaultMarking: { positive: 2, negative: 0.66 },
+      isActive: true,
+      sortOrder: 2,
+    },
+    {
+      id: 'upsc_cds_branch',
+      parentId: 'upsc_root',
+      nodeType: 'organization',
+      name: 'CDS',
+      shortCode: 'UPSC CDS',
+      description: 'Combined Defence Services IMA, INA, AFA & OTA mock series.',
+      badgeText: 'Officer Academy',
+      coverKey: 'history_culture',
+      category: 'upsc_psc',
+      defaultMarking: { positive: 1, negative: 0.33 },
+      isActive: true,
+      sortOrder: 3,
+    },
+    {
+      id: 'upsc_nda_branch',
+      parentId: 'upsc_root',
+      nodeType: 'organization',
+      name: 'NDA',
+      shortCode: 'UPSC NDA',
+      description: 'National Defence Academy Mathematics & GAT full mock papers.',
+      badgeText: 'Defence Cadet',
+      coverKey: 'science_tech',
+      category: 'upsc_psc',
+      defaultMarking: { positive: 2.5, negative: 0.83 },
+      isActive: true,
+      sortOrder: 4,
+    },
+    {
+      id: 'upsc_epfo_branch',
+      parentId: 'upsc_root',
+      nodeType: 'organization',
+      name: 'EPFO',
+      shortCode: 'UPSC EPFO',
+      description: 'Enforcement Officer / Accounts Officer & APFC recruitment mocks.',
+      badgeText: 'EO / AO & APFC',
+      coverKey: 'polity_governance',
+      category: 'upsc_psc',
+      defaultMarking: { positive: 2.5, negative: 0.83 },
+      isActive: true,
+      sortOrder: 5,
+    },
+    // SSC -> CGL, CHSL, CPO, MTS, GD
+    {
+      id: 'ssc_chsl_exam',
+      parentId: 'ssc_root',
+      nodeType: 'organization',
+      name: 'SSC CHSL',
+      shortCode: 'CHSL',
+      description: 'Combined Higher Secondary Level Tier I & Tier II CBT mock series.',
+      badgeText: 'LDC / JSA / DEO',
+      coverKey: 'science_tech',
+      category: 'ssc',
+      defaultMarking: { positive: 2, negative: 0.5 },
+      isActive: true,
+      sortOrder: 2,
+    },
+    {
+      id: 'ssc_cpo_exam',
+      parentId: 'ssc_root',
+      nodeType: 'organization',
+      name: 'SSC CPO',
+      shortCode: 'CPO SI',
+      description: 'Sub-Inspector in Delhi Police & CAPFs Paper I & Paper II mocks.',
+      badgeText: 'Delhi Police SI',
+      coverKey: 'science_tech',
+      category: 'ssc',
+      defaultMarking: { positive: 1, negative: 0.25 },
+      isActive: true,
+      sortOrder: 3,
+    },
+    {
+      id: 'ssc_mts_exam',
+      parentId: 'ssc_root',
+      nodeType: 'organization',
+      name: 'SSC MTS',
+      shortCode: 'MTS',
+      description: 'Multi-Tasking Staff & Havaldar Session I & II practice series.',
+      badgeText: 'MTS & Havaldar',
+      coverKey: 'science_tech',
+      category: 'ssc',
+      defaultMarking: { positive: 3, negative: 1 },
+      isActive: true,
+      sortOrder: 4,
+    },
+    {
+      id: 'ssc_gd_exam',
+      parentId: 'ssc_root',
+      nodeType: 'organization',
+      name: 'SSC GD',
+      shortCode: 'GD CONST',
+      description: 'Constable GD in CAPFs, SSF & Rifleman high-speed CBT series.',
+      badgeText: 'Constable GD',
+      coverKey: 'science_tech',
+      category: 'ssc',
+      defaultMarking: { positive: 2, negative: 0.25 },
+      isActive: true,
+      sortOrder: 5,
+    },
+    // RAILWAYS -> RRB NTPC, RRB ALP, RRB Group D
+    {
+      id: 'railways_root',
+      parentId: '',
+      nodeType: 'category',
+      name: 'Railways',
+      shortCode: 'RAILWAYS',
+      description: 'Indian Railways RRB NTPC, ALP Technician & Group D CBT mock series.',
+      badgeText: 'RRB CBT Series',
+      coverKey: 'science_tech',
+      category: 'railways_insurance',
+      defaultMarking: { positive: 1, negative: 0.33 },
+      isActive: true,
+      sortOrder: 4,
+    },
+    {
+      id: 'rrb_ntpc_org',
+      parentId: 'railways_root',
+      nodeType: 'organization',
+      name: 'RRB NTPC',
+      shortCode: 'RRB NTPC',
+      description: 'Non-Technical Popular Categories CBT 1 & CBT 2 full mocks.',
+      badgeText: 'Graduate & 12th',
+      coverKey: 'science_tech',
+      category: 'railways_insurance',
+      defaultMarking: { positive: 1, negative: 0.33 },
+      isActive: true,
+      sortOrder: 1,
+    },
+    {
+      id: 'rrb_alp_org',
+      parentId: 'railways_root',
+      nodeType: 'organization',
+      name: 'RRB ALP',
+      shortCode: 'RRB ALP',
+      description: 'Assistant Loco Pilot CBT 1, Basic Science & Engineering drills.',
+      badgeText: 'Loco Pilot',
+      coverKey: 'science_tech',
+      category: 'railways_insurance',
+      defaultMarking: { positive: 1, negative: 0.33 },
+      isActive: true,
+      sortOrder: 2,
+    },
+    {
+      id: 'rrb_group_d_org',
+      parentId: 'railways_root',
+      nodeType: 'organization',
+      name: 'RRB Group D',
+      shortCode: 'GROUP D',
+      description: 'Level 1 Railway General Science, Maths & Reasoning speed tests.',
+      badgeText: 'Level 1 Posts',
+      coverKey: 'science_tech',
+      category: 'railways_insurance',
+      defaultMarking: { positive: 1, negative: 0.33 },
+      isActive: true,
+      sortOrder: 3,
+    },
+  ];
+
+  const extraQuestSubjects: Omit<Subject, 'createdAt' | 'updatedAt'>[] = [
+    {
+      id: 'sub_sbi_clerk_ga',
+      examId: 'sbi_clerk',
+      name: 'General & Banking Awareness',
+      description: 'RBI monetary policy, banking terminology & last 6 months financial news.',
+      sortOrder: 4,
+    },
+    {
+      id: 'sub_sbi_po_quant',
+      examId: 'sbi_po',
+      name: 'Quantitative Aptitude',
+      description: 'Data Interpretation, Arithmetic & Quadratic Speed Drills.',
+      sortOrder: 1,
+    },
+    {
+      id: 'sub_sbi_po_reasoning',
+      examId: 'sbi_po',
+      name: 'Reasoning Ability',
+      description: 'Complex Seating Arrangements, Puzzles & Critical Reasoning.',
+      sortOrder: 2,
+    },
+    {
+      id: 'sub_sbi_po_english',
+      examId: 'sbi_po',
+      name: 'English Language',
+      description: 'Reading Comprehension, Inference & Grammar Mastery.',
+      sortOrder: 3,
+    },
+    {
+      id: 'sub_sbi_po_ga',
+      examId: 'sbi_po',
+      name: 'General & Banking Awareness',
+      description: 'Banking regulation, Union Budget & Economy current affairs.',
+      sortOrder: 4,
+    },
+    {
+      id: 'sub_upsc_mains_essay',
+      examId: 'upsc_cse_mains',
+      name: 'Essay',
+      description: 'Philosophical & socioeconomic essay structuring frameworks.',
+      sortOrder: 1,
+    },
+    {
+      id: 'sub_upsc_mains_gs1',
+      examId: 'upsc_cse_mains',
+      name: 'GS I (Heritage & Geography)',
+      description: 'Indian Heritage, Modern History, Society & Geography.',
+      sortOrder: 2,
+    },
+    {
+      id: 'sub_upsc_mains_gs2',
+      examId: 'upsc_cse_mains',
+      name: 'GS II (Polity & IR)',
+      description: 'Constitution, Governance, Social Justice & International Relations.',
+      sortOrder: 3,
+    },
+    {
+      id: 'sub_upsc_mains_gs3',
+      examId: 'upsc_cse_mains',
+      name: 'GS III (Economy & Tech)',
+      description: 'Indian Economy, Science & Tech, Environment & Internal Security.',
+      sortOrder: 4,
+    },
+    {
+      id: 'sub_upsc_mains_gs4',
+      examId: 'upsc_cse_mains',
+      name: 'GS IV (Ethics)',
+      description: 'Ethics, Integrity, Aptitude & Administrative Case Studies.',
+      sortOrder: 5,
+    },
+    {
+      id: 'sub_upsc_mains_opt',
+      examId: 'upsc_cse_mains',
+      name: 'Optional Subject',
+      description: 'Optional paper structured evaluation & model answers.',
+      sortOrder: 6,
+    },
+  ];
+
   const batch = writeBatch(db);
-  let planWrites = 0;
+  let extraWrites = 0;
+
+  for (const ex of extraQuestExams) {
+    const ref = doc(db, 'exams', ex.id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      batch.set(ref, { ...ex, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      examsAdded += 1;
+      extraWrites += 1;
+    }
+  }
+
+  for (const sub of extraQuestSubjects) {
+    const ref = doc(db, 'subjects', sub.id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      batch.set(ref, { ...sub, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      extraWrites += 1;
+    }
+  }
+
   for (const plan of DEFAULT_PASS_PLANS) {
     const ref = doc(db, 'pass_plans', plan.id);
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       batch.set(ref, { ...plan, updatedAt: serverTimestamp() });
-      planWrites += 1;
+      extraWrites += 1;
     }
   }
-  if (planWrites > 0) await batch.commit();
+
+  if (extraWrites > 0) await batch.commit();
   return { examsAdded, testsAdded, questionsAdded };
 }
 

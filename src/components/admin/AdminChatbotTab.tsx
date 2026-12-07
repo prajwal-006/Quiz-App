@@ -12,6 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import { DEFAULT_CHATBOT_FAQS, DEFAULT_SITE_SETTINGS } from '../../data/seedPlatform';
+import {
+  blockLettersKeyDown,
+  sanitizeSupportPhoneInput,
+  SUPPORT_PHONE_RULE_HINT,
+} from '../../lib/inputValidation';
 import { saveSiteSettings } from '../../lib/platformService';
 import type { ChatbotFaqItem, SiteSettings } from '../../types/platform';
 
@@ -189,15 +194,22 @@ export function AdminChatbotTab({ siteSettings, onNotify }: AdminChatbotTabProps
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Customer Service Phone Number
+              Customer Service Phone Number{' '}
+              <span className="font-normal text-[10px] text-slate-500">
+                ({SUPPORT_PHONE_RULE_HINT})
+              </span>
             </label>
             <div className="relative">
               <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 required
+                pattern="[0-9+\-\s()]{7,18}"
+                title={SUPPORT_PHONE_RULE_HINT}
                 value={supportPhone}
-                onChange={(e) => setSupportPhone(e.target.value)}
+                onKeyDown={(e) => blockLettersKeyDown(e, true)}
+                onChange={(e) => setSupportPhone(sanitizeSupportPhoneInput(e.target.value))}
                 placeholder="+91 98765 43210"
                 className="w-full pl-9 pr-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
               />

@@ -816,6 +816,7 @@ export function AdminControlPanel({
                   subjects={subjects}
                   tests={tests}
                   attempts={attempts}
+                  siteSettings={siteSettings}
                   seeding={seeding}
                   onSeedDemoData={onSeedDemoData}
                   onResetToBankHierarchy={onResetToBankHierarchy}

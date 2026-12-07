@@ -22,6 +22,11 @@ import {
   upsertAdminHierarchyMember,
 } from '../../lib/platformService';
 import {
+  blockDigitsKeyDown,
+  NAME_RULE_HINT,
+  sanitizeNameInput,
+} from '../../lib/inputValidation';
+import {
   ADMIN_PERMISSION_META,
   ALL_ADMIN_PERMISSIONS,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -778,12 +783,20 @@ export function AdminHierarchyTab({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Full Name{' '}
+                <span className="font-normal text-[10px] text-slate-500">({NAME_RULE_HINT})</span>
+              </label>
               <input
                 type="text"
                 required
+                pattern="[^\d]{2,80}"
+                title={NAME_RULE_HINT}
                 value={draft.displayName}
-                onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
+                onKeyDown={blockDigitsKeyDown}
+                onChange={(e) =>
+                  setDraft({ ...draft, displayName: sanitizeNameInput(e.target.value) })
+                }
                 placeholder="e.g., Arjun Mehta"
                 className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#4F46E5]"
               />

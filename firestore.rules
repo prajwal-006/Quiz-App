@@ -28,6 +28,12 @@ service cloud.firestore {
       return isVerifiedEmail() || isVerifiedPhone();
     }
 
+    function isNotDisposableEmail() {
+      return !('email' in request.auth.token) ||
+        !(request.auth.token.email is string) ||
+        !request.auth.token.email.lower().matches('.*@(mailinator\\.com|tempmail\\.com|temp-mail\\.org|10minutemail\\.com|guerrillamail\\.com|guerrillamailblock\\.com|sharklasers\\.com|yopmail\\.com|yopmail\\.fr|yopmail\\.net|throwawaymail\\.com|getnada\\.com|trashmail\\.com|fakeinbox\\.com|maildrop\\.cc|dispostable\\.com|burnermail\\.io|moakt\\.com|minuteinbox\\.com|mohmal\\.com)$');
+    }
+
     function callerEmail() {
       return request.auth.token.email.lower();
     }
@@ -95,6 +101,56 @@ service cloud.firestore {
       return ('walletSpentInr' in d && d.walletSpentInr is int) ? d.walletSpentInr : 0;
     }
 
+    function existingPointsRedeemed(d) {
+      return ('pointsRedeemed' in d && d.pointsRedeemed is int) ? d.pointsRedeemed : 0;
+    }
+
+    function existingPointsCashEarned(d) {
+      return ('pointsCashEarnedInr' in d && d.pointsCashEarnedInr is int) ? d.pointsCashEarnedInr : 0;
+    }
+
+    function pointsToCashIsEnabled() {
+      return !exists(/databases/$(database)/documents/site_settings/global) ||
+        !('pointsToCashEnabled' in get(/databases/$(database)/documents/site_settings/global).data) ||
+        get(/databases/$(database)/documents/site_settings/global).data.pointsToCashEnabled == true;
+    }
+
+    function expectedPointsPerCashUnit() {
+      return (exists(/databases/$(database)/documents/site_settings/global) &&
+        'pointsPerCashUnit' in get(/databases/$(database)/documents/site_settings/global).data &&
+        get(/databases/$(database)/documents/site_settings/global).data.pointsPerCashUnit is int &&
+        get(/databases/$(database)/documents/site_settings/global).data.pointsPerCashUnit >= 10)
+        ? get(/databases/$(database)/documents/site_settings/global).data.pointsPerCashUnit
+        : 100;
+    }
+
+    function expectedRupeesPerCashUnit() {
+      return (exists(/databases/$(database)/documents/site_settings/global) &&
+        'rupeesPerCashUnit' in get(/databases/$(database)/documents/site_settings/global).data &&
+        get(/databases/$(database)/documents/site_settings/global).data.rupeesPerCashUnit is int &&
+        get(/databases/$(database)/documents/site_settings/global).data.rupeesPerCashUnit >= 1)
+        ? get(/databases/$(database)/documents/site_settings/global).data.rupeesPerCashUnit
+        : 10;
+    }
+
+    function expectedMinPointsToConvert() {
+      return (exists(/databases/$(database)/documents/site_settings/global) &&
+        'minPointsToConvert' in get(/databases/$(database)/documents/site_settings/global).data &&
+        get(/databases/$(database)/documents/site_settings/global).data.minPointsToConvert is int &&
+        get(/databases/$(database)/documents/site_settings/global).data.minPointsToConvert >= 10)
+        ? get(/databases/$(database)/documents/site_settings/global).data.minPointsToConvert
+        : 100;
+    }
+
+    function expectedMaxCashoutCapInr() {
+      return (exists(/databases/$(database)/documents/site_settings/global) &&
+        'maxMonthlyCashoutInr' in get(/databases/$(database)/documents/site_settings/global).data &&
+        get(/databases/$(database)/documents/site_settings/global).data.maxMonthlyCashoutInr is int &&
+        get(/databases/$(database)/documents/site_settings/global).data.maxMonthlyCashoutInr >= 10)
+        ? get(/databases/$(database)/documents/site_settings/global).data.maxMonthlyCashoutInr
+        : 1000;
+    }
+
     function referralIsEnabled() {
       return !exists(/databases/$(database)/documents/site_settings/global) ||
         !('referralEnabled' in get(/databases/$(database)/documents/site_settings/global).data) ||
@@ -148,6 +204,8 @@ service cloud.firestore {
           'gamificationEnabled', 'trackMoverStyle', 'trackTitle',
           'pointsPerTestCompletion', 'pointsPassBonus', 'pointsPerCorrectAnswer',
           'minPassPercentage', 'advanceWithoutPassing', 'pointsPerLevel', 'totalTrackLevels',
+          'pointsToCashEnabled', 'pointsPerCashUnit', 'rupeesPerCashUnit',
+          'minPointsToConvert', 'maxMonthlyCashoutInr',
           'requireMicPrePrompt', 'voiceInputEnabled',
           'updatedAt'
         ]) &&
@@ -181,6 +239,11 @@ service cloud.firestore {
         (!('advanceWithoutPassing' in data) || data.advanceWithoutPassing is bool) &&
         (!('pointsPerLevel' in data) || (data.pointsPerLevel is int && data.pointsPerLevel >= 50 && data.pointsPerLevel <= 5000)) &&
         (!('totalTrackLevels' in data) || (data.totalTrackLevels is int && data.totalTrackLevels >= 5 && data.totalTrackLevels <= 20)) &&
+        (!('pointsToCashEnabled' in data) || data.pointsToCashEnabled is bool) &&
+        (!('pointsPerCashUnit' in data) || (data.pointsPerCashUnit is int && data.pointsPerCashUnit >= 10 && data.pointsPerCashUnit <= 10000)) &&
+        (!('rupeesPerCashUnit' in data) || (data.rupeesPerCashUnit is int && data.rupeesPerCashUnit >= 1 && data.rupeesPerCashUnit <= 1000)) &&
+        (!('minPointsToConvert' in data) || (data.minPointsToConvert is int && data.minPointsToConvert >= 10 && data.minPointsToConvert <= 50000)) &&
+        (!('maxMonthlyCashoutInr' in data) || (data.maxMonthlyCashoutInr is int && data.maxMonthlyCashoutInr >= 10 && data.maxMonthlyCashoutInr <= 50000)) &&
         (!('requireMicPrePrompt' in data) || data.requireMicPrePrompt is bool) &&
         (!('voiceInputEnabled' in data) || data.voiceInputEnabled is bool) &&
         data.updatedAt is timestamp;
@@ -362,6 +425,7 @@ service cloud.firestore {
           'notes', 'activePassPlanId', 'activePassName', 'validUntil', 'lastPassId',
           'enrolledCategories', 'hasAllAccessPass',
           'referralCode', 'walletEarnedInr', 'walletSpentInr',
+          'pointsRedeemed', 'pointsCashEarnedInr',
           'xp', 'level', 'currentStreakDays', 'longestStreakDays', 'lastActiveDate',
           'streakShields', 'badges', 'dailyQuestProgress', 'lastSessionState',
           'createdAt', 'updatedAt'
@@ -384,6 +448,8 @@ service cloud.firestore {
         (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 32)) &&
         (!('walletEarnedInr' in data) || (data.walletEarnedInr is int && data.walletEarnedInr >= 0 && data.walletEarnedInr <= 1000000)) &&
         (!('walletSpentInr' in data) || (data.walletSpentInr is int && data.walletSpentInr >= 0 && data.walletSpentInr <= 1000000)) &&
+        (!('pointsRedeemed' in data) || (data.pointsRedeemed is int && data.pointsRedeemed >= 0 && data.pointsRedeemed <= 10000000)) &&
+        (!('pointsCashEarnedInr' in data) || (data.pointsCashEarnedInr is int && data.pointsCashEarnedInr >= 0 && data.pointsCashEarnedInr <= 1000000)) &&
         (!('xp' in data) || (data.xp is int && data.xp >= 0 && data.xp <= 10000000)) &&
         (!('level' in data) || (data.level is int && data.level >= 1 && data.level <= 100)) &&
         (!('currentStreakDays' in data) || (data.currentStreakDays is int && data.currentStreakDays >= 0 && data.currentStreakDays <= 3650)) &&
@@ -822,18 +888,20 @@ service cloud.firestore {
       match /questions/{questionId} {
         allow get: if isValidId(testId) && isValidId(questionId) && (
           isAdmin() || (
+            isVerifiedSignedIn() &&
+            isNotDisposableEmail() &&
             existing().isPublished == true &&
-            get(/databases/$(database)/documents/tests/$(testId)).data.isPublished == true && (
-              existing().isFreeSample == true || isVerifiedSignedIn()
-            )
+            get(/databases/$(database)/documents/tests/$(testId)).data.isPublished == true
           )
         );
 
         allow list: if isAdmin() || (
+          isVerifiedSignedIn() &&
+          isNotDisposableEmail() &&
+          request.query.limit != null &&
+          request.query.limit <= 100 &&
           existing().isPublished == true &&
-          existing().testId == testId && (
-            existing().isFreeSample == true || isVerifiedSignedIn()
-          )
+          existing().testId == testId
         );
 
         allow create: if isVerifiedSignedIn() &&
@@ -882,6 +950,7 @@ service cloud.firestore {
       allow list: if hasAdminPerm('manage_users') || hasAdminPerm('view_overview');
 
       allow create: if isVerifiedSignedIn() &&
+        isNotDisposableEmail() &&
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
@@ -899,7 +968,9 @@ service cloud.firestore {
             (!('enrolledCategories' in incoming()) || incoming().enrolledCategories.size() == 0) &&
             (!('hasAllAccessPass' in incoming()) || incoming().hasAllAccessPass == false) &&
             existingWalletEarned(incoming()) == 0 &&
-            existingWalletSpent(incoming()) == 0
+            existingWalletSpent(incoming()) == 0 &&
+            existingPointsRedeemed(incoming()) == 0 &&
+            existingPointsCashEarned(incoming()) == 0
           ) ||
           hasAdminPerm('manage_users')
         );
@@ -1013,7 +1084,8 @@ service cloud.firestore {
               'state', 'city', 'targetExam', 'qualification', 'registrationCompleted',
               'notes', 'activePassPlanId', 'activePassName', 'validUntil', 'lastPassId',
               'enrolledCategories', 'hasAllAccessPass',
-              'referralCode', 'walletEarnedInr', 'walletSpentInr', 'updatedAt'
+              'referralCode', 'walletEarnedInr', 'walletSpentInr',
+              'pointsRedeemed', 'pointsCashEarnedInr', 'updatedAt'
             ])
           ) ||
           // Action 5: One-time migration from legacy v1 user profile schema
@@ -1028,6 +1100,25 @@ service cloud.firestore {
               incoming().validUntil == null ||
               ('passExpiresAt' in existing() && incoming().validUntil == existing().passExpiresAt)
             )
+          ) ||
+          // Action 6: Points-to-Rupees Gamified Wallet Conversion (rate & cap enforced from live site_settings/global)
+          (
+            request.auth.uid == userId &&
+            pointsToCashIsEnabled() &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'pointsRedeemed', 'pointsCashEarnedInr', 'walletEarnedInr', 'updatedAt'
+            ]) &&
+            incoming().pointsRedeemed is int &&
+            incoming().pointsCashEarnedInr is int &&
+            incoming().walletEarnedInr is int &&
+            (incoming().pointsRedeemed - existingPointsRedeemed(existing())) >= expectedMinPointsToConvert() &&
+            ((incoming().pointsRedeemed - existingPointsRedeemed(existing())) % expectedPointsPerCashUnit()) == 0 &&
+            (incoming().pointsCashEarnedInr - existingPointsCashEarned(existing())) ==
+              int(((incoming().pointsRedeemed - existingPointsRedeemed(existing())) / expectedPointsPerCashUnit()) * expectedRupeesPerCashUnit()) &&
+            (incoming().walletEarnedInr - existingWalletEarned(existing())) ==
+              (incoming().pointsCashEarnedInr - existingPointsCashEarned(existing())) &&
+            incoming().pointsCashEarnedInr <= expectedMaxCashoutCapInr()
           )
         );
 
@@ -1382,6 +1473,7 @@ service cloud.firestore {
       );
 
       allow create: if isVerifiedSignedIn() &&
+        isNotDisposableEmail() &&
         isValidId(attemptId) &&
         isValidTestAttempt(incoming(), attemptId) &&
         incoming().completedAt == request.time &&
@@ -1398,6 +1490,7 @@ service cloud.firestore {
       allow get: if isValidId(scoreId) && existing().isPublicBenchmark == true;
       allow list: if existing().isPublicBenchmark == true;
       allow create: if isVerifiedSignedIn() &&
+        isNotDisposableEmail() &&
         isValidId(scoreId) &&
         isValidTestScore(incoming(), scoreId) &&
         incoming().createdAt == request.time &&
@@ -1430,6 +1523,7 @@ service cloud.firestore {
       allow list: if true;
 
       allow create: if isVerifiedSignedIn() &&
+        isNotDisposableEmail() &&
         isValidId(commentId) &&
         isValidTestComment(incoming(), commentId) &&
         incoming().authorUid == request.auth.uid &&

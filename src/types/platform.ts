@@ -354,6 +354,11 @@ export interface SiteSettings {
   advanceWithoutPassing?: boolean;
   pointsPerLevel?: number;
   totalTrackLevels?: number;
+  pointsToCashEnabled?: boolean;
+  pointsPerCashUnit?: number;
+  rupeesPerCashUnit?: number;
+  minPointsToConvert?: number;
+  maxMonthlyCashoutInr?: number;
   requireMicPrePrompt?: boolean;
   voiceInputEnabled?: boolean;
   updatedAt?: Timestamp;
@@ -531,7 +536,7 @@ export interface UserProfile {
   displayName: string;
   photoUrl: string;
   phone?: string;
-  authMethod?: 'google' | 'phone' | 'email';
+  authMethod?: 'google' | 'email' | 'phone';
   state?: string;
   city?: string;
   targetExam?: ExamCategory;
@@ -547,6 +552,8 @@ export interface UserProfile {
   referralCode?: string;
   walletEarnedInr?: number;
   walletSpentInr?: number;
+  pointsRedeemed?: number;
+  pointsCashEarnedInr?: number;
   xp?: number;
   level?: number;
   currentStreakDays?: number;
@@ -679,6 +686,10 @@ export interface GradedResult {
   skippedCount: number;
   accuracyPct: number;
   durationSeconds: number;
+  serverElapsedSeconds?: number;
+  telemetryVerified?: boolean;
+  rewardsEligible?: boolean;
+  telemetryNote?: string;
   avgTimePerQuestion: number;
   topperAvgTimePerQuestion: number;
   avgTimeCorrect: number;
@@ -744,6 +755,8 @@ export type AppRoute =
   | { view: 'refer' }
   | { view: 'leaderboard' }
   | { view: 'planner' }
+  | { view: 'workspace' }
+  | { view: 'profile' }
   | { view: 'legal'; section?: LegalSectionId }
   | { view: 'admin' }
   | { view: 'runner'; testId: string; mode: ExamMode; focusWrongOnly?: boolean }

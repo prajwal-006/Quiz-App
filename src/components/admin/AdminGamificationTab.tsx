@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Play, Save, ShieldCheck, Trophy } from 'lucide-react';
+import { Banknote, Check, Coins, Play, Save, ShieldCheck, Trophy } from 'lucide-react';
 import { TRACK_MOVERS, resolveGamificationConfig } from '../../lib/gamification';
 import { saveSiteSettings } from '../../lib/platformService';
 import type { SiteSettings, TrackMoverStyle } from '../../types/platform';
@@ -34,6 +34,11 @@ export function AdminGamificationTab({
   );
   const [pointsPerLevel, setPointsPerLevel] = useState(resolved.pointsPerLevel);
   const [totalTrackLevels, setTotalTrackLevels] = useState(resolved.totalTrackLevels);
+  const [pointsToCashEnabled, setPointsToCashEnabled] = useState(resolved.pointsToCashEnabled);
+  const [pointsPerCashUnit, setPointsPerCashUnit] = useState(resolved.pointsPerCashUnit);
+  const [rupeesPerCashUnit, setRupeesPerCashUnit] = useState(resolved.rupeesPerCashUnit);
+  const [minPointsToConvert, setMinPointsToConvert] = useState(resolved.minPointsToConvert);
+  const [maxMonthlyCashoutInr, setMaxMonthlyCashoutInr] = useState(resolved.maxMonthlyCashoutInr);
   const [saving, setSaving] = useState(false);
 
   // Interactive test-drive state for the live preview
@@ -52,6 +57,11 @@ export function AdminGamificationTab({
     setAdvanceWithoutPassing(next.advanceWithoutPassing);
     setPointsPerLevel(next.pointsPerLevel);
     setTotalTrackLevels(next.totalTrackLevels);
+    setPointsToCashEnabled(next.pointsToCashEnabled);
+    setPointsPerCashUnit(next.pointsPerCashUnit);
+    setRupeesPerCashUnit(next.rupeesPerCashUnit);
+    setMinPointsToConvert(next.minPointsToConvert);
+    setMaxMonthlyCashoutInr(next.maxMonthlyCashoutInr);
   }, [siteSettings]);
 
   const handleTestDrive = () => {
@@ -62,6 +72,14 @@ export function AdminGamificationTab({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const safePtsUnit = Math.max(10, Math.min(10000, Math.floor(Number(pointsPerCashUnit) || 100)));
+    const safeRsUnit = Math.max(1, Math.min(1000, Math.floor(Number(rupeesPerCashUnit) || 10)));
+    const safeMinPts = Math.max(
+      safePtsUnit,
+      Math.min(50000, Math.floor(Number(minPointsToConvert) || safePtsUnit))
+    );
+    const safeCapInr = Math.max(10, Math.min(50000, Math.floor(Number(maxMonthlyCashoutInr) || 1000)));
+
     setSaving(true);
     try {
       await saveSiteSettings({
@@ -76,8 +94,15 @@ export function AdminGamificationTab({
         advanceWithoutPassing,
         pointsPerLevel: Number(pointsPerLevel) || 150,
         totalTrackLevels: Number(totalTrackLevels) || 10,
+        pointsToCashEnabled,
+        pointsPerCashUnit: safePtsUnit,
+        rupeesPerCashUnit: safeRsUnit,
+        minPointsToConvert: safeMinPts,
+        maxMonthlyCashoutInr: safeCapInr,
       });
-      onNotify('Gamified Journey Track & reward rules saved live for all learners.');
+      onNotify(
+        `Saved! Track rules & Points-to-Cash (${safePtsUnit} pts = ₹${safeRsUnit}) are now live.`
+      );
     } catch (err) {
       onNotify(
         err instanceof Error ? err.message : 'Could not save gamification settings.',
@@ -349,9 +374,145 @@ export function AdminGamificationTab({
                 max={20}
                 value={totalTrackLevels}
                 onChange={(e) => setTotalTrackLevels(Number(e.target.value))}
-                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#4F46E5]"
+                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F172A]"
               />
             </div>
+          </div>
+        </div>
+
+        {/* Points-to-Real-Money Wallet Engine (Default: 100 pts = ₹10) */}
+        <div className="space-y-4 pt-5 border-t border-slate-200">
+          <div className="rounded-2xl bg-[#0F172A] border-2 border-[#FACC15] p-5 text-white space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-xl bg-[#FACC15] text-[#0F172A] flex items-center justify-center shrink-0">
+                  <Banknote className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
+                    Points-to-Real-Money Wallet Engine
+                    <span className="font-mono text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-[#FACC15] text-[#0F172A]">
+                      {Math.max(10, pointsPerCashUnit || 100)} pts = ₹{Math.max(1, rupeesPerCashUnit || 10)}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                    Reward consistent aspirants by letting them convert earned points directly into
+                    real Wallet Cash (₹) usable on any ScoreVault Pass checkout.
+                  </p>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={pointsToCashEnabled}
+                  onChange={(e) => setPointsToCashEnabled(e.target.checked)}
+                  className="accent-[#FACC15] w-4 h-4"
+                />
+                <span className="text-xs font-bold text-white">
+                  {pointsToCashEnabled ? 'Conversion Live' : 'Paused'}
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
+                <label className="block text-[11px] font-bold text-[#FACC15] mb-1">
+                  Points per Cash Unit
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={10000}
+                  step={10}
+                  value={pointsPerCashUnit}
+                  onChange={(e) => setPointsPerCashUnit(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono font-bold bg-[#0F172A] text-white border border-slate-600 rounded-lg focus:outline-none focus:border-[#FACC15]"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Default: 100 points</p>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
+                <label className="block text-[11px] font-bold text-[#FACC15] mb-1">
+                  Real Money Value (₹)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={rupeesPerCashUnit}
+                  onChange={(e) => setRupeesPerCashUnit(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono font-bold bg-[#0F172A] text-white border border-slate-600 rounded-lg focus:outline-none focus:border-[#FACC15]"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Default: ₹10 per unit</p>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
+                <label className="block text-[11px] font-bold text-[#FACC15] mb-1">
+                  Minimum Points to Convert
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={50000}
+                  step={10}
+                  value={minPointsToConvert}
+                  onChange={(e) => setMinPointsToConvert(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono font-bold bg-[#0F172A] text-white border border-slate-600 rounded-lg focus:outline-none focus:border-[#FACC15]"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Threshold before 1st claim</p>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
+                <label className="block text-[11px] font-bold text-[#FACC15] mb-1">
+                  Max Cashout Cap / Student (₹)
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={50000}
+                  step={50}
+                  value={maxMonthlyCashoutInr}
+                  onChange={(e) => setMaxMonthlyCashoutInr(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono font-bold bg-[#0F172A] text-white border border-slate-600 rounded-lg focus:outline-none focus:border-[#FACC15]"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Enforced in Firestore Rules</p>
+              </div>
+            </div>
+
+            {/* Live Payout Preview Bar */}
+            {(() => {
+              const pUnit = Math.max(10, Number(pointsPerCashUnit) || 100);
+              const rUnit = Math.max(1, Number(rupeesPerCashUnit) || 10);
+              const avgTestPts =
+                (Number(pointsPerTestCompletion) || 100) +
+                (Number(pointsPassBonus) || 60) +
+                10 * (Number(pointsPerCorrectAnswer) || 5);
+              const avgTestRs = ((avgTestPts / pUnit) * rUnit).toFixed(1);
+              return (
+                <div className="rounded-xl bg-white/6 border border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-slate-200">
+                    <Coins className="w-4 h-4 text-[#FACC15] shrink-0" />
+                    <span>
+                      Live Payout Preview:{' '}
+                      <strong className="text-[#FACC15] font-mono">{pUnit} pts = ₹{rUnit}</strong>
+                      {' · '}
+                      <strong className="text-white font-mono">
+                        {pUnit * 5} pts = ₹{rUnit * 5}
+                      </strong>
+                      {' · '}
+                      <strong className="text-emerald-300 font-mono">
+                        {pUnit * 10} pts = ₹{rUnit * 10}
+                      </strong>
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-300">
+                    Avg passed mock (~{avgTestPts} pts) ≈{' '}
+                    <strong className="text-[#FACC15]">₹{avgTestRs}</strong>
+                  </span>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -359,10 +520,10 @@ export function AdminGamificationTab({
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50 rounded-xl cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-50 rounded-xl shadow-xs transition-colors cursor-pointer"
           >
             <Save className="w-4 h-4" />
-            {saving ? 'Saving Track Settings...' : 'Save Gamification Rules'}
+            {saving ? 'Saving Track & Cash Rules...' : 'Save Gamification & Cash Rules'}
           </button>
         </div>
       </form>

@@ -1,33 +1,29 @@
 import { useMemo } from 'react';
 import {
-  BarChart3,
-  BookOpen,
-  BrainCircuit,
   Calculator,
-  CalendarCheck,
   ChevronLeft,
   ChevronRight,
   Compass,
+  FileText,
   Flame,
   Gift,
-  Home,
-  Layers,
+  Headphones,
+  Info,
   Lock,
+  Scale,
   Search,
-  ShieldCheck,
+  Shield,
   SlidersHorizontal,
   Sparkles,
-  Ticket,
   Trophy,
+  User as UserIcon,
   X,
+  Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { getRootExams, sortExams } from '../lib/examTree';
 import {
   EXAM_CATEGORY_LABELS,
   getActivePassScopes,
-  getDaysRemaining,
-  hasActivePass,
   type AppRoute,
   type Exam,
   type PassPurchase,
@@ -58,19 +54,24 @@ interface EdTechSidebarProps {
 interface SidebarActionItem {
   id: string;
   label: string;
-  icon: typeof Home;
+  icon: typeof Trophy;
   active?: boolean;
   badge?: string;
   badgeTone?: 'emerald' | 'blue' | 'amber';
   onClick: () => void;
 }
 
+/**
+ * Non-repetitive Profile, Toolkit & Important Links Sidebar.
+ * Excludes links already present in the main top Navbar
+ * (Exams, AI Doubt Solver, Revision Notebook, Workspace, Analytics, Passes, Admin)
+ * and exam branches already displayed in the Exam Quest Tree.
+ */
 export function EdTechSidebar({
   siteSettings,
   route,
   profile,
   userPasses,
-  exams,
   isAdmin,
   walletBalanceInr,
   collapsed,
@@ -84,12 +85,9 @@ export function EdTechSidebar({
   onOpenSearch,
   onOpenPermissions,
 }: EdTechSidebarProps) {
-  const activePass = hasActivePass(profile);
-  const daysLeft = getDaysRemaining(profile);
   const referralEnabled = siteSettings.referralEnabled !== false;
   const referrerReward = siteSettings.referralReferrerRewardInr ?? 30;
 
-  // Determine exact purchased course scopes (strictly no course mismatch)
   const passScopes = useMemo(
     () => getActivePassScopes(profile, userPasses),
     [profile, userPasses]
@@ -99,42 +97,14 @@ export function EdTechSidebar({
   const hasAllAccess = isAdmin || passScopes.hasAllAccess;
   const hasBanking = hasAllAccess || passScopes.categories.includes('banking');
   const hasUpsc = hasAllAccess || passScopes.categories.includes('upsc_psc');
-  const hasSsc = hasAllAccess || passScopes.categories.includes('ssc');
-
-  const rootExams = useMemo(
-    () => getRootExams(sortExams(exams.filter((e) => e.isActive))),
-    [exams]
-  );
-  const bankingRoot = useMemo(
-    () =>
-      rootExams.find(
-        (e) => e.category === 'banking' || e.name.toLowerCase().includes('bank')
-      ) ?? null,
-    [rootExams]
-  );
-  const upscRoot = useMemo(
-    () =>
-      rootExams.find(
-        (e) =>
-          e.category === 'upsc_psc' ||
-          e.name.toLowerCase().includes('upsc') ||
-          e.name.toLowerCase().includes('psc')
-      ) ?? null,
-    [rootExams]
-  );
-  const sscRoot = useMemo(
-    () =>
-      rootExams.find(
-        (e) => e.category === 'ssc' || e.name.toLowerCase().includes('ssc')
-      ) ?? null,
-    [rootExams]
-  );
 
   const enrolledBadgeLabel = useMemo(() => {
     if (isAdmin) return 'All Courses Unlocked';
     if (passScopes.hasAllAccess) return 'All-Access Pass';
     if (passScopes.categories.length === 0) return '';
-    return passScopes.categories.map((c) => EXAM_CATEGORY_LABELS[c].replace(' Exams', '')).join(' + ');
+    return passScopes.categories
+      .map((c) => EXAM_CATEGORY_LABELS[c].replace(' Exams', ''))
+      .join(' + ');
   }, [isAdmin, passScopes]);
 
   const go = (target: AppRoute) => {
@@ -142,181 +112,17 @@ export function EdTechSidebar({
     onCloseMobile();
   };
 
-  // BASIC SIDEBAR (Only essential items for users who have NOT purchased any course yet)
-  const basicItems: SidebarActionItem[] = [
+  // Account & Quick Shortcuts (NOT in horizontal Navbar)
+  const accountAndQuickItems: SidebarActionItem[] = [
     {
-      id: 'home',
-      label: 'Explore Exams',
-      icon: Home,
-      active: route.view === 'home' || route.view === 'exam',
-      onClick: () => go({ view: 'home' }),
+      id: 'profile',
+      label: 'My Profile',
+      icon: UserIcon,
+      active: route.view === 'profile',
+      badge: profile ? 'EDIT' : undefined,
+      badgeTone: 'amber',
+      onClick: () => go({ view: 'profile' }),
     },
-    {
-      id: 'passes',
-      label: 'Course Passes',
-      icon: Ticket,
-      active: route.view === 'passes',
-      badge: 'UNLOCK',
-      badgeTone: 'blue',
-      onClick: () => go({ view: 'passes' }),
-    },
-    ...(referralEnabled
-      ? [
-          {
-            id: 'refer',
-            label: 'Refer & Earn',
-            icon: Gift,
-            active: route.view === 'refer',
-            badge: walletBalanceInr > 0 ? `₹${walletBalanceInr}` : `₹${referrerReward}`,
-            badgeTone: 'amber' as const,
-            onClick: () => go({ view: 'refer' }),
-          },
-        ]
-      : []),
-  ];
-
-  // FULL COURSE-SCOPED SIDEBAR (Only shown when user has purchased a course pass or is Admin)
-  const enrolledLearningItems: SidebarActionItem[] = [
-    {
-      id: 'home',
-      label: 'Exams & Mocks',
-      icon: Home,
-      active: route.view === 'home' || route.view === 'exam' || route.view === 'analysis',
-      onClick: () => go({ view: 'home' }),
-    },
-    ...(hasBanking && bankingRoot
-      ? [
-          {
-            id: 'course_banking_q',
-            label: 'Banking Questions',
-            icon: Layers,
-            active: route.view === 'exam' && route.examId === bankingRoot.id,
-            badge: 'BANK',
-            badgeTone: 'blue' as const,
-            onClick: () => go({ view: 'exam', examId: bankingRoot.id }),
-          },
-        ]
-      : []),
-    ...(hasUpsc && upscRoot
-      ? [
-          {
-            id: 'course_upsc_q',
-            label: 'UPSC Questions',
-            icon: Layers,
-            active: route.view === 'exam' && route.examId === upscRoot.id,
-            badge: 'UPSC',
-            badgeTone: 'amber' as const,
-            onClick: () => go({ view: 'exam', examId: upscRoot.id }),
-          },
-        ]
-      : []),
-    ...(hasSsc && sscRoot
-      ? [
-          {
-            id: 'course_ssc_q',
-            label: 'SSC Questions',
-            icon: Layers,
-            active: route.view === 'exam' && route.examId === sscRoot.id,
-            badge: 'SSC',
-            badgeTone: 'blue' as const,
-            onClick: () => go({ view: 'exam', examId: sscRoot.id }),
-          },
-        ]
-      : []),
-    {
-      id: 'doubt_solver',
-      label: 'AI Doubt Solver',
-      icon: BrainCircuit,
-      active: route.view === 'doubt_solver',
-      badge: 'GEMINI',
-      badgeTone: 'blue',
-      onClick: () => go({ view: 'doubt_solver' }),
-    },
-    {
-      id: 'planner',
-      label: 'AI Study Coach & Plan',
-      icon: Sparkles,
-      active: route.view === 'planner',
-      badge: 'AI',
-      badgeTone: 'emerald',
-      onClick: () => go({ view: 'planner' }),
-    },
-  ];
-
-  const enrolledProgressItems: SidebarActionItem[] = [
-    {
-      id: 'history',
-      label: 'Analytics & History',
-      icon: BarChart3,
-      active: route.view === 'history',
-      onClick: () => go({ view: 'history' }),
-    },
-    {
-      id: 'revision',
-      label: 'Revision Notebook',
-      icon: BookOpen,
-      active: route.view === 'revision',
-      onClick: () => go({ view: 'revision' }),
-    },
-    {
-      id: 'leaderboard',
-      label: 'Leaderboard',
-      icon: Trophy,
-      active: route.view === 'leaderboard',
-      onClick: () => go({ view: 'leaderboard' }),
-    },
-  ];
-
-  // Course-Specific Toolkit — strictly matched to purchased course(s), zero mismatch!
-  const enrolledToolkitItems: SidebarActionItem[] = [
-    ...(hasBanking
-      ? [
-          {
-            id: 'formulas',
-            label: 'Banking Formulas',
-            icon: Calculator,
-            badge: 'TRICKS',
-            badgeTone: 'amber' as const,
-            onClick: () => {
-              onCloseMobile();
-              onOpenFormulaSheet();
-            },
-          },
-        ]
-      : []),
-    ...(hasBanking && hasDailyQuiz
-      ? [
-          {
-            id: 'daily',
-            label: 'Daily Banking Dose',
-            icon: Flame,
-            badge: 'DAILY',
-            badgeTone: 'emerald' as const,
-            onClick: () => {
-              onCloseMobile();
-              onLaunchDailyQuiz();
-            },
-          },
-        ]
-      : []),
-    ...(hasUpsc
-      ? [
-          {
-            id: 'upsc_strategy',
-            label: 'UPSC Prelims & CSAT',
-            icon: Compass,
-            badge: 'GUIDE',
-            badgeTone: 'amber' as const,
-            onClick: () =>
-              go({
-                view: 'doubt_solver',
-                focusCategory: 'upsc_psc',
-                initialPrompt:
-                  'Give me a high-yield UPSC Prelims & CSAT revision checklist covering Polity, Economy, Environment, and Modern History.',
-              }),
-          },
-        ]
-      : []),
     {
       id: 'search',
       label: 'Quick Search',
@@ -328,18 +134,6 @@ export function EdTechSidebar({
         onOpenSearch();
       },
     },
-  ];
-
-  const enrolledAccountItems: SidebarActionItem[] = [
-    {
-      id: 'passes',
-      label: 'My Course Pass',
-      icon: Ticket,
-      active: route.view === 'passes',
-      badge: activePass ? `${daysLeft}d` : 'ACTIVE',
-      badgeTone: 'emerald',
-      onClick: () => go({ view: 'passes' }),
-    },
     ...(referralEnabled
       ? [
           {
@@ -355,12 +149,129 @@ export function EdTechSidebar({
       : []),
   ];
 
+  // Exclusive Study & Gamification Tools (NOT in main top Navbar)
+  const studyBoostItems: SidebarActionItem[] = hasCourseAccess
+    ? [
+        {
+          id: 'planner',
+          label: 'AI Study Coach & Plan',
+          icon: Sparkles,
+          active: route.view === 'planner',
+          badge: 'AI',
+          badgeTone: 'emerald',
+          onClick: () => go({ view: 'planner' }),
+        },
+        {
+          id: 'leaderboard',
+          label: 'All-India Leaderboard',
+          icon: Trophy,
+          active: route.view === 'leaderboard',
+          badge: 'RANK',
+          badgeTone: 'amber',
+          onClick: () => go({ view: 'leaderboard' }),
+        },
+      ]
+    : [];
+
+  // Course-Specific Power Tools (NOT in main top Navbar)
+  const courseToolkitItems: SidebarActionItem[] = hasCourseAccess
+    ? [
+        ...(hasBanking
+          ? [
+              {
+                id: 'formulas',
+                label: 'Banking Formulas',
+                icon: Calculator,
+                badge: 'TRICKS',
+                badgeTone: 'amber' as const,
+                onClick: () => {
+                  onCloseMobile();
+                  onOpenFormulaSheet();
+                },
+              },
+            ]
+          : []),
+        ...(hasBanking && hasDailyQuiz
+          ? [
+              {
+                id: 'daily',
+                label: 'Daily Banking Dose',
+                icon: Flame,
+                badge: 'DAILY',
+                badgeTone: 'emerald' as const,
+                onClick: () => {
+                  onCloseMobile();
+                  onLaunchDailyQuiz();
+                },
+              },
+            ]
+          : []),
+        ...(hasUpsc
+          ? [
+              {
+                id: 'upsc_strategy',
+                label: 'UPSC Prelims & CSAT',
+                icon: Compass,
+                badge: 'GUIDE',
+                badgeTone: 'amber' as const,
+                onClick: () =>
+                  go({
+                    view: 'doubt_solver',
+                    focusCategory: 'upsc_psc',
+                    initialPrompt:
+                      'Give me a high-yield UPSC Prelims & CSAT revision checklist covering Polity, Economy, Environment, and Modern History.',
+                  }),
+              },
+            ]
+          : []),
+      ]
+    : [];
+
+  // Essential Website Policies, Support & Compliance Links (NOT in main top Navbar)
+  const importantLinksItems: SidebarActionItem[] = [
+    {
+      id: 'grievance',
+      label: 'Support & Grievance',
+      icon: Headphones,
+      active: route.view === 'legal' && route.section === 'grievance',
+      onClick: () => go({ view: 'legal', section: 'grievance' }),
+    },
+    {
+      id: 'refund',
+      label: 'Refund & Cancellation',
+      icon: Scale,
+      active: route.view === 'legal' && route.section === 'refund',
+      onClick: () => go({ view: 'legal', section: 'refund' }),
+    },
+    {
+      id: 'terms',
+      label: 'Terms of Use',
+      icon: FileText,
+      active: route.view === 'legal' && route.section === 'terms',
+      onClick: () => go({ view: 'legal', section: 'terms' }),
+    },
+    {
+      id: 'privacy',
+      label: 'Privacy Policy',
+      icon: Shield,
+      active: route.view === 'legal' && route.section === 'privacy',
+      onClick: () => go({ view: 'legal', section: 'privacy' }),
+    },
+    {
+      id: 'disclaimer',
+      label: 'Exam Disclaimer',
+      icon: Info,
+      active: route.view === 'legal' && route.section === 'disclaimer',
+      onClick: () => go({ view: 'legal', section: 'disclaimer' }),
+    },
+  ];
+
   const renderSection = (title: string, items: SidebarActionItem[], compact: boolean) => {
     if (items.length === 0) return null;
     return (
       <div className="space-y-1">
         {!compact && (
-          <p className="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          <p className="px-3 pt-1.5 pb-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
             {title}
           </p>
         )}
@@ -374,14 +285,16 @@ export function EdTechSidebar({
               : 'bg-slate-100 text-slate-800 border-slate-200';
 
           return (
-            <button
+            <motion.button
               key={item.id}
               type="button"
+              whileHover={{ x: compact ? 0 : 2 }}
+              whileTap={{ scale: 0.98 }}
               onClick={item.onClick}
               title={compact ? item.label : undefined}
               className={`w-full flex items-center ${
                 compact ? 'justify-center px-2' : 'justify-between px-3'
-              } py-2.5 rounded-xl text-[13px] font-semibold transition-all cursor-pointer group ${
+              } py-2.5 rounded-xl text-[13px] font-semibold transition-colors cursor-pointer group ${
                 item.active
                   ? 'bg-[#FACC15] text-[#0F172A] font-bold shadow-xs'
                   : 'text-slate-700 hover:bg-[#FEFCE8] hover:text-slate-950'
@@ -407,7 +320,7 @@ export function EdTechSidebar({
                   {item.badge}
                 </span>
               )}
-            </button>
+            </motion.button>
           );
         })}
       </div>
@@ -416,89 +329,63 @@ export function EdTechSidebar({
 
   const renderSidebarBody = (compact: boolean) => (
     <div className="flex-1 overflow-y-auto px-2.5 py-4 space-y-4">
-      {hasCourseAccess ? (
-        <>
-          {!compact && enrolledBadgeLabel && (
-            <div className="mx-1 px-3.5 py-3 rounded-2xl bg-gradient-to-br from-[#FEF9C3] via-[#FFFBEB] to-white border border-amber-200 space-y-1">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
-                Active Course Track
-              </p>
-              <p className="text-xs font-bold text-slate-950 truncate">{enrolledBadgeLabel}</p>
-            </div>
-          )}
-
-          {renderSection('AI & Course Hub', enrolledLearningItems, compact)}
-
-          <div className="border-t border-slate-100 pt-2">
-            {renderSection('Progress & Revision', enrolledProgressItems, compact)}
-          </div>
-
-          <div className="border-t border-slate-100 pt-2">
-            {renderSection('Course Toolkit', enrolledToolkitItems, compact)}
-          </div>
-
-          <div className="border-t border-slate-100 pt-2">
-            {renderSection('Account & Rewards', enrolledAccountItems, compact)}
-          </div>
-        </>
-      ) : (
-        <>
-          {renderSection('Menu', basicItems, compact)}
-
-          {!compact && (
-            <div className="mx-1 mt-4 p-3.5 rounded-2xl bg-[#FFFBEB] border border-amber-200 space-y-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-950">
-                <Lock className="w-3.5 h-3.5 text-amber-700" />
-                <span>Unlock Full Study Suite</span>
-              </div>
-              <p className="text-[11px] text-slate-700 leading-relaxed">
-                Enroll in an exam pass to unlock full mock series, Gemini AI Doubt Solver, AI Study
-                Timetable, Formula Sheets &amp; Deep Analytics.
-              </p>
-              <button
-                type="button"
-                onClick={() => go({ view: 'passes' })}
-                className="w-full py-2 px-3 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors cursor-pointer"
-              >
-                Explore Exam Passes
-              </button>
-            </div>
-          )}
-        </>
-      )}
-
-      {isAdmin && (
-        <div className="border-t border-slate-100 pt-2">
-          {renderSection(
-            'Management',
-            [
-              {
-                id: 'admin',
-                label: 'Owner Command Center',
-                icon: ShieldCheck,
-                active: route.view === 'admin',
-                onClick: () => go({ view: 'admin' }),
-              },
-            ],
-            compact
-          )}
+      {hasCourseAccess && !compact && enrolledBadgeLabel && (
+        <div className="mx-1 px-3.5 py-3 rounded-2xl bg-gradient-to-br from-[#FEF9C3] via-[#FFFBEB] to-white border border-amber-200 space-y-1">
+          <p className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 flex items-center gap-1">
+            <Zap className="w-3 h-3 text-amber-600" />
+            Active Track
+          </p>
+          <p className="text-xs font-bold text-slate-950 truncate">{enrolledBadgeLabel}</p>
         </div>
       )}
+
+      {renderSection('Account & Quick Tools', accountAndQuickItems, compact)}
+
+      {hasCourseAccess ? (
+        <>
+          <div className="border-t border-slate-100 pt-2">
+            {renderSection('Arena & Coach', studyBoostItems, compact)}
+          </div>
+
+          {courseToolkitItems.length > 0 && (
+            <div className="border-t border-slate-100 pt-2">
+              {renderSection('Prep Toolkit', courseToolkitItems, compact)}
+            </div>
+          )}
+        </>
+      ) : (
+        !compact && (
+          <div className="mx-1 p-3.5 rounded-2xl bg-[#FFFBEB] border border-amber-200 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-950">
+              <Lock className="w-3.5 h-3.5 text-amber-700" />
+              <span>Bonus Study Tools</span>
+            </div>
+            <p className="text-[11px] text-slate-700 leading-relaxed">
+              Enrolled passes unlock AI Study Coach, All-India Leaderboard, Formula Sheets &amp;
+              Daily Banking Dose right here.
+            </p>
+          </div>
+        )
+      )}
+
+      <div className="border-t border-slate-100 pt-2">
+        {renderSection('Important Links', importantLinksItems, compact)}
+      </div>
     </div>
   );
 
   return (
     <>
-      {/* Desktop Sticky Modern EdTech Left Sidebar */}
+      {/* Desktop Sticky Sidebar — Profile, Unique Tools & Important Links */}
       <aside
         className={`hidden lg:flex flex-col shrink-0 bg-white border-r border-amber-200/60 sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 z-20 ${
           collapsed ? 'w-[72px]' : 'w-60'
         }`}
-        aria-label="Primary EdTech navigation"
+        aria-label="ScoreVault profile and important links sidebar"
       >
         {renderSidebarBody(collapsed)}
 
-        {/* Bottom Device Permissions & Sidebar Collapse Controls */}
+        {/* Bottom Device Permissions & Collapse Controls */}
         <div className="p-2.5 border-t border-slate-100 shrink-0 space-y-1">
           {onOpenPermissions && (
             <button
@@ -549,8 +436,8 @@ export function EdTechSidebar({
             >
               <div className="px-4 h-16 border-b border-amber-200/70 flex items-center justify-between">
                 <span className="font-display text-lg font-bold text-slate-950 inline-flex items-center gap-2">
-                  <CalendarCheck className="w-4 h-4 text-amber-600" />
-                  {siteSettings.siteTitle || 'ScoreVault'}
+                  <Sparkles className="w-4 h-4 text-amber-600" />
+                  Profile &amp; Links
                 </span>
                 <button
                   type="button"

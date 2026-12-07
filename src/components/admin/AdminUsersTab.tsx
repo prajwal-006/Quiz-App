@@ -21,6 +21,14 @@ import {
   adminUpdateUserAccount,
 } from '../../lib/platformService';
 import {
+  blockDigitsKeyDown,
+  blockLettersKeyDown,
+  NAME_RULE_HINT,
+  sanitizeNameInput,
+  sanitizeSupportPhoneInput,
+  SUPPORT_PHONE_RULE_HINT,
+} from '../../lib/inputValidation';
+import {
   formatDateShort,
   getDaysRemaining,
   hasActivePass,
@@ -490,13 +498,19 @@ export function AdminUsersTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Customer Full Name
+                Customer Full Name{' '}
+                <span className="font-normal text-[10px] text-slate-500">({NAME_RULE_HINT})</span>
               </label>
               <input
                 type="text"
                 required
+                pattern="[^\d]{2,80}"
+                title={NAME_RULE_HINT}
                 value={newUserDraft.displayName}
-                onChange={(e) => setNewUserDraft({ ...newUserDraft, displayName: e.target.value })}
+                onKeyDown={blockDigitsKeyDown}
+                onChange={(e) =>
+                  setNewUserDraft({ ...newUserDraft, displayName: sanitizeNameInput(e.target.value) })
+                }
                 placeholder="e.g. Rahul Sharma"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
               />
@@ -516,12 +530,21 @@ export function AdminUsersTab({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Phone Number (Optional)
+                Phone Number (Optional){' '}
+                <span className="font-normal text-[10px] text-slate-500">
+                  ({SUPPORT_PHONE_RULE_HINT})
+                </span>
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
+                pattern="[0-9+\-\s()]{7,18}"
+                title={SUPPORT_PHONE_RULE_HINT}
                 value={newUserDraft.phone}
-                onChange={(e) => setNewUserDraft({ ...newUserDraft, phone: e.target.value })}
+                onKeyDown={(e) => blockLettersKeyDown(e, true)}
+                onChange={(e) =>
+                  setNewUserDraft({ ...newUserDraft, phone: sanitizeSupportPhoneInput(e.target.value) })
+                }
                 placeholder="+91 98765 43210"
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
               />
@@ -622,14 +645,21 @@ export function AdminUsersTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Customer Name
+                Customer Name{' '}
+                <span className="font-normal text-[10px] text-slate-500">({NAME_RULE_HINT})</span>
               </label>
               <input
                 type="text"
                 required
+                pattern="[^\d]{2,80}"
+                title={NAME_RULE_HINT}
                 value={editUserDraft.displayName}
+                onKeyDown={blockDigitsKeyDown}
                 onChange={(e) =>
-                  setEditUserDraft({ ...editUserDraft, displayName: e.target.value })
+                  setEditUserDraft({
+                    ...editUserDraft,
+                    displayName: sanitizeNameInput(e.target.value),
+                  })
                 }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
               />
@@ -648,13 +678,25 @@ export function AdminUsersTab({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Phone Number
+                Phone Number{' '}
+                <span className="font-normal text-[10px] text-slate-500">
+                  ({SUPPORT_PHONE_RULE_HINT})
+                </span>
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
+                pattern="[0-9+\-\s()]{7,18}"
+                title={SUPPORT_PHONE_RULE_HINT}
                 value={editUserDraft.phone}
-                onChange={(e) => setEditUserDraft({ ...editUserDraft, phone: e.target.value })}
-                placeholder="+91 ..."
+                onKeyDown={(e) => blockLettersKeyDown(e, true)}
+                onChange={(e) =>
+                  setEditUserDraft({
+                    ...editUserDraft,
+                    phone: sanitizeSupportPhoneInput(e.target.value),
+                  })
+                }
+                placeholder="+91 98765 43210"
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
               />
             </div>
