@@ -149,9 +149,10 @@ export function subscribeToMyAdminAccess(
     const rootCtx: AdminAccessContext = {
       isAdmin: true,
       isRootOwner: true,
+      isPrimaryFounder: true,
       email: emailLower,
-      displayName: user.displayName?.trim() || 'Root Owner',
-      roleTitle: 'Super Admin (Owner)',
+      displayName: user.displayName?.trim() || 'Vault Founder',
+      roleTitle: 'Vault Founder (Primary Owner)',
       level: 0,
       parentEmail: '',
       ancestorPath: [],
@@ -168,16 +169,29 @@ export function subscribeToMyAdminAccess(
       if (snap.exists()) {
         const m = snap.data() as AdminHierarchyMember;
         if (m.isActive) {
+          const isCoOwner = m.level === 0;
+          const fallbackTitle = isCoOwner
+            ? 'Vault Co-Owner'
+            : m.level === 1
+            ? 'Chief Commander (Level 3 Admin)'
+            : m.level === 2
+            ? 'Operations Director (Level 2 Admin)'
+            : 'Track Moderator (Level 1 Admin)';
           onData({
             isAdmin: true,
-            isRootOwner: false,
+            isRootOwner: isCoOwner,
+            isPrimaryFounder: false,
             email: emailLower,
             displayName: m.displayName || user.displayName || emailLower.split('@')[0],
-            roleTitle: m.roleTitle || `Level ${m.level} Sub-Admin`,
+            roleTitle: m.roleTitle || fallbackTitle,
             level: m.level,
             parentEmail: m.parentEmail || '',
             ancestorPath: Array.isArray(m.ancestorPath) ? m.ancestorPath : [],
-            permissions: Array.isArray(m.permissions) ? m.permissions : [],
+            permissions: isCoOwner
+              ? [...ALL_ADMIN_PERMISSIONS]
+              : Array.isArray(m.permissions)
+              ? m.permissions
+              : [],
             member: m,
           });
           return;
@@ -351,7 +365,7 @@ export async function completeStudentRegistration(
     displayName: string;
     phone?: string;
     email?: string;
-    authMethod: 'google' | 'phone';
+    authMethod: 'google' | 'phone' | 'email';
     state: string;
     city: string;
     targetExam: ExamCategory;
@@ -1368,10 +1382,34 @@ export async function saveSiteSettings(settings: Omit<SiteSettings, 'updatedAt'>
       )
         .trim()
         .slice(0, 260),
+      gamificationEnabled: settings.gamificationEnabled !== false,
+      trackMoverStyle: (
+        ['vault_cruiser', 'scholar_rocket', 'golden_compass', 'phoenix_glider'] as const
+      ).includes(settings.trackMoverStyle ?? 'vault_cruiser')
+        ? settings.trackMoverStyle ?? 'vault_cruiser'
+        : 'vault_cruiser',
+      trackTitle: (settings.trackTitle ?? DEFAULT_SITE_SETTINGS.trackTitle ?? 'Officer Rank Circuit')
+        .trim()
+        .slice(0, 80),
+      pointsPerTestCompletion: Math.max(
+        0,
+        Math.min(2000, Math.floor(settings.pointsPerTestCompletion ?? 100))
+      ),
+      pointsPassBonus: Math.max(0, Math.min(2000, Math.floor(settings.pointsPassBonus ?? 60))),
+      pointsPerCorrectAnswer: Math.max(
+        0,
+        Math.min(100, Math.floor(settings.pointsPerCorrectAnswer ?? 5))
+      ),
+      minPassPercentage: Math.max(10, Math.min(95, Math.floor(settings.minPassPercentage ?? 40))),
+      advanceWithoutPassing: settings.advanceWithoutPassing !== false,
+      pointsPerLevel: Math.max(50, Math.min(5000, Math.floor(settings.pointsPerLevel ?? 150))),
+      totalTrackLevels: Math.max(5, Math.min(20, Math.floor(settings.totalTrackLevels ?? 10))),
+      requireMicPrePrompt: settings.requireMicPrePrompt !== false,
+      voiceInputEnabled: settings.voiceInputEnabled !== false,
       updatedAt: serverTimestamp(),
     });
     void logAdminActivity({
-      action: 'Updated site settings',
+      action: 'Updated site & gamification settings',
       category: 'manage_appearance',
       targetLabel: settings.siteTitle || 'Global Settings',
       details: `Refer & Earn: ₹${settings.referralReferrerRewardInr ?? 30} / ₹${settings.referralFriendRewardInr ?? 20}`,
@@ -2933,8 +2971,8 @@ export async function ensureRootHierarchyDoc(
       await setDoc(ref, {
         id: cleanEmail,
         email: cleanEmail,
-        displayName: (displayName || 'Root Owner').trim().slice(0, 100),
-        roleTitle: 'Super Admin (Owner)',
+        displayName: (displayName || 'Vault Founder').trim().slice(0, 100),
+        roleTitle: 'Vault Founder (Primary Owner)',
         level: 0,
         parentEmail: '',
         ancestorPath: [],
@@ -3030,6 +3068,7 @@ export async function upsertAdminHierarchyMember(params: {
   email: string;
   displayName: string;
   roleTitle: string;
+  targetLevel: 0 | 1 | 2 | 3;
   permissions: AdminPermission[];
   isActive: boolean;
   existingMember?: AdminHierarchyMember | null;
@@ -3039,33 +3078,69 @@ export async function upsertAdminHierarchyMember(params: {
     throw new Error('Please enter a valid Google email address.');
   }
   if (isBootstrapAdminEmail(targetEmail)) {
-    throw new Error('Root Owner account cannot be modified or downgraded.');
+    throw new Error('Primary Vault Founder account cannot be modified or downgraded.');
   }
   if (targetEmail === params.actor.email.toLowerCase()) {
     throw new Error('You cannot modify your own hierarchy permissions.');
   }
 
-  // Enforce strict subset delegation: sub-admins can only delegate permissions they themselves hold
+  const isUpdate = Boolean(params.existingMember);
+  const desiredLevel = params.targetLevel;
+
+  // Enforce strict tier authority:
+  // - Owners (level 0) can appoint Co-Owners (0) or Level 3/2/1 Admins (1, 2, 3)
+  // - Level 3 Admin (level 1) can appoint Level 2 (2) or Level 1 (3) Admins
+  // - Level 2 Admin (level 2) can appoint Level 1 (3) Admins
+  // - Level 1 Admin (level 3) cannot appoint anyone
+  if (params.actor.isRootOwner) {
+    if (desiredLevel < 0 || desiredLevel > 3) {
+      throw new Error('Invalid governance tier selected.');
+    }
+  } else {
+    if (params.actor.level >= 3) {
+      throw new Error('Level 1 Admins (Track Moderators) cannot appoint sub-admins.');
+    }
+    if (desiredLevel <= params.actor.level || desiredLevel > 3) {
+      throw new Error('You can only appoint or manage admins in tiers strictly below your level.');
+    }
+  }
+
+  // Enforce strict subset delegation; Owners receive full permissions; Level 1 Admins cannot hold manage_team
   const actorPermSet = new Set(params.actor.permissions);
-  const safePerms = Array.from(
-    new Set(params.permissions.filter((p) => params.actor.isRootOwner || actorPermSet.has(p)))
-  );
+  let safePerms: AdminPermission[];
+  if (desiredLevel === 0) {
+    safePerms = [...ALL_ADMIN_PERMISSIONS];
+  } else {
+    safePerms = Array.from(
+      new Set(
+        params.permissions.filter((p) => {
+          if (desiredLevel === 3 && p === 'manage_team') return false;
+          return params.actor.isRootOwner || actorPermSet.has(p);
+        })
+      )
+    );
+  }
   if (safePerms.length === 0) {
     throw new Error('Select at least one permission to delegate.');
   }
 
-  const isUpdate = Boolean(params.existingMember);
   const parentEmail = isUpdate
     ? params.existingMember!.parentEmail
     : params.actor.email.toLowerCase();
-  const level = isUpdate
-    ? params.existingMember!.level
-    : Math.min(10, (params.actor.level ?? 0) + 1);
   const ancestorPath = isUpdate
     ? params.existingMember!.ancestorPath
     : Array.from(
         new Set([...(params.actor.ancestorPath || []), params.actor.email.toLowerCase()])
       ).slice(0, 10);
+
+  const defaultTitle =
+    desiredLevel === 0
+      ? 'Vault Co-Owner'
+      : desiredLevel === 1
+      ? 'Chief Commander (Level 3 Admin)'
+      : desiredLevel === 2
+      ? 'Operations Director (Level 2 Admin)'
+      : 'Track Moderator (Level 1 Admin)';
 
   try {
     const ref = doc(db, 'admin_hierarchy', targetEmail);
@@ -3075,8 +3150,8 @@ export async function upsertAdminHierarchyMember(params: {
       id: targetEmail,
       email: targetEmail,
       displayName: (params.displayName || targetEmail.split('@')[0]).trim().slice(0, 100),
-      roleTitle: (params.roleTitle || `Level ${level} Sub-Admin`).trim().slice(0, 80),
-      level,
+      roleTitle: (params.roleTitle || defaultTitle).trim().slice(0, 80),
+      level: desiredLevel,
       parentEmail,
       ancestorPath,
       permissions: safePerms,
@@ -3086,11 +3161,20 @@ export async function upsertAdminHierarchyMember(params: {
       updatedAt: serverTimestamp(),
     });
 
+    const tierName =
+      desiredLevel === 0
+        ? 'Co-Owner'
+        : desiredLevel === 1
+        ? 'Level 3 Admin'
+        : desiredLevel === 2
+        ? 'Level 2 Admin'
+        : 'Level 1 Admin';
+
     void logAdminActivity({
-      action: isUpdate ? 'Updated sub-admin rights' : 'Appointed sub-admin',
+      action: isUpdate ? `Updated ${tierName}` : `Appointed ${tierName}`,
       category: 'manage_team',
       targetLabel: `${params.displayName || targetEmail} (${targetEmail})`,
-      details: `Level ${level} · ${params.roleTitle} · ${safePerms.length} permission(s) · ${params.isActive ? 'Active' : 'Paused'}`,
+      details: `${tierName} · ${params.roleTitle || defaultTitle} · ${safePerms.length} permission(s) · ${params.isActive ? 'Active' : 'Paused'}`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `admin_hierarchy/${targetEmail}`);

@@ -1,0 +1,275 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Bell,
+  CheckCircle2,
+  ClipboardCopy,
+  HelpCircle,
+  Lock,
+  Maximize2,
+  Mic,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import {
+  PERMISSION_POLICIES,
+  queryAllPermissionStates,
+  requestMicrophonePermission,
+  requestNotificationPermission,
+  type DevicePermissionKey,
+  type PermissionRuntimeState,
+} from '../lib/permissionsManager';
+
+interface PermissionsPreferencesModalProps {
+  open: boolean;
+  voiceInputEnabled: boolean;
+  onClose: () => void;
+}
+
+const STATUS_META: Record<
+  PermissionRuntimeState,
+  { label: string; badgeCls: string }
+> = {
+  granted: {
+    label: 'Allowed',
+    badgeCls: 'bg-teal-50 text-[#0F766E] border-teal-200',
+  },
+  prompt: {
+    label: 'Ask When Used',
+    badgeCls: 'bg-indigo-50 text-[#4338CA] border-indigo-200',
+  },
+  denied: {
+    label: 'Blocked in Browser',
+    badgeCls: 'bg-red-50 text-[#DC2626] border-red-200',
+  },
+  on_demand: {
+    label: 'On-Demand Only',
+    badgeCls: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+  unsupported: {
+    label: 'Unavailable',
+    badgeCls: 'bg-slate-100 text-slate-500 border-slate-200',
+  },
+};
+
+function PermissionIcon({ permKey }: { permKey: DevicePermissionKey }) {
+  switch (permKey) {
+    case 'microphone':
+      return <Mic className="w-4 h-4 text-[#4F46E5]" />;
+    case 'notifications':
+      return <Bell className="w-4 h-4 text-[#D97706]" />;
+    case 'fullscreen':
+      return <Maximize2 className="w-4 h-4 text-[#0D9488]" />;
+    case 'clipboard':
+      return <ClipboardCopy className="w-4 h-4 text-slate-600" />;
+  }
+}
+
+export function PermissionsPreferencesModal({
+  open,
+  voiceInputEnabled,
+  onClose,
+}: PermissionsPreferencesModalProps) {
+  const [states, setStates] = useState<Record<DevicePermissionKey, PermissionRuntimeState>>({
+    microphone: 'prompt',
+    notifications: 'prompt',
+    fullscreen: 'on_demand',
+    clipboard: 'on_demand',
+  });
+  const [busyKey, setBusyKey] = useState<DevicePermissionKey | null>(null);
+  const [helperMsg, setHelperMsg] = useState<string | null>(null);
+
+  const refreshStates = useCallback(async () => {
+    const next = await queryAllPermissionStates();
+    setStates(next);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    setHelperMsg(null);
+    void refreshStates();
+  }, [open, refreshStates]);
+
+  if (!open) return null;
+
+  const handleRequest = async (key: DevicePermissionKey) => {
+    setBusyKey(key);
+    setHelperMsg(null);
+    try {
+      if (key === 'microphone') {
+        const res = await requestMicrophonePermission();
+        setStates((prev) => ({ ...prev, microphone: res }));
+        if (res === 'granted') {
+          setHelperMsg('Microphone is ready. You can use voice-to-text inside Support Chat.');
+        } else if (res === 'denied') {
+          setHelperMsg(
+            'Microphone is blocked by your browser. Click the site settings/lock icon in your address bar and switch Microphone to Allow.'
+          );
+        }
+      } else if (key === 'notifications') {
+        const res = await requestNotificationPermission();
+        setStates((prev) => ({ ...prev, notifications: res }));
+        if (res === 'granted') {
+          setHelperMsg('Study reminders enabled. You can turn them off anytime in browser settings.');
+        } else if (res === 'denied') {
+          setHelperMsg(
+            'Notifications are blocked in browser settings. Click the lock icon in your address bar to re-enable them.'
+          );
+        }
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Device Permissions Center"
+    >
+      <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden my-auto">
+        {/* Header */}
+        <div className="px-6 py-4 bg-[#161E35] text-white flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#4F46E5] flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold">Device Permissions Center</h2>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Clear control over when ScoreVault asks for browser &amp; device permissions
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close permissions center"
+            className="p-1.5 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+          {/* Zero-Nag Policy Banner */}
+          <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-4 flex items-start gap-3 text-xs text-slate-700">
+            <CheckCircle2 className="w-4 h-4 text-[#4F46E5] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold text-slate-900">Just-In-Time Permission Policy</p>
+              <p className="leading-relaxed">
+                ScoreVault <strong>never asks</strong> for microphone, notifications, camera, or
+                location when you visit the website. Each permission is requested strictly at the
+                moment you choose to use that feature.
+              </p>
+            </div>
+          </div>
+
+          {helperMsg && (
+            <div className="rounded-xl border border-teal-200 bg-teal-50 p-3.5 text-xs text-teal-950 font-medium">
+              {helperMsg}
+            </div>
+          )}
+
+          {/* Structured Permission Rows */}
+          <div className="space-y-3">
+            {PERMISSION_POLICIES.map((policy) => {
+              const runtime = states[policy.key];
+              const meta = STATUS_META[runtime];
+              const disabledBySite = policy.key === 'microphone' && !voiceInputEnabled;
+
+              return (
+                <div
+                  key={policy.key}
+                  className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center shrink-0">
+                        <PermissionIcon permKey={policy.key} />
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-bold text-slate-900">{policy.title}</h3>
+                          <span
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                              disabledBySite
+                                ? 'bg-slate-100 text-slate-500 border-slate-200'
+                                : meta.badgeCls
+                            }`}
+                          >
+                            {disabledBySite ? 'Disabled by Site Admin' : meta.label}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600">{policy.purpose}</p>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 flex items-center gap-2">
+                      {(policy.key === 'microphone' || policy.key === 'notifications') &&
+                        !disabledBySite &&
+                        runtime === 'prompt' && (
+                          <button
+                            type="button"
+                            disabled={busyKey === policy.key}
+                            onClick={() => void handleRequest(policy.key)}
+                            className="px-3 py-1.5 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 rounded-lg cursor-pointer"
+                          >
+                            {busyKey === policy.key ? 'Asking...' : 'Enable Now'}
+                          </button>
+                        )}
+                      {runtime === 'denied' && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#DC2626]">
+                          <Lock className="w-3.5 h-3.5" />
+                          Unlock in address bar
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                    <p>
+                      <strong className="text-slate-700">When requested:</strong>{' '}
+                      {policy.whenRequested}
+                    </p>
+                    <p>
+                      <strong className="text-slate-700">Privacy safeguard:</strong>{' '}
+                      {policy.privacyNote}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-slate-500">
+              <HelpCircle className="w-3.5 h-3.5" />
+              Changed a setting in Chrome/Edge? Tap Refresh Status.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void refreshStates()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh Status
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#161E35] hover:bg-slate-800 rounded-lg cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

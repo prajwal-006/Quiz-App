@@ -57,6 +57,7 @@ import {
   type TestType,
   type UserProfile,
 } from '../types/platform';
+import { GamifiedJourneyTrack } from './GamifiedJourneyTrack';
 import { QuizCover } from './QuizCover';
 
 const HERO_CALM_IMG = '/src/assets/images/hero_edtech_calm_1796569291753.jpg';
@@ -160,8 +161,11 @@ export function HomePage({
   const hasBankingAccess =
     isAdmin || passScopes.hasAllAccess || passScopes.categories.includes('banking');
 
-  // Authentic Gamification Profile derived from real user attempts
-  const gameProfile = useMemo(() => computeGamificationProfile(userAttempts), [userAttempts]);
+  // Authentic Gamification Profile derived from real user attempts & live Admin gamification settings
+  const gameProfile = useMemo(
+    () => computeGamificationProfile(userAttempts, siteSettings),
+    [userAttempts, siteSettings]
+  );
 
   const activeExams = useMemo(() => sortExams(exams.filter((e) => e.isActive)), [exams]);
   const rootExams = useMemo(() => {
@@ -508,6 +512,30 @@ export function HomePage({
         </section>
       )}
 
+      {/* 1.5 ANIMATED GAMIFIED JOURNEY TRACK (Owner/Admin configurable) */}
+      {gameProfile.config.enabled && (
+        <GamifiedJourneyTrack
+          trackTitle={gameProfile.config.trackTitle}
+          moverStyle={gameProfile.config.trackMoverStyle}
+          totalLevels={gameProfile.totalTrackLevels}
+          currentStage={gameProfile.trackStage}
+          animateFromStage={Math.max(1, gameProfile.trackStage - 1)}
+          passedStages={gameProfile.passedStageNumbers}
+          completedStages={gameProfile.completedStageNumbers}
+          totalXp={gameProfile.totalXp}
+          streakDays={gameProfile.currentStreakDays}
+          advanceWithoutPassing={gameProfile.config.advanceWithoutPassing}
+          onActionCta={
+            primaryLaunchTest ? () => onStartTest(primaryLaunchTest) : undefined
+          }
+          actionCtaLabel={
+            primaryLaunchTest
+              ? `Advance to Lv.${Math.min(gameProfile.totalTrackLevels, gameProfile.trackStage + 1)}`
+              : undefined
+          }
+        />
+      )}
+
       {/* 2. UNIFIED EXAM HUB (Clean Banking-First Stages + Other Tracks — Zero Repetition!) */}
       <section id="exams-section" className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -774,7 +802,7 @@ export function HomePage({
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       {featuredTabTests.slice(0, 6).map((test, idx) => {
                         const isDone = completedTestIds.has(test.id);
-                        const rewardXp = estimateTestRewardXp(test);
+                        const rewardXp = estimateTestRewardXp(test, siteSettings);
                         return (
                           <motion.article
                             key={test.id}

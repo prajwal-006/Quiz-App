@@ -16,6 +16,7 @@ import { motion } from 'motion/react';
 import {
   formatDateShort,
   getDaysRemaining,
+  getGovernanceTierMeta,
   hasActivePass,
   type AdminAccessContext,
   type AppRoute,
@@ -281,17 +282,23 @@ export function Navbar({
                         </span>
                       </div>
 
-                      {isAdmin && (
-                        <div className="flex items-center justify-between gap-2 text-slate-600">
-                          <span className="inline-flex items-center gap-1.5">
-                            <ShieldCheck className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                            {adminAccess?.isRootOwner ? 'Administrator' : 'Sub-Administrator'}
-                          </span>
-                          <span className="font-mono font-semibold text-[#1D4ED8] truncate max-w-[130px]">
-                            L{adminAccess?.level ?? 0} · {adminAccess?.roleTitle || 'Admin'}
-                          </span>
-                        </div>
-                      )}
+                      {isAdmin && (() => {
+                        const tierMeta = getGovernanceTierMeta(
+                          adminAccess?.isRootOwner ? 0 : adminAccess?.level ?? 3,
+                          Boolean(adminAccess?.isPrimaryFounder)
+                        );
+                        return (
+                          <div className="flex items-center justify-between gap-2 text-slate-600">
+                            <span className="inline-flex items-center gap-1.5">
+                              <ShieldCheck className="w-3.5 h-3.5 text-[#4F46E5]" />
+                              {tierMeta.shortBadge}
+                            </span>
+                            <span className="font-semibold text-[#4F46E5] truncate max-w-[140px]">
+                              {adminAccess?.roleTitle || tierMeta.uniqueName}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="pt-2 space-y-1">

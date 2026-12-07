@@ -67,6 +67,7 @@ export type AdminPermission =
   | 'manage_banners'
   | 'manage_chatbot'
   | 'manage_appearance'
+  | 'manage_gamification'
   | 'manage_team';
 
 export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
@@ -80,8 +81,88 @@ export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
   'manage_banners',
   'manage_chatbot',
   'manage_appearance',
+  'manage_gamification',
   'manage_team',
 ];
+
+export type GovernanceLevel = 0 | 1 | 2 | 3;
+
+export interface GovernanceTierMeta {
+  level: GovernanceLevel;
+  tierLabel: string;
+  uniqueName: string;
+  shortBadge: string;
+  canDelegateTo: GovernanceLevel[];
+  description: string;
+}
+
+export const GOVERNANCE_TIERS: Record<GovernanceLevel, GovernanceTierMeta> = {
+  0: {
+    level: 0,
+    tierLabel: 'Owner',
+    uniqueName: 'Vault Sovereign (Owner)',
+    shortBadge: 'Owner',
+    canDelegateTo: [0, 1, 2, 3],
+    description:
+      'Top authority with full platform control. Can appoint unlimited Co-Owners as well as Level 3, Level 2, and Level 1 Admins.',
+  },
+  1: {
+    level: 1,
+    tierLabel: 'Level 3 Admin',
+    uniqueName: 'Chief Commander',
+    shortBadge: 'Level 3 Admin',
+    canDelegateTo: [2, 3],
+    description:
+      'Senior executive administrator beneath Owners. Can supervise and delegate subset permissions to Level 2 and Level 1 Admins.',
+  },
+  2: {
+    level: 2,
+    tierLabel: 'Level 2 Admin',
+    uniqueName: 'Operations Director',
+    shortBadge: 'Level 2 Admin',
+    canDelegateTo: [3],
+    description:
+      'Mid-tier operations administrator. Can supervise and delegate subset permissions to Level 1 Admins.',
+  },
+  3: {
+    level: 3,
+    tierLabel: 'Level 1 Admin',
+    uniqueName: 'Track Moderator',
+    shortBadge: 'Level 1 Admin',
+    canDelegateTo: [],
+    description:
+      'Frontline operational administrator directly above Users/Learners. Cannot appoint further admins.',
+  },
+};
+
+export function getGovernanceTierMeta(
+  level: number,
+  isPrimaryFounder = false
+): GovernanceTierMeta {
+  const clamped = (level <= 0 ? 0 : level === 1 ? 1 : level === 2 ? 2 : 3) as GovernanceLevel;
+  const base = GOVERNANCE_TIERS[clamped];
+  if (clamped === 0 && isPrimaryFounder) {
+    return {
+      ...base,
+      uniqueName: 'Vault Founder (Primary Owner)',
+      shortBadge: 'Primary Owner',
+    };
+  }
+  if (clamped === 0) {
+    return {
+      ...base,
+      uniqueName: 'Vault Co-Owner',
+      shortBadge: 'Co-Owner',
+    };
+  }
+  return base;
+}
+
+export type TrackMoverStyle =
+  | 'vault_cruiser'
+  | 'scholar_rocket'
+  | 'golden_compass'
+  | 'phoenix_glider';
 
 export const ADMIN_PERMISSION_META: Record<
   AdminPermission,
@@ -125,11 +206,15 @@ export const ADMIN_PERMISSION_META: Record<
   },
   manage_appearance: {
     label: 'Site & Daily Dose',
-    description: 'Edit homepage copy, announcements, daily quiz, and maintenance mode.',
+    description: 'Edit homepage copy, announcements, daily quiz, permissions policy, and maintenance mode.',
+  },
+  manage_gamification: {
+    label: 'Journey Track & Gamification',
+    description: 'Control the moving track token, points per test, pass bonus, and level progression rules.',
   },
   manage_team: {
-    label: 'Delegate Sub-Admins',
-    description: 'Appoint and manage sub-admins beneath their level with subset access.',
+    label: 'Delegate Admins & Hierarchy',
+    description: 'Appoint and supervise lower-tier admins beneath their level with subset access.',
   },
 };
 
@@ -227,6 +312,18 @@ export interface SiteSettings {
   referralReferrerRewardInr?: number;
   referralFriendRewardInr?: number;
   referralShareMessage?: string;
+  gamificationEnabled?: boolean;
+  trackMoverStyle?: TrackMoverStyle;
+  trackTitle?: string;
+  pointsPerTestCompletion?: number;
+  pointsPassBonus?: number;
+  pointsPerCorrectAnswer?: number;
+  minPassPercentage?: number;
+  advanceWithoutPassing?: boolean;
+  pointsPerLevel?: number;
+  totalTrackLevels?: number;
+  requireMicPrePrompt?: boolean;
+  voiceInputEnabled?: boolean;
   updatedAt?: Timestamp;
 }
 
@@ -310,11 +407,12 @@ export interface Subject {
 
 export interface AdminAccessContext {
   isAdmin: boolean;
-  isRootOwner: boolean;
+  isRootOwner: boolean; // True for Primary Founder + all appointed Co-Owners (Level 0)
+  isPrimaryFounder?: boolean; // Strictly true only for BOOTSTRAP_ADMIN_EMAIL
   email: string;
   displayName: string;
   roleTitle: string;
-  level: number;
+  level: number; // 0 = Owner / Co-Owner, 1 = Level 3 Admin, 2 = Level 2 Admin, 3 = Level 1 Admin
   parentEmail: string;
   ancestorPath: string[];
   permissions: AdminPermission[];
@@ -376,7 +474,7 @@ export interface UserProfile {
   displayName: string;
   photoUrl: string;
   phone?: string;
-  authMethod?: 'google' | 'phone';
+  authMethod?: 'google' | 'phone' | 'email';
   state?: string;
   city?: string;
   targetExam?: ExamCategory;

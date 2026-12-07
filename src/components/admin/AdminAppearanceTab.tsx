@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Flame, Megaphone, Save } from 'lucide-react';
+import { AlertTriangle, Flame, Megaphone, Mic, Save } from 'lucide-react';
 import { saveSiteSettings } from '../../lib/platformService';
 import type { MockTest, SiteSettings } from '../../types/platform';
 
@@ -21,6 +21,8 @@ export function AdminAppearanceTab({ siteSettings, tests, onNotify }: AdminAppea
     maintenanceMode: siteSettings.maintenanceMode,
     dailyQuizTestId: siteSettings.dailyQuizTestId || '',
     dailyQuizTitle: siteSettings.dailyQuizTitle || 'Daily Current Affairs & 10-Min Free Dose',
+    voiceInputEnabled: siteSettings.voiceInputEnabled !== false,
+    requireMicPrePrompt: siteSettings.requireMicPrePrompt !== false,
   });
   const [saving, setSaving] = useState(false);
 
@@ -36,6 +38,8 @@ export function AdminAppearanceTab({ siteSettings, tests, onNotify }: AdminAppea
       maintenanceMode: siteSettings.maintenanceMode,
       dailyQuizTestId: siteSettings.dailyQuizTestId || '',
       dailyQuizTitle: siteSettings.dailyQuizTitle || 'Daily Current Affairs & 10-Min Free Dose',
+      voiceInputEnabled: siteSettings.voiceInputEnabled !== false,
+      requireMicPrePrompt: siteSettings.requireMicPrePrompt !== false,
     });
   }, [siteSettings]);
 
@@ -230,6 +234,69 @@ export function AdminAppearanceTab({ siteSettings, tests, onNotify }: AdminAppea
               placeholder="e.g., ScoreVault 2025 UPSC Prelims & Banking PO Mocks live now!"
               className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
             />
+          </div>
+        </div>
+
+        {/* Device Permission Timing Policy */}
+        <div className="pt-4 border-t border-slate-100 space-y-4">
+          <div className="flex items-center gap-2">
+            <Mic className="w-4 h-4 text-[#4F46E5]" />
+            <h3 className="text-sm font-bold text-slate-900">
+              Device Permissions &amp; Voice Policy
+            </h3>
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
+                Enable Microphone Voice Input in Support Chat
+              </p>
+              <p className="text-xs text-slate-500">
+                Allow learners to dictate questions using the mic button inside Rhea Support Chat.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.voiceInputEnabled}
+              onClick={() => setForm({ ...form, voiceInputEnabled: !form.voiceInputEnabled })}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                form.voiceInputEnabled ? 'bg-[#4F46E5]' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                  form.voiceInputEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
+                Show Contextual Pre-Prompt Before Browser Mic Popup
+              </p>
+              <p className="text-xs text-slate-500">
+                Explains why microphone access is needed right when a learner taps the mic—never on
+                page load.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.requireMicPrePrompt}
+              onClick={() => setForm({ ...form, requireMicPrePrompt: !form.requireMicPrePrompt })}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                form.requireMicPrePrompt ? 'bg-[#0D9488]' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                  form.requireMicPrePrompt ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
           </div>
         </div>
 

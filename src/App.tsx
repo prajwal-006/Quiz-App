@@ -18,6 +18,7 @@ import { LeaderboardPage } from './components/LeaderboardPage';
 import { LegalCompliancePage } from './components/LegalCompliancePage';
 import { Navbar } from './components/Navbar';
 import { PassesPage } from './components/PassesPage';
+import { PermissionsPreferencesModal } from './components/PermissionsPreferencesModal';
 import { PreTestModal } from './components/PreTestModal';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { RazorpayCheckoutModal } from './components/RazorpayCheckoutModal';
@@ -226,6 +227,7 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [formulaSheetOpen, setFormulaSheetOpen] = useState(false);
+  const [permissionsModalOpen, setPermissionsModalOpen] = useState(false);
   const [preTestTarget, setPreTestTarget] = useState<MockTest | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [runnerQuestions, setRunnerQuestions] = useState<SanitizedQuestion[]>([]);
@@ -937,6 +939,7 @@ export default function App() {
               }}
               onOpenFormulaSheet={() => setFormulaSheetOpen(true)}
               onOpenSearch={() => setSearchOpen(true)}
+              onOpenPermissions={() => setPermissionsModalOpen(true)}
             />
           )}
 
@@ -1097,6 +1100,7 @@ export default function App() {
                     exams
                   )}
                   siteTitle={siteSettings.siteTitle || 'ScoreVault'}
+                  siteSettings={siteSettings}
                   domain={siteSettings.domain || 'scorevault.in'}
                   test={latestResult.test}
                   examName={examsById.get(latestResult.test.examId)?.name || 'Mock Exam'}
@@ -1369,6 +1373,13 @@ export default function App() {
           onClose={() => setFormulaSheetOpen(false)}
         />
 
+        {/* Structured Device Permissions Center */}
+        <PermissionsPreferencesModal
+          open={permissionsModalOpen}
+          voiceInputEnabled={siteSettings.voiceInputEnabled !== false}
+          onClose={() => setPermissionsModalOpen(false)}
+        />
+
         {/* Pre-Test Mode Selection Modal */}
         <PreTestModal
           test={preTestTarget}
@@ -1457,6 +1468,7 @@ export default function App() {
             tests={tests}
             user={user}
             profile={profile}
+            onOpenPermissions={() => setPermissionsModalOpen(true)}
           />
         )}
 

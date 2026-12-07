@@ -275,6 +275,9 @@ async function verifyAdminBearer(
   // Check delegated multi-level admin_hierarchy doc using caller's own verified token
   const member = await fetchFirestoreDocAsCaller('admin_hierarchy', emailLower, user.rawToken);
   if (!member || member.isActive !== true) return null;
+  if (member.level === 0) {
+    return { uid: user.uid, email: user.email, rawToken: user.rawToken };
+  }
   const perms = Array.isArray(member.permissions) ? (member.permissions as string[]) : [];
   if (requiredPermission && !perms.includes(requiredPermission)) {
     return null;

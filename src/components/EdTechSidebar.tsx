@@ -15,6 +15,7 @@ import {
   Lock,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Ticket,
   Trophy,
@@ -51,6 +52,7 @@ interface EdTechSidebarProps {
   onLaunchDailyQuiz: () => void;
   onOpenFormulaSheet: () => void;
   onOpenSearch: () => void;
+  onOpenPermissions?: () => void;
 }
 
 interface SidebarActionItem {
@@ -80,6 +82,7 @@ export function EdTechSidebar({
   onLaunchDailyQuiz,
   onOpenFormulaSheet,
   onOpenSearch,
+  onOpenPermissions,
 }: EdTechSidebarProps) {
   const activePass = hasActivePass(profile);
   const daysLeft = getDaysRemaining(profile);
@@ -495,8 +498,19 @@ export function EdTechSidebar({
       >
         {renderSidebarBody(collapsed)}
 
-        {/* Bottom Sidebar Collapse Toggle */}
-        <div className="p-2.5 border-t border-slate-100 shrink-0">
+        {/* Bottom Device Permissions & Sidebar Collapse Controls */}
+        <div className="p-2.5 border-t border-slate-100 shrink-0 space-y-1">
+          {onOpenPermissions && (
+            <button
+              type="button"
+              onClick={onOpenPermissions}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-600 hover:text-[#4F46E5] hover:bg-indigo-50/60 rounded-lg transition-colors cursor-pointer"
+              title="Manage Device Permissions"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              {!collapsed && <span>Device Permissions</span>}
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleCollapse}
@@ -548,6 +562,21 @@ export function EdTechSidebar({
                 </button>
               </div>
               {renderSidebarBody(false)}
+              {onOpenPermissions && (
+                <div className="p-3 border-t border-slate-100 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCloseMobile();
+                      onOpenPermissions();
+                    }}
+                    className="w-full flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold text-slate-700 hover:text-[#4F46E5] bg-slate-50 hover:bg-indigo-50/70 border border-slate-200 rounded-xl cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    Device Permissions
+                  </button>
+                </div>
+              )}
             </motion.aside>
           </div>
         )}

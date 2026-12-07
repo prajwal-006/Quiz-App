@@ -1,25 +1,116 @@
-import type { Exam, GradedResult, MockTest, TestAttempt } from '../types/platform';
+import type {
+  Exam,
+  GradedResult,
+  MockTest,
+  SiteSettings,
+  TestAttempt,
+  TrackMoverStyle,
+} from '../types/platform';
 
-export interface LevelTier {
-  level: number;
-  title: string;
-  minXp: number;
-  accentText: string;
-  accentBg: string;
+export interface ResolvedGamificationConfig {
+  enabled: boolean;
+  trackMoverStyle: TrackMoverStyle;
+  trackTitle: string;
+  pointsPerTestCompletion: number;
+  pointsPassBonus: number;
+  pointsPerCorrectAnswer: number;
+  minPassPercentage: number;
+  advanceWithoutPassing: boolean;
+  pointsPerLevel: number;
+  totalTrackLevels: number;
 }
 
-export const LEVEL_TIERS: LevelTier[] = [
-  { level: 1, title: 'Starter', minXp: 0, accentText: 'text-slate-700', accentBg: 'bg-slate-100' },
-  { level: 2, title: 'Aspirant', minXp: 120, accentText: 'text-indigo-700', accentBg: 'bg-indigo-50' },
-  { level: 3, title: 'Challenger', minXp: 280, accentText: 'text-teal-700', accentBg: 'bg-teal-50' },
-  { level: 4, title: 'Tactician', minXp: 500, accentText: 'text-sky-700', accentBg: 'bg-sky-50' },
-  { level: 5, title: 'Contender', minXp: 800, accentText: 'text-amber-700', accentBg: 'bg-amber-50' },
-  { level: 6, title: 'Scholar', minXp: 1200, accentText: 'text-indigo-700', accentBg: 'bg-indigo-50' },
-  { level: 7, title: 'Strategist', minXp: 1700, accentText: 'text-teal-700', accentBg: 'bg-teal-50' },
-  { level: 8, title: 'Merit Ranker', minXp: 2300, accentText: 'text-amber-700', accentBg: 'bg-amber-50' },
-  { level: 9, title: 'Officer Track', minXp: 3100, accentText: 'text-indigo-800', accentBg: 'bg-indigo-100' },
-  { level: 10, title: 'Grandmaster', minXp: 4100, accentText: 'text-amber-800', accentBg: 'bg-amber-100' },
+export interface MoverMeta {
+  id: TrackMoverStyle;
+  name: string;
+  tagline: string;
+  accentHex: string;
+}
+
+export const TRACK_MOVERS: MoverMeta[] = [
+  {
+    id: 'vault_cruiser',
+    name: 'ScoreVault Speed Cruiser',
+    tagline: 'Sleek indigo & gold racing coupe that zooms along the circuit',
+    accentHex: '#4F46E5',
+  },
+  {
+    id: 'scholar_rocket',
+    name: 'Rank Booster Rocket',
+    tagline: 'Ceramic-white & indigo booster jet accelerating to top ranks',
+    accentHex: '#0D9488',
+  },
+  {
+    id: 'golden_compass',
+    name: 'Merit Compass Rover',
+    tagline: 'Precision brass-gold astrolabe glider navigating every milestone',
+    accentHex: '#D97706',
+  },
+  {
+    id: 'phoenix_glider',
+    name: 'Apex Paper Glider',
+    tagline: 'Folded origami jet soaring smoothly with a teal wind trail',
+    accentHex: '#0284C7',
+  },
 ];
+
+export function getMoverMeta(style: TrackMoverStyle | string | undefined): MoverMeta {
+  return TRACK_MOVERS.find((m) => m.id === style) || TRACK_MOVERS[0];
+}
+
+export function resolveGamificationConfig(
+  siteSettings?: Partial<SiteSettings> | null
+): ResolvedGamificationConfig {
+  const moverRaw = siteSettings?.trackMoverStyle;
+  const trackMoverStyle: TrackMoverStyle =
+    moverRaw === 'scholar_rocket' ||
+    moverRaw === 'golden_compass' ||
+    moverRaw === 'phoenix_glider'
+      ? moverRaw
+      : 'vault_cruiser';
+
+  return {
+    enabled: siteSettings?.gamificationEnabled !== false,
+    trackMoverStyle,
+    trackTitle: siteSettings?.trackTitle?.trim() || 'ScoreVault Rank Circuit',
+    pointsPerTestCompletion: Math.max(
+      10,
+      Math.min(500, Number(siteSettings?.pointsPerTestCompletion) || 60)
+    ),
+    pointsPassBonus: Math.max(0, Math.min(500, Number(siteSettings?.pointsPassBonus) || 40)),
+    pointsPerCorrectAnswer: Math.max(
+      0,
+      Math.min(50, Number(siteSettings?.pointsPerCorrectAnswer) || 4)
+    ),
+    minPassPercentage: Math.max(
+      10,
+      Math.min(95, Number(siteSettings?.minPassPercentage) || 50)
+    ),
+    advanceWithoutPassing: siteSettings?.advanceWithoutPassing !== false,
+    pointsPerLevel: Math.max(50, Math.min(2000, Number(siteSettings?.pointsPerLevel) || 150)),
+    totalTrackLevels: Math.max(5, Math.min(20, Number(siteSettings?.totalTrackLevels) || 10)),
+  };
+}
+
+const RANK_TITLES = [
+  'Starter',
+  'Aspirant',
+  'Challenger',
+  'Tactician',
+  'Contender',
+  'Scholar',
+  'Strategist',
+  'Merit Ranker',
+  'Officer Track',
+  'Grandmaster',
+  'Apex Legend',
+  'Vault Champion',
+];
+
+export function getLevelTitle(level: number): string {
+  const idx = Math.max(0, Math.min(RANK_TITLES.length - 1, level - 1));
+  return RANK_TITLES[idx];
+}
 
 export interface MilestoneBadge {
   id: string;
@@ -30,6 +121,7 @@ export interface MilestoneBadge {
 }
 
 export interface GamificationProfile {
+  config: ResolvedGamificationConfig;
   totalXp: number;
   level: number;
   title: string;
@@ -39,6 +131,10 @@ export interface GamificationProfile {
   xpIntoLevel: number;
   xpNeededForNext: number;
   levelProgressPct: number;
+  trackStage: number;
+  totalTrackLevels: number;
+  passedStageNumbers: number[];
+  completedStageNumbers: number[];
   currentStreakDays: number;
   testsCompleted: number;
   uniqueTestsCleared: number;
@@ -54,34 +150,60 @@ export interface TestXpBreakdown {
   accuracyBonusXp: number;
   cutoffBonusXp: number;
   totalEarnedXp: number;
+  passedMinMarks: boolean;
+  advancedTrack: boolean;
 }
 
-export function calculateAttemptXp(attempt: TestAttempt): number {
-  const base = 50;
-  const correctXp = Math.max(0, Number(attempt.correctCount) || 0) * 4;
+export function isAttemptPassed(
+  attempt: Pick<TestAttempt, 'accuracyPct' | 'score'>,
+  cfg: ResolvedGamificationConfig
+): boolean {
+  return (Number(attempt.accuracyPct) || 0) >= cfg.minPassPercentage;
+}
+
+export function calculateAttemptXp(
+  attempt: TestAttempt,
+  siteSettings?: Partial<SiteSettings> | null
+): number {
+  const cfg = resolveGamificationConfig(siteSettings);
+  const base = cfg.pointsPerTestCompletion;
+  const correctXp = Math.max(0, Number(attempt.correctCount) || 0) * cfg.pointsPerCorrectAnswer;
   const acc = Number(attempt.accuracyPct) || 0;
-  const accBonus = acc >= 90 ? 90 : acc >= 80 ? 60 : acc >= 60 ? 30 : 0;
-  return base + correctXp + accBonus;
+  const accBonus = acc >= 90 ? 60 : acc >= 80 ? 35 : acc >= 65 ? 15 : 0;
+  const passBonus = acc >= cfg.minPassPercentage ? cfg.pointsPassBonus : 0;
+  return base + correctXp + accBonus + passBonus;
 }
 
-export function calculateGradedResultXp(result: GradedResult): TestXpBreakdown {
-  const baseXp = 50;
-  const correctXp = Math.max(0, result.correctCount) * 4;
+export function calculateGradedResultXp(
+  result: GradedResult,
+  siteSettings?: Partial<SiteSettings> | null
+): TestXpBreakdown {
+  const cfg = resolveGamificationConfig(siteSettings);
+  const baseXp = cfg.pointsPerTestCompletion;
+  const correctXp = Math.max(0, result.correctCount) * cfg.pointsPerCorrectAnswer;
   const accuracyBonusXp =
-    result.accuracyPct >= 90 ? 90 : result.accuracyPct >= 80 ? 60 : result.accuracyPct >= 60 ? 30 : 0;
-  const cutoffBonusXp = result.clearedCutoff ? 40 : 0;
+    result.accuracyPct >= 90 ? 60 : result.accuracyPct >= 80 ? 35 : result.accuracyPct >= 65 ? 15 : 0;
+  const passedMinMarks = result.clearedCutoff || result.accuracyPct >= cfg.minPassPercentage;
+  const cutoffBonusXp = passedMinMarks ? cfg.pointsPassBonus : 0;
+  const advancedTrack = cfg.advanceWithoutPassing || passedMinMarks;
   return {
     baseXp,
     correctXp,
     accuracyBonusXp,
     cutoffBonusXp,
     totalEarnedXp: baseXp + correctXp + accuracyBonusXp + cutoffBonusXp,
+    passedMinMarks,
+    advancedTrack,
   };
 }
 
-export function estimateTestRewardXp(test: MockTest): number {
+export function estimateTestRewardXp(
+  test: MockTest,
+  siteSettings?: Partial<SiteSettings> | null
+): number {
+  const cfg = resolveGamificationConfig(siteSettings);
   const qCount = Math.max(5, test.questionCount || 15);
-  return 50 + Math.round(qCount * 2.5);
+  return cfg.pointsPerTestCompletion + Math.round(qCount * cfg.pointsPerCorrectAnswer * 0.65);
 }
 
 function toDayKey(date: Date): string {
@@ -103,7 +225,6 @@ export function computeStreakDays(attempts: TestAttempt[]): number {
   const cursor = new Date();
   cursor.setHours(0, 0, 0, 0);
 
-  // Allow streak to continue if user practiced today OR yesterday
   if (!activeDayKeys.has(toDayKey(cursor))) {
     cursor.setDate(cursor.getDate() - 1);
     if (!activeDayKeys.has(toDayKey(cursor))) return 0;
@@ -117,30 +238,57 @@ export function computeStreakDays(attempts: TestAttempt[]): number {
   return streak;
 }
 
-export function computeGamificationProfile(attempts: TestAttempt[]): GamificationProfile {
+export function computeGamificationProfile(
+  attempts: TestAttempt[],
+  siteSettings?: Partial<SiteSettings> | null
+): GamificationProfile {
+  const cfg = resolveGamificationConfig(siteSettings);
   const streakDays = computeStreakDays(attempts);
-  const attemptsXp = attempts.reduce((sum, a) => sum + calculateAttemptXp(a), 0);
+  const attemptsXp = attempts.reduce((sum, a) => sum + calculateAttemptXp(a, cfg), 0);
   const streakBonusXp = streakDays > 1 ? streakDays * 15 : 0;
   const totalXp = attemptsXp + streakBonusXp;
 
-  let currentTier = LEVEL_TIERS[0];
-  let nextTier: LevelTier | null = LEVEL_TIERS[1] ?? null;
+  // Sort attempts oldest -> newest so stage progression maps chronologically to track milestones
+  const chronological = [...attempts].sort((a, b) => {
+    const aMs = a.completedAt?.toMillis?.() ?? 0;
+    const bMs = b.completedAt?.toMillis?.() ?? 0;
+    return aMs - bMs;
+  });
 
-  for (let i = 0; i < LEVEL_TIERS.length; i += 1) {
-    if (totalXp >= LEVEL_TIERS[i].minXp) {
-      currentTier = LEVEL_TIERS[i];
-      nextTier = LEVEL_TIERS[i + 1] ?? null;
-    } else {
-      break;
+  const completedStageNumbers: number[] = [];
+  const passedStageNumbers: number[] = [];
+  let stageCursor = 1;
+
+  for (const attempt of chronological) {
+    const passed = isAttemptPassed(attempt, cfg);
+    const shouldAdvance = cfg.advanceWithoutPassing || passed;
+    if (!shouldAdvance) continue;
+
+    if (stageCursor <= cfg.totalTrackLevels) {
+      if (!completedStageNumbers.includes(stageCursor)) {
+        completedStageNumbers.push(stageCursor);
+      }
+      if (passed && !passedStageNumbers.includes(stageCursor)) {
+        passedStageNumbers.push(stageCursor);
+      }
     }
+    stageCursor = Math.min(cfg.totalTrackLevels, stageCursor + 1);
   }
 
-  const xpIntoLevel = totalXp - currentTier.minXp;
-  const span = nextTier ? nextTier.minXp - currentTier.minXp : 1000;
-  const xpNeededForNext = nextTier ? Math.max(0, nextTier.minXp - totalXp) : 0;
-  const levelProgressPct = nextTier
-    ? Math.min(100, Math.max(0, Math.round((xpIntoLevel / Math.max(1, span)) * 100)))
-    : 100;
+  // Track stage is where the learner's mover currently sits (1..totalTrackLevels)
+  const trackStage = Math.max(1, Math.min(cfg.totalTrackLevels, stageCursor));
+
+  // Combine XP level & track stage so completing a test visibly increases both points and level
+  const xpLevel = Math.floor(totalXp / cfg.pointsPerLevel) + 1;
+  const level = Math.min(cfg.totalTrackLevels, Math.max(trackStage, xpLevel));
+  const currentLevelFloorXp = Math.max(0, (xpLevel - 1) * cfg.pointsPerLevel);
+  const nextLevelXp = level >= cfg.totalTrackLevels ? null : xpLevel * cfg.pointsPerLevel;
+  const xpIntoLevel = Math.max(0, totalXp - currentLevelFloorXp);
+  const xpNeededForNext = nextLevelXp !== null ? Math.max(0, nextLevelXp - totalXp) : 0;
+  const levelProgressPct =
+    nextLevelXp !== null
+      ? Math.min(100, Math.max(0, Math.round((xpIntoLevel / Math.max(1, cfg.pointsPerLevel)) * 100)))
+      : 100;
 
   const uniqueTests = new Set(attempts.map((a) => a.testId)).size;
   const totalCorrect = attempts.reduce((sum, a) => sum + (Number(a.correctCount) || 0), 0);
@@ -199,15 +347,20 @@ export function computeGamificationProfile(attempts: TestAttempt[]): Gamificatio
   ];
 
   return {
+    config: cfg,
     totalXp,
-    level: currentTier.level,
-    title: currentTier.title,
-    nextLevelTitle: nextTier?.title ?? null,
-    currentLevelFloorXp: currentTier.minXp,
-    nextLevelXp: nextTier?.minXp ?? null,
+    level,
+    title: getLevelTitle(level),
+    nextLevelTitle: level < cfg.totalTrackLevels ? getLevelTitle(level + 1) : null,
+    currentLevelFloorXp,
+    nextLevelXp,
     xpIntoLevel,
     xpNeededForNext,
     levelProgressPct,
+    trackStage,
+    totalTrackLevels: cfg.totalTrackLevels,
+    passedStageNumbers,
+    completedStageNumbers,
     currentStreakDays: streakDays,
     testsCompleted: attempts.length,
     uniqueTestsCleared: uniqueTests,
@@ -228,36 +381,38 @@ export function getNextRecommendedTest(
   userAttempts: TestAttempt[],
   exams: Exam[]
 ): MockTest | null {
-  const published = allTests.filter((t) => t.isPublished && t.questionCount > 0 && t.id !== currentTest.id);
+  const published = allTests.filter(
+    (t) => t.isPublished && t.questionCount > 0 && t.id !== currentTest.id
+  );
   if (published.length === 0) return null;
 
   const completedIds = new Set(userAttempts.map((a) => a.testId));
   completedIds.add(currentTest.id);
 
-  // 1. Unattempted test in same exam & same testType (topic -> next topic, sectional -> next sectional)
   const sameTrackSameType = published.find(
-    (t) => t.examId === currentTest.examId && t.testType === currentTest.testType && !completedIds.has(t.id)
+    (t) =>
+      t.examId === currentTest.examId &&
+      t.testType === currentTest.testType &&
+      !completedIds.has(t.id)
   );
   if (sameTrackSameType) return sameTrackSameType;
 
-  // 2. Unattempted test in same exam (progressing from topic -> sectional -> full)
   const sameTrackOtherType = published.find(
     (t) => t.examId === currentTest.examId && !completedIds.has(t.id)
   );
   if (sameTrackOtherType) return sameTrackOtherType;
 
-  // 3. Unattempted test in sibling exam sharing the same parent organization
   const curExam = exams.find((e) => e.id === currentTest.examId);
   if (curExam?.parentId) {
-    const siblingIds = new Set(exams.filter((e) => e.parentId === curExam.parentId).map((e) => e.id));
+    const siblingIds = new Set(
+      exams.filter((e) => e.parentId === curExam.parentId).map((e) => e.id)
+    );
     const siblingNext = published.find((t) => siblingIds.has(t.examId) && !completedIds.has(t.id));
     if (siblingNext) return siblingNext;
   }
 
-  // 4. Any unattempted published test
   const anyUnattempted = published.find((t) => !completedIds.has(t.id));
   if (anyUnattempted) return anyUnattempted;
 
-  // 5. Fallback to another test in the same exam for mastery replay
   return published.find((t) => t.examId === currentTest.examId) ?? published[0];
 }

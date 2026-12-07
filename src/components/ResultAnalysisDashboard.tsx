@@ -64,8 +64,10 @@ import type {
   GradedSolution,
   LegalSectionId,
   MockTest,
+  SiteSettings,
   TestAttempt,
 } from '../types/platform';
+import { GamifiedJourneyTrack } from './GamifiedJourneyTrack';
 import { ShareScorecardModal } from './ShareScorecardModal';
 import { TestCommentsSection } from './TestCommentsSection';
 
@@ -77,6 +79,7 @@ interface ResultAnalysisDashboardProps {
   userId?: string | null;
   userAttempts?: TestAttempt[];
   nextRecommendedTest?: MockTest | null;
+  siteSettings?: SiteSettings;
   siteTitle: string;
   domain: string;
   test: MockTest;
@@ -110,6 +113,7 @@ export function ResultAnalysisDashboard({
   userId,
   userAttempts = [],
   nextRecommendedTest,
+  siteSettings,
   siteTitle,
   domain,
   test,
@@ -137,8 +141,25 @@ export function ResultAnalysisDashboard({
   const [topicChartMode, setTopicChartMode] = useState<'bar' | 'radar'>('bar');
   const [shareOpen, setShareOpen] = useState(false);
 
-  const earnedXp = useMemo(() => calculateGradedResultXp(result), [result]);
-  const gameProfile = useMemo(() => computeGamificationProfile(userAttempts), [userAttempts]);
+  const earnedXp = useMemo(
+    () => calculateGradedResultXp(result, siteSettings),
+    [result, siteSettings]
+  );
+  const gameProfile = useMemo(
+    () => computeGamificationProfile(userAttempts, siteSettings),
+    [userAttempts, siteSettings]
+  );
+
+  // Ensure post-test track shows the fresh move even for guest attempts not persisted in userAttempts
+  const effectiveTrackStage = useMemo(() => {
+    if (!earnedXp.advancedTrack) return gameProfile.trackStage;
+    const minAfterThisTest = Math.min(gameProfile.totalTrackLevels, Math.max(2, gameProfile.trackStage));
+    return minAfterThisTest;
+  }, [earnedXp.advancedTrack, gameProfile.trackStage, gameProfile.totalTrackLevels]);
+
+  const animateFromStage = earnedXp.advancedTrack
+    ? Math.max(1, effectiveTrackStage - 1)
+    : effectiveTrackStage;
 
   // On-demand Gemini AI Post-Test Weakness Debrief
   const [aiDebrief, setAiDebrief] = useState<AiStudyCoachPlan | null>(null);
@@ -463,7 +484,7 @@ export function ResultAnalysisDashboard({
           <div className="lg:col-span-5 lg:border-l lg:border-indigo-100 lg:pl-5 flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[11px] font-semibold text-[#0D9488]">
-                Next Stage Ready · +{estimateTestRewardXp(nextRecommendedTest)} XP
+                Next Stage Ready · +{estimateTestRewardXp(nextRecommendedTest, siteSettings)} XP
               </p>
               <p className="text-sm font-bold text-slate-900 truncate mt-0.5">
                 {nextRecommendedTest.title}
@@ -484,6 +505,48 @@ export function ResultAnalysisDashboard({
           </div>
         )}
       </section>
+
+      {/* Live Animated Track Drive Celebrating Stage Advancement (With OR Without Passing Min Marks) */}
+      {gameProfile.config.enabled && (
+        <div className="print:hidden">
+          <GamifiedJourneyTrack
+            trackTitle={gameProfile.config.trackTitle}
+            moverStyle={gameProfile.config.trackMoverStyle}
+            totalLevels={gameProfile.totalTrackLevels}
+            currentStage={effectiveTrackStage}
+            animateFromStage={animateFromStage}
+            passedStages={
+              earnedXp.passedMinMarks
+                ? Array.from(new Set([...gameProfile.passedStageNumbers, animateFromStage]))
+                : gameProfile.passedStageNumbers
+            }
+            completedStages={
+              earnedXp.advancedTrack
+                ? Array.from(new Set([...gameProfile.completedStageNumbers, animateFromStage]))
+                : gameProfile.completedStageNumbers
+            }
+            totalXp={
+              isGuest ? gameProfile.totalXp + earnedXp.totalEarnedXp : gameProfile.totalXp
+            }
+            streakDays={gameProfile.currentStreakDays}
+            advanceWithoutPassing={gameProfile.config.advanceWithoutPassing}
+            compact
+            celebrationLabel={
+              earnedXp.passedMinMarks
+                ? `Gold Star Pass! You advanced from Stage ${animateFromStage} to Stage ${effectiveTrackStage} (+${earnedXp.totalEarnedXp} pts including +${earnedXp.cutoffBonusXp} Pass Bonus).`
+                : earnedXp.advancedTrack
+                ? `Stage Cleared! Even below minimum pass marks (${gameProfile.config.minPassPercentage}%), your mover advanced from Stage ${animateFromStage} to Stage ${effectiveTrackStage} (+${earnedXp.totalEarnedXp} pts). Keep climbing!`
+                : `Completed (+${earnedXp.totalEarnedXp} pts). Reach ${gameProfile.config.minPassPercentage}% accuracy to unlock the next stage.`
+            }
+            onActionCta={
+              nextRecommendedTest && onStartNextTest
+                ? () => onStartNextTest(nextRecommendedTest)
+                : undefined
+            }
+            actionCtaLabel={nextRecommendedTest ? 'Next Test' : undefined}
+          />
+        </div>
+      )}
 
       {/* Cutoff Status Bar */}
       {result.expectedCutoff > 0 && (

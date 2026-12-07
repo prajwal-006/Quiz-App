@@ -77,6 +77,18 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   referralFriendRewardInr: 20,
   referralShareMessage:
     'Join me on ScoreVault for SBI Clerk & Bank Exam mock tests! Use my referral code to get an instant wallet bonus on your Unlimited Pass.',
+  gamificationEnabled: true,
+  trackMoverStyle: 'vault_cruiser',
+  trackTitle: 'Officer Rank Circuit',
+  pointsPerTestCompletion: 100,
+  pointsPassBonus: 60,
+  pointsPerCorrectAnswer: 5,
+  minPassPercentage: 40,
+  advanceWithoutPassing: true,
+  pointsPerLevel: 150,
+  totalTrackLevels: 10,
+  requireMicPrePrompt: true,
+  voiceInputEnabled: true,
 };
 
 export const DEFAULT_COUPONS: Omit<CouponCode, 'createdAt' | 'updatedAt'>[] = [

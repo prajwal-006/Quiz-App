@@ -66,6 +66,13 @@ service cloud.firestore {
       return hasHierarchyDoc() && myHierarchyDoc().isActive == true;
     }
 
+    function isOwner() {
+      return isBootstrapAdmin() || (
+        isActiveHierarchyAdmin() &&
+        myHierarchyDoc().level == 0
+      );
+    }
+
     function isAdmin() {
       return isBootstrapAdmin() || isActiveHierarchyAdmin() || (
         isVerifiedEmail() &&
@@ -74,7 +81,7 @@ service cloud.firestore {
     }
 
     function hasAdminPerm(perm) {
-      return isBootstrapAdmin() || (
+      return isOwner() || (
         isActiveHierarchyAdmin() &&
         perm in myHierarchyDoc().permissions
       );
@@ -138,6 +145,10 @@ service cloud.firestore {
           'dailyQuizTestId', 'dailyQuizTitle',
           'chatbotEnabled', 'chatbotWelcome', 'supportPhone', 'supportEmail', 'supportHours', 'chatbotFaqs',
           'referralEnabled', 'referralReferrerRewardInr', 'referralFriendRewardInr', 'referralShareMessage',
+          'gamificationEnabled', 'trackMoverStyle', 'trackTitle',
+          'pointsPerTestCompletion', 'pointsPassBonus', 'pointsPerCorrectAnswer',
+          'minPassPercentage', 'advanceWithoutPassing', 'pointsPerLevel', 'totalTrackLevels',
+          'requireMicPrePrompt', 'voiceInputEnabled',
           'updatedAt'
         ]) &&
         data.siteTitle is string && data.siteTitle.size() >= 2 && data.siteTitle.size() <= 60 &&
@@ -160,6 +171,18 @@ service cloud.firestore {
         (!('referralReferrerRewardInr' in data) || (data.referralReferrerRewardInr is int && data.referralReferrerRewardInr >= 0 && data.referralReferrerRewardInr <= 5000)) &&
         (!('referralFriendRewardInr' in data) || (data.referralFriendRewardInr is int && data.referralFriendRewardInr >= 0 && data.referralFriendRewardInr <= 5000)) &&
         (!('referralShareMessage' in data) || (data.referralShareMessage is string && data.referralShareMessage.size() <= 260)) &&
+        (!('gamificationEnabled' in data) || data.gamificationEnabled is bool) &&
+        (!('trackMoverStyle' in data) || data.trackMoverStyle in ['vault_cruiser', 'scholar_rocket', 'golden_compass', 'phoenix_glider']) &&
+        (!('trackTitle' in data) || (data.trackTitle is string && data.trackTitle.size() <= 80)) &&
+        (!('pointsPerTestCompletion' in data) || (data.pointsPerTestCompletion is int && data.pointsPerTestCompletion >= 0 && data.pointsPerTestCompletion <= 2000)) &&
+        (!('pointsPassBonus' in data) || (data.pointsPassBonus is int && data.pointsPassBonus >= 0 && data.pointsPassBonus <= 2000)) &&
+        (!('pointsPerCorrectAnswer' in data) || (data.pointsPerCorrectAnswer is int && data.pointsPerCorrectAnswer >= 0 && data.pointsPerCorrectAnswer <= 100)) &&
+        (!('minPassPercentage' in data) || (data.minPassPercentage is int && data.minPassPercentage >= 10 && data.minPassPercentage <= 95)) &&
+        (!('advanceWithoutPassing' in data) || data.advanceWithoutPassing is bool) &&
+        (!('pointsPerLevel' in data) || (data.pointsPerLevel is int && data.pointsPerLevel >= 50 && data.pointsPerLevel <= 5000)) &&
+        (!('totalTrackLevels' in data) || (data.totalTrackLevels is int && data.totalTrackLevels >= 5 && data.totalTrackLevels <= 20)) &&
+        (!('requireMicPrePrompt' in data) || data.requireMicPrePrompt is bool) &&
+        (!('voiceInputEnabled' in data) || data.voiceInputEnabled is bool) &&
         data.updatedAt is timestamp;
     }
 
@@ -331,7 +354,7 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         data.photoUrl is string && data.photoUrl.size() <= 500 &&
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
-        (!('authMethod' in data) || data.authMethod in ['google', 'phone']) &&
+        (!('authMethod' in data) || data.authMethod in ['google', 'phone', 'email']) &&
         (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
         (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
         (!('targetExam' in data) || data.targetExam in ['upsc_psc', 'banking', 'ssc', 'defence', 'other']) &&
@@ -459,14 +482,14 @@ service cloud.firestore {
         data.email is string && data.email == memberEmail &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         data.roleTitle is string && data.roleTitle.size() >= 2 && data.roleTitle.size() <= 80 &&
-        data.level is int && data.level >= 0 && data.level <= 10 &&
+        data.level is int && data.level >= 0 && data.level <= 3 &&
         data.parentEmail is string && (data.parentEmail == '' || isValidEmailId(data.parentEmail)) &&
         data.ancestorPath is list && data.ancestorPath.size() <= 10 &&
-        data.permissions is list && data.permissions.size() <= 12 &&
+        data.permissions is list && data.permissions.size() <= 13 &&
         data.permissions.hasOnly([
           'view_overview', 'manage_curriculum', 'manage_questions', 'manage_plans',
           'manage_coupons', 'manage_referrals', 'manage_users', 'manage_banners',
-          'manage_chatbot', 'manage_appearance', 'manage_team'
+          'manage_chatbot', 'manage_appearance', 'manage_gamification', 'manage_team'
         ]) &&
         data.isActive is bool &&
         data.createdBy is string && isValidEmailId(data.createdBy) &&
@@ -489,14 +512,14 @@ service cloud.firestore {
         data.actorEmail is string && isValidEmailId(data.actorEmail) &&
         data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100 &&
         data.actorRoleTitle is string && data.actorRoleTitle.size() >= 1 && data.actorRoleTitle.size() <= 80 &&
-        data.actorLevel is int && data.actorLevel >= 0 && data.actorLevel <= 10 &&
+        data.actorLevel is int && data.actorLevel >= 0 && data.actorLevel <= 3 &&
         data.parentEmail is string && (data.parentEmail == '' || isValidEmailId(data.parentEmail)) &&
         data.ancestorPath is list && data.ancestorPath.size() <= 10 &&
         data.action is string && data.action.size() >= 2 && data.action.size() <= 64 &&
         data.category in [
           'view_overview', 'manage_curriculum', 'manage_questions', 'manage_plans',
           'manage_coupons', 'manage_referrals', 'manage_users', 'manage_banners',
-          'manage_chatbot', 'manage_appearance', 'manage_team', 'system'
+          'manage_chatbot', 'manage_appearance', 'manage_gamification', 'manage_team', 'system'
         ] &&
         data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160 &&
         data.details is string && data.details.size() <= 500 &&
@@ -639,6 +662,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           hasAdminPerm('manage_appearance') ||
+          hasAdminPerm('manage_gamification') ||
           hasAdminPerm('manage_chatbot') ||
           hasAdminPerm('manage_referrals')
         );
@@ -1160,12 +1184,13 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Collection: /admin_hierarchy/{memberEmail} (Multi-Level Delegated RBAC)
+    // Collection: /admin_hierarchy/{memberEmail} (Owner [N Co-Owners] + 3-Tier Admin RBAC)
+    // Level 0 = Owner (Founder / Co-Owner), 1 = Level 3 Admin, 2 = Level 2 Admin, 3 = Level 1 Admin
     // =========================================================================
     match /admin_hierarchy/{memberEmail} {
       allow get: if isVerifiedSignedIn() && isValidEmailId(memberEmail) && (
         callerEmail() == memberEmail ||
-        isBootstrapAdmin() ||
+        isOwner() ||
         (
           isActiveHierarchyAdmin() && (
             callerEmail() in existing().ancestorPath ||
@@ -1175,7 +1200,7 @@ service cloud.firestore {
       );
 
       allow list: if isVerifiedSignedIn() && (
-        isBootstrapAdmin() ||
+        isOwner() ||
         (
           isActiveHierarchyAdmin() && (
             existing().email == callerEmail() ||
@@ -1190,23 +1215,38 @@ service cloud.firestore {
         incoming().createdBy == callerEmail() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
-          // Top Owner can create root or any node under the organization tree
+          // Primary Founder bootstrapping own Level 0 root document
           (
-            isBootstrapAdmin() && (
-              (memberEmail == 'prajwal.gkvk@gmail.com' && incoming().level == 0 && incoming().parentEmail == '' && incoming().ancestorPath.size() == 0) ||
-              (memberEmail != 'prajwal.gkvk@gmail.com' && incoming().level >= 1 && 'prajwal.gkvk@gmail.com' in incoming().ancestorPath)
-            )
+            isBootstrapAdmin() &&
+            memberEmail == 'prajwal.gkvk@gmail.com' &&
+            incoming().level == 0 &&
+            incoming().parentEmail == '' &&
+            incoming().ancestorPath.size() == 0
           ) ||
-          // Delegated Sub-Admin with manage_team can appoint direct subordinates ONLY with a strict subset of their own permissions
+          // Any Owner (Founder or Co-Owner) can appoint unlimited Co-Owners (level 0) or Level 3/2/1 Admins (levels 1-3)
           (
+            isOwner() &&
+            memberEmail != 'prajwal.gkvk@gmail.com' &&
+            memberEmail != callerEmail() &&
+            incoming().level >= 0 &&
+            incoming().level <= 3 &&
+            incoming().parentEmail == callerEmail() &&
+            callerEmail() in incoming().ancestorPath &&
+            (incoming().level != 3 || !('manage_team' in incoming().permissions))
+          ) ||
+          // Delegated Level 3 Admin (level 1) or Level 2 Admin (level 2) with manage_team can appoint lower-tier admins ONLY with strict subset permissions
+          (
+            isActiveHierarchyAdmin() &&
             hasAdminPerm('manage_team') &&
+            myHierarchyDoc().level in [1, 2] &&
             memberEmail != 'prajwal.gkvk@gmail.com' &&
             memberEmail != callerEmail() &&
             incoming().parentEmail == callerEmail() &&
-            incoming().level == myHierarchyDoc().level + 1 &&
-            incoming().level <= 10 &&
+            incoming().level > myHierarchyDoc().level &&
+            incoming().level <= 3 &&
             incoming().ancestorPath == myHierarchyDoc().ancestorPath.concat([callerEmail()]) &&
-            incoming().permissions.hasOnly(myHierarchyDoc().permissions)
+            incoming().permissions.hasOnly(myHierarchyDoc().permissions) &&
+            (incoming().level != 3 || !('manage_team' in incoming().permissions))
           )
         );
 
@@ -1217,27 +1257,40 @@ service cloud.firestore {
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Top Owner can update any subordinate (and own displayName/roleTitle)
+          // Primary Founder can update any node (including own displayName/roleTitle)
           isBootstrapAdmin() ||
-          // Delegated Sub-Admin with manage_team can manage any descendant strictly below them within their own permission subset
+          // Co-Owner can update any non-Founder member (including changing tier or permissions)
           (
+            isOwner() &&
+            memberEmail != 'prajwal.gkvk@gmail.com' &&
+            memberEmail != callerEmail() &&
+            (incoming().level != 3 || !('manage_team' in incoming().permissions))
+          ) ||
+          // Delegated Level 3 / Level 2 Admin with manage_team can manage descendants strictly below them within their own permission subset
+          (
+            isActiveHierarchyAdmin() &&
             hasAdminPerm('manage_team') &&
+            myHierarchyDoc().level in [1, 2] &&
             memberEmail != 'prajwal.gkvk@gmail.com' &&
             memberEmail != callerEmail() &&
             callerEmail() in existing().ancestorPath &&
+            existing().level > myHierarchyDoc().level &&
+            incoming().level > myHierarchyDoc().level &&
+            incoming().level <= 3 &&
             incoming().parentEmail == existing().parentEmail &&
-            incoming().level == existing().level &&
             incoming().ancestorPath == existing().ancestorPath &&
             incoming().createdBy == existing().createdBy &&
-            incoming().permissions.hasOnly(myHierarchyDoc().permissions)
+            incoming().permissions.hasOnly(myHierarchyDoc().permissions) &&
+            (incoming().level != 3 || !('manage_team' in incoming().permissions))
           )
         );
 
       allow delete: if isVerifiedSignedIn() &&
         isValidEmailId(memberEmail) &&
-        memberEmail != 'prajwal.gkvk@gmail.com' && (
-          isBootstrapAdmin() ||
-          (hasAdminPerm('manage_team') && callerEmail() in existing().ancestorPath)
+        memberEmail != 'prajwal.gkvk@gmail.com' &&
+        memberEmail != callerEmail() && (
+          isOwner() ||
+          (isActiveHierarchyAdmin() && hasAdminPerm('manage_team') && callerEmail() in existing().ancestorPath)
         );
     }
 
@@ -1246,7 +1299,7 @@ service cloud.firestore {
     // =========================================================================
     match /admin_audit_logs/{logId} {
       allow get: if isVerifiedSignedIn() && isValidId(logId) && (
-        isBootstrapAdmin() ||
+        isOwner() ||
         (
           isActiveHierarchyAdmin() && (
             existing().actorEmail == callerEmail() ||
@@ -1256,7 +1309,7 @@ service cloud.firestore {
       );
 
       allow list: if isVerifiedSignedIn() && (
-        isBootstrapAdmin() ||
+        isOwner() ||
         (
           isActiveHierarchyAdmin() && (
             existing().actorEmail == callerEmail() ||
@@ -1329,14 +1382,14 @@ service cloud.firestore {
       allow get: if isVerifiedSignedIn() && isValidId(adminId) && (
         request.auth.uid == adminId || isAdmin()
       );
-      allow list: if isBootstrapAdmin();
+      allow list: if isOwner();
       allow create: if isVerifiedSignedIn() &&
         isValidId(adminId) &&
         isValidAdminUser(incoming(), adminId) &&
         incoming().createdAt == request.time &&
-        isBootstrapAdmin();
+        isOwner();
       allow update: if false;
-      allow delete: if isVerifiedSignedIn() && isValidId(adminId) && isBootstrapAdmin();
+      allow delete: if isVerifiedSignedIn() && isValidId(adminId) && isOwner();
     }
 
     // =========================================================================

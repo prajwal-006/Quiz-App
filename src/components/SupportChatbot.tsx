@@ -18,6 +18,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  ShieldCheck,
   Sparkles,
   Square,
   X,
@@ -25,6 +26,12 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { DEFAULT_CHATBOT_FAQS, DEFAULT_SITE_SETTINGS } from '../data/seedPlatform';
 import { getFullExamPathLabel } from '../lib/examTree';
+import {
+  hasAcknowledgedMicPrePrompt,
+  markMicPrePromptAcknowledged,
+  queryMicrophoneState,
+  type PermissionRuntimeState,
+} from '../lib/permissionsManager';
 import {
   getDaysRemaining,
   hasActivePass,
@@ -34,6 +41,7 @@ import {
   type SiteSettings,
   type UserProfile,
 } from '../types/platform';
+import { PermissionPromptModal } from './PermissionPromptModal';
 
 interface SupportChatbotProps {
   siteSettings: SiteSettings;
@@ -42,6 +50,7 @@ interface SupportChatbotProps {
   tests: MockTest[];
   user: User | null;
   profile: UserProfile | null;
+  onOpenPermissions?: () => void;
 }
 
 interface ChatMessage {
@@ -241,6 +250,7 @@ export function SupportChatbot({
   tests,
   user,
   profile,
+  onOpenPermissions,
 }: SupportChatbotProps) {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -253,6 +263,8 @@ export function SupportChatbot({
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [micPromptOpen, setMicPromptOpen] = useState(false);
+  const [micRuntimeState, setMicRuntimeState] = useState<PermissionRuntimeState>('prompt');
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -273,6 +285,8 @@ export function SupportChatbot({
   messagesRef.current = messages;
 
   const enabled = siteSettings.chatbotEnabled !== false;
+  const voiceInputEnabled = siteSettings.voiceInputEnabled !== false;
+  const requireMicPrePrompt = siteSettings.requireMicPrePrompt !== false;
   const siteTitle = siteSettings.siteTitle?.trim() || DEFAULT_SITE_SETTINGS.siteTitle || 'ScoreVault';
   const domain = siteSettings.domain?.trim() || DEFAULT_SITE_SETTINGS.domain || 'scorevault.in';
   const supportPhone =
@@ -571,14 +585,8 @@ export function SupportChatbot({
     }
   };
 
-  // Activate Mic: real-time Web Speech API with automatic Gemini Speech-to-Text fallback
-  const handleToggleVoice = () => {
-    if (voiceStatus === 'transcribing') return;
-    if (voiceStatus === 'listening' || voiceStatus === 'recording') {
-      stopActiveVoiceCapture();
-      return;
-    }
-
+  // Start real-time Web Speech API capture (with Gemini STT fallback)
+  const beginVoiceCapture = () => {
     discardVoiceOutputRef.current = false;
     setVoiceError(null);
     clearPendingFollowUp();
@@ -662,6 +670,39 @@ export function SupportChatbot({
       preferRecorderFallbackRef.current = true;
       void startAudioRecorderFallback();
     }
+  };
+
+  // Contextual Just-In-Time Mic Gate: explain why before triggering native browser popup
+  const handleToggleVoice = async () => {
+    if (!voiceInputEnabled || voiceStatus === 'transcribing') return;
+    if (voiceStatus === 'listening' || voiceStatus === 'recording') {
+      stopActiveVoiceCapture();
+      return;
+    }
+
+    const state = await queryMicrophoneState();
+    setMicRuntimeState(state);
+
+    if (state === 'unsupported') {
+      setVoiceError('Microphone voice input is not supported in this browser.');
+      return;
+    }
+    if (state === 'denied') {
+      setMicPromptOpen(true);
+      return;
+    }
+    if (state === 'prompt' && requireMicPrePrompt && !hasAcknowledgedMicPrePrompt()) {
+      setMicPromptOpen(true);
+      return;
+    }
+
+    beginVoiceCapture();
+  };
+
+  const handleConfirmMicPrePrompt = () => {
+    markMicPrePromptAcknowledged();
+    setMicPromptOpen(false);
+    beginVoiceCapture();
   };
 
   const stopStreaming = () => {
@@ -1040,6 +1081,17 @@ export function SupportChatbot({
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
+                {onOpenPermissions && (
+                  <button
+                    type="button"
+                    onClick={onOpenPermissions}
+                    title="Device permissions"
+                    aria-label="Manage device permissions"
+                    className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setExpanded((e) => !e)}
@@ -1434,35 +1486,37 @@ export function SupportChatbot({
                   className="flex-1 min-w-0 max-h-24 px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#1D4ED8] resize-none leading-snug"
                 />
 
-                {/* Always-Available Speech-to-Text Mic Button */}
-                <button
-                  type="button"
-                  onClick={handleToggleVoice}
-                  disabled={isStreaming || voiceStatus === 'transcribing'}
-                  title={
-                    isVoiceActive
-                      ? 'Stop voice input'
-                      : voiceStatus === 'transcribing'
-                      ? 'Converting speech to text...'
-                      : 'Speak to type (Speech-to-Text)'
-                  }
-                  className={`p-2.5 rounded-xl border transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
-                    isVoiceActive
-                      ? 'bg-red-50 border-red-300 text-[#DC2626] ring-2 ring-red-200'
-                      : voiceStatus === 'transcribing'
-                      ? 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
-                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-[#1D4ED8] hover:border-blue-200'
-                  }`}
-                  aria-label={isVoiceActive ? 'Stop voice input' : 'Start speech to text'}
-                >
-                  {voiceStatus === 'transcribing' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : isVoiceActive ? (
-                    <MicOff className="w-4 h-4" />
-                  ) : (
-                    <Mic className="w-4 h-4" />
-                  )}
-                </button>
+                {/* Contextual Speech-to-Text Mic Button (Just-In-Time Permission) */}
+                {voiceInputEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleVoice()}
+                    disabled={isStreaming || voiceStatus === 'transcribing'}
+                    title={
+                      isVoiceActive
+                        ? 'Stop voice input'
+                        : voiceStatus === 'transcribing'
+                        ? 'Converting speech to text...'
+                        : 'Speak to type (Speech-to-Text)'
+                    }
+                    className={`p-2.5 rounded-xl border transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+                      isVoiceActive
+                        ? 'bg-red-50 border-red-300 text-[#DC2626] ring-2 ring-red-200'
+                        : voiceStatus === 'transcribing'
+                        ? 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
+                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-[#1D4ED8] hover:border-blue-200'
+                    }`}
+                    aria-label={isVoiceActive ? 'Stop voice input' : 'Start speech to text'}
+                  >
+                    {voiceStatus === 'transcribing' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : isVoiceActive ? (
+                      <MicOff className="w-4 h-4" />
+                    ) : (
+                      <Mic className="w-4 h-4" />
+                    )}
+                  </button>
+                )}
 
                 {isStreaming ? (
                   <button
@@ -1510,6 +1564,14 @@ export function SupportChatbot({
           </>
         )}
       </button>
+      {/* Contextual Just-In-Time Microphone Permission Pre-Prompt */}
+      <PermissionPromptModal
+        open={micPromptOpen}
+        micState={micRuntimeState}
+        onAllow={handleConfirmMicPrePrompt}
+        onClose={() => setMicPromptOpen(false)}
+        onOpenCenter={onOpenPermissions}
+      />
     </div>
   );
 }

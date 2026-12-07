@@ -18,13 +18,15 @@ import {
   Sparkles,
   Tag,
   Ticket,
+  Trophy,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import type {
-  AdminAccessContext,
+import {
+  getGovernanceTierMeta,
+  type AdminAccessContext,
   AdminAuditLog,
   AdminHierarchyMember,
   AdminPermission,
@@ -47,6 +49,7 @@ import { AdminChatbotTab } from './admin/AdminChatbotTab';
 import { AdminCommentsTab } from './admin/AdminCommentsTab';
 import { AdminCouponsTab } from './admin/AdminCouponsTab';
 import { AdminCurriculumTab } from './admin/AdminCurriculumTab';
+import { AdminGamificationTab } from './admin/AdminGamificationTab';
 import { AdminHierarchyTab } from './admin/AdminHierarchyTab';
 import { AdminOverviewTab } from './admin/AdminOverviewTab';
 import { AdminPassPlansTab } from './admin/AdminPassPlansTab';
@@ -68,6 +71,7 @@ type AdminTabId =
   | 'chatbot'
   | 'users'
   | 'hierarchy'
+  | 'gamification'
   | 'appearance';
 
 type AdminWorkspaceId =
@@ -263,16 +267,24 @@ const ADMIN_WORKSPACES: WorkspaceDef[] = [
   {
     id: 'settings',
     title: 'Site Settings',
-    subtitle: 'Branding & daily dose',
+    subtitle: 'Gamification, branding & perms',
     icon: Palette,
     tabs: [
       {
+        id: 'gamification',
+        label: 'Journey Track & Gamification',
+        shortLabel: 'Journey Track',
+        icon: Trophy,
+        requiredPerms: ['manage_gamification'],
+        keywords: 'gamification track level points cruiser rocket mover stages',
+      },
+      {
         id: 'appearance',
-        label: 'Site & Daily Dose',
-        shortLabel: 'Site & Daily Dose',
+        label: 'Site, Daily Dose & Permissions',
+        shortLabel: 'Site & Permissions',
         icon: Palette,
         requiredPerms: ['manage_appearance'],
-        keywords: 'hero tagline branding daily dose appearance',
+        keywords: 'hero tagline branding daily dose appearance permissions microphone',
       },
     ],
   },
@@ -451,33 +463,39 @@ export function AdminControlPanel({
         className="hidden lg:flex lg:flex-col w-68 shrink-0 bg-[#161E35] text-slate-200 border-r border-slate-800/80 sticky top-16 h-[calc(100vh-4rem)] z-20"
         aria-label="Fixed admin console navigation"
       >
-        {/* Role & Authority Identity Block (Visible ONLY to Admin / Sub-Admins) */}
-        <div className="px-5 py-4 border-b border-white/10 space-y-3 shrink-0">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 text-xs font-bold text-white tracking-tight">
-              {adminAccess.isRootOwner ? (
-                <Crown className="w-4 h-4 text-amber-400 shrink-0" />
-              ) : (
-                <ShieldCheck className="w-4 h-4 text-indigo-300 shrink-0" />
-              )}
-              {adminAccess.isRootOwner ? 'Administrator' : 'Sub-Administrator'}
-            </span>
-            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-md bg-white/10 text-indigo-200 tabular-nums">
-              L{adminAccess.level}
-            </span>
-          </div>
+        {/* Role & Authority Identity Block (Visible ONLY to Owners & Admin Tiers) */}
+        {(() => {
+          const tierMeta = getGovernanceTierMeta(
+            adminAccess.isRootOwner ? 0 : adminAccess.level,
+            Boolean(adminAccess.isPrimaryFounder)
+          );
+          return (
+            <div className="px-5 py-4 border-b border-white/10 space-y-3 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 text-xs font-bold text-white tracking-tight">
+                  {adminAccess.isRootOwner || adminAccess.level === 0 ? (
+                    <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4 text-indigo-300 shrink-0" />
+                  )}
+                  {tierMeta.shortBadge}
+                </span>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white/10 text-indigo-200 truncate max-w-[110px]">
+                  {tierMeta.tierLabel}
+                </span>
+              </div>
 
-          <div className="space-y-0.5">
-            <p className="text-xs font-semibold text-slate-100 truncate">
-              {adminAccess.roleTitle || (adminAccess.isRootOwner ? 'Root Owner' : 'Sub-Admin')}
-            </p>
-            <p className="text-[11px] font-mono text-slate-400 truncate">{adminAccess.email}</p>
-            {!adminAccess.isRootOwner && adminAccess.parentEmail && (
-              <p className="text-[11px] text-slate-400 truncate">
-                Reports to: {adminAccess.parentEmail}
-              </p>
-            )}
-          </div>
+              <div className="space-y-0.5">
+                <p className="text-xs font-semibold text-slate-100 truncate">
+                  {adminAccess.roleTitle || tierMeta.uniqueName}
+                </p>
+                <p className="text-[11px] font-mono text-slate-400 truncate">{adminAccess.email}</p>
+                {!adminAccess.isRootOwner && adminAccess.parentEmail && (
+                  <p className="text-[11px] text-slate-400 truncate">
+                    Reports to: {adminAccess.parentEmail}
+                  </p>
+                )}
+              </div>
 
           {/* Instant Tool Finder */}
           <div className="relative">
@@ -501,6 +519,8 @@ export function AdminControlPanel({
             )}
           </div>
         </div>
+          );
+        })()}
 
         {/* Clean 6-Workspace Navigation (or Instant Search Results) */}
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5">
@@ -615,8 +635,14 @@ export function AdminControlPanel({
       <div className="lg:hidden sticky top-16 z-20 w-full bg-[#161E35] text-white border-b border-slate-800">
         <div className="px-4 py-2.5 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] font-mono text-indigo-300 truncate">
-              L{adminAccess.level} · {adminAccess.roleTitle || 'Administrator'}
+            <p className="text-[11px] font-semibold text-indigo-300 truncate">
+              {
+                getGovernanceTierMeta(
+                  adminAccess.isRootOwner ? 0 : adminAccess.level,
+                  Boolean(adminAccess.isPrimaryFounder)
+                ).shortBadge
+              }{' '}
+              · {adminAccess.roleTitle || 'Administrator'}
             </p>
             <p className="text-xs font-semibold text-white truncate">
               {activeWorkspace?.title}
@@ -860,6 +886,14 @@ export function AdminControlPanel({
 
               {activeTab === 'chatbot' && (
                 <AdminChatbotTab siteSettings={siteSettings} onNotify={notify} />
+              )}
+
+              {activeTab === 'gamification' && (
+                <AdminGamificationTab
+                  siteSettings={siteSettings}
+                  isOwner={adminAccess.isRootOwner || adminAccess.level === 0}
+                  onNotify={notify}
+                />
               )}
 
               {activeTab === 'appearance' && (
