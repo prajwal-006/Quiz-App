@@ -93,18 +93,18 @@ export function resolveGamificationConfig(
 }
 
 const RANK_TITLES = [
-  'Starter',
   'Aspirant',
-  'Challenger',
-  'Tactician',
   'Contender',
-  'Scholar',
+  'Tactician',
+  'Analyst',
   'Strategist',
+  'Ranker',
   'Merit Ranker',
   'Officer Track',
   'Grandmaster',
-  'Apex Legend',
-  'Vault Champion',
+  'Topper',
+  'Apex Topper',
+  'Vault Legend',
 ];
 
 export function getLevelTitle(level: number): string {
@@ -136,6 +136,9 @@ export interface GamificationProfile {
   passedStageNumbers: number[];
   completedStageNumbers: number[];
   currentStreakDays: number;
+  streakShields: number;
+  dailyQuestionsSolved: number;
+  dailyQuestionTarget: number;
   testsCompleted: number;
   uniqueTestsCleared: number;
   totalCorrectAnswers: number;
@@ -201,6 +204,7 @@ export function estimateTestRewardXp(
   test: MockTest,
   siteSettings?: Partial<SiteSettings> | null
 ): number {
+  if (typeof test.xpReward === 'number' && test.xpReward > 0) return test.xpReward;
   const cfg = resolveGamificationConfig(siteSettings);
   const qCount = Math.max(5, test.questionCount || 15);
   return cfg.pointsPerTestCompletion + Math.round(qCount * cfg.pointsPerCorrectAnswer * 0.65);
@@ -248,7 +252,15 @@ export function computeGamificationProfile(
   const streakBonusXp = streakDays > 1 ? streakDays * 15 : 0;
   const totalXp = attemptsXp + streakBonusXp;
 
-  // Sort attempts oldest -> newest so stage progression maps chronologically to track milestones
+  const todayKey = toDayKey(new Date());
+  const dailyQuestionsSolved = attempts.reduce((sum, a) => {
+    const dt = a.completedAt?.toDate?.();
+    if (!dt || toDayKey(dt) !== todayKey) return sum;
+    return sum + (Number(a.correctCount) || 0) + (Number(a.incorrectCount) || 0);
+  }, 0);
+  const dailyQuestionTarget = 15;
+  const streakShields = Math.min(3, 1 + Math.floor(streakDays / 7));
+
   const chronological = [...attempts].sort((a, b) => {
     const aMs = a.completedAt?.toMillis?.() ?? 0;
     const bMs = b.completedAt?.toMillis?.() ?? 0;
@@ -275,10 +287,7 @@ export function computeGamificationProfile(
     stageCursor = Math.min(cfg.totalTrackLevels, stageCursor + 1);
   }
 
-  // Track stage is where the learner's mover currently sits (1..totalTrackLevels)
   const trackStage = Math.max(1, Math.min(cfg.totalTrackLevels, stageCursor));
-
-  // Combine XP level & track stage so completing a test visibly increases both points and level
   const xpLevel = Math.floor(totalXp / cfg.pointsPerLevel) + 1;
   const level = Math.min(cfg.totalTrackLevels, Math.max(trackStage, xpLevel));
   const currentLevelFloorXp = Math.max(0, (xpLevel - 1) * cfg.pointsPerLevel);
@@ -299,42 +308,46 @@ export function computeGamificationProfile(
         )
       : 0;
   const hasHighAccuracy = attempts.some((a) => (Number(a.accuracyPct) || 0) >= 85);
+  const hasSpeedDemon = attempts.some((a) => {
+    const answered = (Number(a.correctCount) || 0) + (Number(a.incorrectCount) || 0);
+    return answered >= 5 && (Number(a.durationSeconds) || 9999) / answered <= 35;
+  });
   const hasTopPercentile = attempts.some((a) => (Number(a.percentile) || 0) >= 90);
 
   const badges: MilestoneBadge[] = [
     {
       id: 'first_victory',
       title: 'First Step',
-      requirement: 'Complete your 1st mock test',
+      requirement: 'Complete your 1st mock or sprint',
       unlocked: attempts.length >= 1,
       iconKey: 'flag',
     },
     {
-      id: 'hat_trick',
-      title: 'Momentum Builder',
-      requirement: 'Finish 3 mock tests',
-      unlocked: attempts.length >= 3,
-      iconKey: 'zap',
-    },
-    {
-      id: 'streak_3',
-      title: '3-Day Streak',
-      requirement: 'Practice 3 days in a row',
-      unlocked: streakDays >= 3,
+      id: 'streak_7',
+      title: '7-Day Streak',
+      requirement: 'Practice 7 consecutive days',
+      unlocked: streakDays >= 7,
       iconKey: 'flame',
     },
     {
-      id: 'accuracy_ace',
-      title: 'Accuracy Ace',
-      requirement: 'Score 85%+ accuracy in a test',
+      id: 'accuracy_sniper',
+      title: 'Accuracy Sniper',
+      requirement: 'Achieve 85%+ accuracy in a test',
       unlocked: hasHighAccuracy,
       iconKey: 'target',
     },
     {
-      id: 'centurion',
-      title: 'Centurion',
-      requirement: 'Solve 100+ questions correctly',
-      unlocked: totalCorrect >= 100,
+      id: 'speed_demon',
+      title: 'Speed Demon',
+      requirement: 'Average under 35s/question in a test',
+      unlocked: hasSpeedDemon,
+      iconKey: 'zap',
+    },
+    {
+      id: 'pyq_conqueror',
+      title: 'PYQ Conqueror',
+      requirement: 'Solve 50+ questions correctly',
+      unlocked: totalCorrect >= 50,
       iconKey: 'award',
     },
     {
@@ -362,6 +375,9 @@ export function computeGamificationProfile(
     passedStageNumbers,
     completedStageNumbers,
     currentStreakDays: streakDays,
+    streakShields,
+    dailyQuestionsSolved,
+    dailyQuestionTarget,
     testsCompleted: attempts.length,
     uniqueTestsCleared: uniqueTests,
     totalCorrectAnswers: totalCorrect,

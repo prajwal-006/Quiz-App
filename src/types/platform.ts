@@ -36,23 +36,55 @@ export const LIMITS = {
   explanationMax: 2000,
 } as const;
 
-export type ExamCategory = 'upsc_psc' | 'banking' | 'ssc' | 'defence' | 'other';
+export type ExamCategory =
+  | 'banking'
+  | 'ssc'
+  | 'upsc_psc'
+  | 'capf_ac'
+  | 'state_psc'
+  | 'railways_insurance'
+  | 'defence'
+  | 'other';
+
+export const PRIMARY_EXAM_CATEGORIES: ExamCategory[] = [
+  'banking',
+  'ssc',
+  'upsc_psc',
+  'capf_ac',
+  'state_psc',
+  'railways_insurance',
+];
+
 export const ALL_EXAM_CATEGORIES: ExamCategory[] = [
   'banking',
   'ssc',
   'upsc_psc',
+  'capf_ac',
+  'state_psc',
+  'railways_insurance',
   'defence',
   'other',
 ];
+
 export const EXAM_CATEGORY_LABELS: Record<ExamCategory, string> = {
-  banking: 'Banking Exams',
-  ssc: 'SSC Exams',
-  upsc_psc: 'UPSC & State PSC',
+  banking: 'Bank Exam',
+  ssc: 'SSC',
+  upsc_psc: 'UPSC CSE',
+  capf_ac: 'CAPF AC',
+  state_psc: 'State PSCs',
+  railways_insurance: 'Railways & Insurance',
   defence: 'Defence Exams',
   other: 'Other Competitive Exams',
 };
+
 export type ExamNodeType = 'category' | 'organization' | 'exam';
-export type TestType = 'full' | 'sectional' | 'subject' | 'pyp';
+export type TestType = 'full' | 'sectional' | 'subject' | 'pyp' | 'gamified_sprint';
+export type QuestionType =
+  | 'single_mcq'
+  | 'multi_statement'
+  | 'pair_matching'
+  | 'assertion_reason'
+  | 'passage_set';
 export type ExamMode = 'timed' | 'practice';
 export type PaymentProvider = 'razorpay' | 'demo' | 'free_coupon' | 'admin_grant';
 
@@ -385,10 +417,13 @@ export interface Exam {
   nodeType?: ExamNodeType; // 'category' -> 'organization' -> 'exam'
   name: string;
   shortCode: string;
+  slug?: string;
+  icon?: string;
   description: string;
   badgeText: string;
   coverKey: string;
   category?: ExamCategory;
+  defaultMarking?: { positive: number; negative: number };
   isActive: boolean;
   sortOrder: number;
   createdAt?: Timestamp;
@@ -436,6 +471,8 @@ export interface MockTest {
   freePreviewCount?: number; // 0 = full lock unless isFreeSample; N > 0 = first N questions free, rest locked until payment
   isDailyDose?: boolean;
   isPublished: boolean;
+  allowSectionSwitching?: boolean; // false = IBPS/SBI strict sectional lock, true = UPSC/SSC free switching
+  xpReward?: number;
   expectedCutoff?: number;
   sectionalTimers?: SectionTimerConfig[];
   benchmarkAvgScore: number;
@@ -450,10 +487,17 @@ export interface TestQuestion {
   examId: string;
   subjectId: string;
   topic: string;
+  questionType?: QuestionType;
+  passageOrSetData?: string;
+  statements?: string[];
   prompt: string;
   options: [string, string, string, string];
   correctIndex: number;
   explanation: string;
+  shortcutTip?: string;
+  difficulty?: 1 | 2 | 3;
+  pyqTag?: string;
+  status?: 'draft' | 'approved';
   orderIndex: number;
   isFreeSample: boolean;
   isPublished: boolean;
@@ -464,8 +508,21 @@ export interface TestQuestion {
 export interface SanitizedQuestion {
   id: string;
   topic: string;
+  questionType?: QuestionType;
+  passageOrSetData?: string;
+  statements?: string[];
   prompt: string;
   options: [string, string, string, string];
+  difficulty?: 1 | 2 | 3;
+  pyqTag?: string;
+}
+
+export interface UserLastSessionState {
+  lastVisitedRoute: string;
+  activeExamId?: string;
+  inProgressAttemptId?: string;
+  activeTestTitle?: string;
+  lastActiveAt: number;
 }
 
 export interface UserProfile {
@@ -490,6 +547,15 @@ export interface UserProfile {
   referralCode?: string;
   walletEarnedInr?: number;
   walletSpentInr?: number;
+  xp?: number;
+  level?: number;
+  currentStreakDays?: number;
+  longestStreakDays?: number;
+  lastActiveDate?: string;
+  streakShields?: number;
+  badges?: string[];
+  dailyQuestProgress?: { date: string; solved: number; target: number };
+  lastSessionState?: UserLastSessionState;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -565,13 +631,40 @@ export interface TimeTrapItem {
 export interface GradedSolution {
   id: string;
   topic: string;
+  questionType?: QuestionType;
+  passageOrSetData?: string;
+  statements?: string[];
   prompt: string;
   options: [string, string, string, string];
   selectedOption: number | null;
   correctIndex: number;
   explanation: string;
+  shortcutTip?: string;
+  difficulty?: 1 | 2 | 3;
+  pyqTag?: string;
   outcome: 'correct' | 'incorrect' | 'skipped';
   timeSpentSeconds: number;
+}
+
+export interface SectionBreakdownItem {
+  section: string;
+  total: number;
+  attempted: number;
+  correct: number;
+  incorrect: number;
+  skipped: number;
+  score: number;
+  maxScore: number;
+  accuracyPct: number;
+  avgTimeSeconds: number;
+}
+
+export interface BehavioralQuadrants {
+  fastAccurate: number;
+  slowAccurate: number;
+  fastWrong: number;
+  slowWrong: number;
+  thresholdSeconds: number;
 }
 
 export interface GradedResult {
@@ -600,16 +693,24 @@ export interface GradedResult {
   usesLiveBenchmarks: boolean;
   topicPerformance: TopicMetric[];
   weakAreas: WeakAreaItem[];
+  sectionBreakdown?: SectionBreakdownItem[];
+  behavioralQuadrants?: BehavioralQuadrants;
   solutions: GradedSolution[];
 }
 
 export interface GeneratedDraftQuestion {
   topic: string;
+  questionType?: QuestionType;
+  passageOrSetData?: string;
+  statements?: string[];
   questionStyle?: string;
   prompt: string;
   options: [string, string, string, string];
   correctIndex: number;
   explanation: string;
+  shortcutTip?: string;
+  difficulty?: 1 | 2 | 3;
+  pyqTag?: string;
 }
 
 export type LegalSectionId = 'terms' | 'privacy' | 'refund' | 'grievance' | 'disclaimer';
@@ -646,6 +747,7 @@ export type AppRoute =
   | { view: 'legal'; section?: LegalSectionId }
   | { view: 'admin' }
   | { view: 'runner'; testId: string; mode: ExamMode; focusWrongOnly?: boolean }
+  | { view: 'blitz'; testId: string; customQuestions?: TestQuestion[]; customTitle?: string }
   | { view: 'analysis'; testId: string };
 
 export function hasActivePass(profile: UserProfile | null): boolean {
@@ -683,9 +785,12 @@ export function resolveExamCategory(
     guard += 1;
   }
   const text = `${exam.name} ${exam.shortCode} ${exam.badgeText}`.toLowerCase();
-  if (/bank|sbi|ibps|rbi|rrb|nabard|clerk|po\b/.test(text)) return 'banking';
-  if (/ssc|cgl|chsl|mts|cpo|gd/.test(text)) return 'ssc';
-  if (/upsc|psc|ias|pcs|civil/.test(text)) return 'upsc_psc';
+  if (/bank|sbi|ibps|rbi|nabard|clerk|po\b/.test(text)) return 'banking';
+  if (/ssc|cgl|chsl|mts|cpo|gd|steno/.test(text)) return 'ssc';
+  if (/capf|assistant commandant/.test(text)) return 'capf_ac';
+  if (/uppcs|bpsc|mpsc|ras|kpsc|tnpsc|wbcs|state psc/.test(text)) return 'state_psc';
+  if (/railway|rrb ntpc|rrb alp|group d|lic|niacl|insurance/.test(text)) return 'railways_insurance';
+  if (/upsc|ias|civil|cse/.test(text)) return 'upsc_psc';
   if (/nda|cds|afcat|defence|army|navy|airforce/.test(text)) return 'defence';
   return 'other';
 }

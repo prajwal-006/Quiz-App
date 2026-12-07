@@ -194,8 +194,8 @@ service cloud.firestore {
 
     function isValidAllowedCategories(list) {
       return list is list &&
-        list.size() <= 5 &&
-        list.hasOnly(['upsc_psc', 'banking', 'ssc', 'defence', 'other']);
+        list.size() <= 8 &&
+        list.hasOnly(['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']);
     }
 
     function isValidPassPlan(data, planId) {
@@ -228,18 +228,21 @@ service cloud.firestore {
           'coverKey', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'parentId', 'nodeType', 'name', 'shortCode', 'description', 'badgeText',
-          'coverKey', 'category', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'
+          'id', 'parentId', 'nodeType', 'name', 'shortCode', 'slug', 'icon', 'description', 'badgeText',
+          'coverKey', 'category', 'defaultMarking', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id == examId && isValidId(data.id) &&
         (!('parentId' in data) || (data.parentId is string && (data.parentId == '' || (isValidId(data.parentId) && data.parentId != examId)))) &&
         (!('nodeType' in data) || data.nodeType in ['category', 'organization', 'exam']) &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
         data.shortCode is string && data.shortCode.size() >= 2 && data.shortCode.size() <= 24 &&
+        (!('slug' in data) || (data.slug is string && data.slug.size() <= 100)) &&
+        (!('icon' in data) || (data.icon is string && data.icon.size() <= 40)) &&
         data.description is string && data.description.size() >= 5 && data.description.size() <= 360 &&
         data.badgeText is string && data.badgeText.size() <= 40 &&
         data.coverKey is string && data.coverKey.size() >= 1 && data.coverKey.size() <= 100 &&
-        (!('category' in data) || data.category in ['upsc_psc', 'banking', 'ssc', 'defence', 'other']) &&
+        (!('category' in data) || data.category in ['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']) &&
+        (!('defaultMarking' in data) || (data.defaultMarking is map && data.defaultMarking.keys().hasOnly(['positive', 'negative']))) &&
         data.isActive is bool &&
         data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
         data.createdAt is timestamp &&
@@ -273,6 +276,7 @@ service cloud.firestore {
           'id', 'examId', 'subjectId', 'title', 'description', 'testType',
           'sectionLabel', 'topicLabel', 'durationMinutes', 'positiveMarks', 'negativeMarks',
           'questionCount', 'isFreeSample', 'freePreviewCount', 'isDailyDose', 'isPublished',
+          'allowSectionSwitching', 'xpReward',
           'expectedCutoff', 'sectionalTimers',
           'benchmarkAvgScore', 'benchmarkTopperScore', 'createdAt', 'updatedAt'
         ]) &&
@@ -281,7 +285,7 @@ service cloud.firestore {
         data.subjectId is string && data.subjectId.size() <= 128 &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
         data.description is string && data.description.size() >= 5 && data.description.size() <= 400 &&
-        data.testType in ['full', 'sectional', 'subject', 'pyp'] &&
+        data.testType in ['full', 'sectional', 'subject', 'pyp', 'gamified_sprint'] &&
         data.sectionLabel is string && data.sectionLabel.size() <= 80 &&
         (!('topicLabel' in data) || (data.topicLabel is string && data.topicLabel.size() <= 100)) &&
         data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 360 &&
@@ -292,6 +296,8 @@ service cloud.firestore {
         (!('freePreviewCount' in data) || (data.freePreviewCount is int && data.freePreviewCount >= 0 && data.freePreviewCount <= 2000)) &&
         (!('isDailyDose' in data) || data.isDailyDose is bool) &&
         data.isPublished is bool &&
+        (!('allowSectionSwitching' in data) || data.allowSectionSwitching is bool) &&
+        (!('xpReward' in data) || (data.xpReward is int && data.xpReward >= 0 && data.xpReward <= 5000)) &&
         (!('expectedCutoff' in data) || (data.expectedCutoff is number && data.expectedCutoff >= 0 && data.expectedCutoff <= 10000)) &&
         (!('sectionalTimers' in data) || (data.sectionalTimers is list && data.sectionalTimers.size() <= 12)) &&
         data.benchmarkAvgScore is number && data.benchmarkAvgScore >= 0 && data.benchmarkAvgScore <= 10000 &&
@@ -316,19 +322,28 @@ service cloud.firestore {
           'isFreeSample', 'isPublished', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'testId', 'examId', 'subjectId', 'topic', 'prompt',
-          'options', 'correctIndex', 'explanation', 'orderIndex',
-          'isFreeSample', 'isPublished', 'createdAt', 'updatedAt'
+          'id', 'testId', 'examId', 'subjectId', 'topic',
+          'questionType', 'passageOrSetData', 'statements',
+          'prompt', 'options', 'correctIndex', 'explanation',
+          'shortcutTip', 'difficulty', 'pyqTag', 'status',
+          'orderIndex', 'isFreeSample', 'isPublished', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id == questionId && isValidId(data.id) &&
         data.testId is string && data.testId == testId && isValidId(data.testId) &&
         data.examId is string && isValidId(data.examId) &&
         data.subjectId is string && data.subjectId.size() <= 128 &&
         data.topic is string && data.topic.size() >= 2 && data.topic.size() <= 80 &&
+        (!('questionType' in data) || data.questionType in ['single_mcq', 'multi_statement', 'pair_matching', 'assertion_reason', 'passage_set']) &&
+        (!('passageOrSetData' in data) || (data.passageOrSetData is string && data.passageOrSetData.size() <= 4000)) &&
+        (!('statements' in data) || (data.statements is list && data.statements.size() <= 8)) &&
         data.prompt is string && data.prompt.size() >= 5 && data.prompt.size() <= 2000 &&
         isValidQuestionOptions(data.options) &&
         data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3 &&
         data.explanation is string && data.explanation.size() >= 5 && data.explanation.size() <= 2000 &&
+        (!('shortcutTip' in data) || (data.shortcutTip is string && data.shortcutTip.size() <= 600)) &&
+        (!('difficulty' in data) || (data.difficulty is int && data.difficulty >= 1 && data.difficulty <= 3)) &&
+        (!('pyqTag' in data) || (data.pyqTag is string && data.pyqTag.size() <= 80)) &&
+        (!('status' in data) || data.status in ['draft', 'approved']) &&
         data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 2000 &&
         data.isFreeSample is bool &&
         data.isPublished is bool &&
@@ -346,7 +361,10 @@ service cloud.firestore {
           'state', 'city', 'targetExam', 'qualification', 'registrationCompleted',
           'notes', 'activePassPlanId', 'activePassName', 'validUntil', 'lastPassId',
           'enrolledCategories', 'hasAllAccessPass',
-          'referralCode', 'walletEarnedInr', 'walletSpentInr', 'createdAt', 'updatedAt'
+          'referralCode', 'walletEarnedInr', 'walletSpentInr',
+          'xp', 'level', 'currentStreakDays', 'longestStreakDays', 'lastActiveDate',
+          'streakShields', 'badges', 'dailyQuestProgress', 'lastSessionState',
+          'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid == userId && isValidId(data.uid) &&
         data.email is string && (data.email == '' || (data.email.size() >= 3 && data.email.size() <= 200)) &&
@@ -357,7 +375,7 @@ service cloud.firestore {
         (!('authMethod' in data) || data.authMethod in ['google', 'phone', 'email']) &&
         (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
         (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
-        (!('targetExam' in data) || data.targetExam in ['upsc_psc', 'banking', 'ssc', 'defence', 'other']) &&
+        (!('targetExam' in data) || data.targetExam in ['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']) &&
         (!('qualification' in data) || (data.qualification is string && data.qualification.size() <= 80)) &&
         (!('registrationCompleted' in data) || data.registrationCompleted is bool) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
@@ -366,6 +384,15 @@ service cloud.firestore {
         (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 32)) &&
         (!('walletEarnedInr' in data) || (data.walletEarnedInr is int && data.walletEarnedInr >= 0 && data.walletEarnedInr <= 1000000)) &&
         (!('walletSpentInr' in data) || (data.walletSpentInr is int && data.walletSpentInr >= 0 && data.walletSpentInr <= 1000000)) &&
+        (!('xp' in data) || (data.xp is int && data.xp >= 0 && data.xp <= 10000000)) &&
+        (!('level' in data) || (data.level is int && data.level >= 1 && data.level <= 100)) &&
+        (!('currentStreakDays' in data) || (data.currentStreakDays is int && data.currentStreakDays >= 0 && data.currentStreakDays <= 3650)) &&
+        (!('longestStreakDays' in data) || (data.longestStreakDays is int && data.longestStreakDays >= 0 && data.longestStreakDays <= 3650)) &&
+        (!('lastActiveDate' in data) || (data.lastActiveDate is string && data.lastActiveDate.size() <= 32)) &&
+        (!('streakShields' in data) || (data.streakShields is int && data.streakShields >= 0 && data.streakShields <= 10)) &&
+        (!('badges' in data) || (data.badges is list && data.badges.size() <= 30)) &&
+        (!('dailyQuestProgress' in data) || (data.dailyQuestProgress is map && data.dailyQuestProgress.keys().hasOnly(['date', 'solved', 'target']))) &&
+        (!('lastSessionState' in data) || (data.lastSessionState is map && data.lastSessionState.keys().hasOnly(['lastVisitedRoute', 'activeExamId', 'inProgressAttemptId', 'activeTestTitle', 'lastActiveAt']))) &&
         data.activePassPlanId is string && data.activePassPlanId.size() <= 128 &&
         data.activePassName is string && data.activePassName.size() <= 100 &&
         (data.validUntil == null || data.validUntil is timestamp) &&
@@ -713,8 +740,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'parentId', 'nodeType', 'name', 'shortCode', 'description', 'badgeText',
-          'coverKey', 'category', 'isActive', 'sortOrder', 'updatedAt'
+          'parentId', 'nodeType', 'name', 'shortCode', 'slug', 'icon', 'description', 'badgeText',
+          'coverKey', 'category', 'defaultMarking', 'isActive', 'sortOrder', 'updatedAt'
         ]) &&
         hasAdminPerm('manage_curriculum');
       allow delete: if isVerifiedSignedIn() && isValidId(examId) && hasAdminPerm('manage_curriculum');
@@ -779,6 +806,7 @@ service cloud.firestore {
               'examId', 'subjectId', 'title', 'description', 'testType',
               'sectionLabel', 'topicLabel', 'durationMinutes', 'positiveMarks', 'negativeMarks',
               'questionCount', 'isFreeSample', 'freePreviewCount', 'isDailyDose', 'isPublished',
+              'allowSectionSwitching', 'xpReward',
               'expectedCutoff', 'sectionalTimers',
               'benchmarkAvgScore', 'benchmarkTopperScore', 'updatedAt'
             ]) &&
@@ -829,9 +857,9 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'examId', 'subjectId', 'topic', 'prompt', 'options',
-            'correctIndex', 'explanation', 'orderIndex',
-            'isFreeSample', 'isPublished', 'updatedAt'
+            'examId', 'subjectId', 'topic', 'questionType', 'passageOrSetData', 'statements',
+            'prompt', 'options', 'correctIndex', 'explanation', 'shortcutTip', 'difficulty',
+            'pyqTag', 'status', 'orderIndex', 'isFreeSample', 'isPublished', 'updatedAt'
           ]) &&
           exists(/databases/$(database)/documents/tests/$(testId)) &&
           (hasAdminPerm('manage_curriculum') || hasAdminPerm('manage_questions'));
@@ -892,7 +920,9 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'photoUrl', 'phone', 'email', 'authMethod',
               'state', 'city', 'targetExam', 'qualification', 'registrationCompleted',
-              'referralCode', 'updatedAt'
+              'referralCode', 'xp', 'level', 'currentStreakDays', 'longestStreakDays',
+              'lastActiveDate', 'streakShields', 'badges', 'dailyQuestProgress',
+              'lastSessionState', 'updatedAt'
             ])
           ) ||
           // Action 2: Activate Pass Atomically Linked to /passes/{passId} & Active /pass_plans/{planId} (enforcing verified wallet balance & course scope)

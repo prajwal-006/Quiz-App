@@ -68,6 +68,21 @@ const COURSE_STARTERS: Record<ExamCategory, string[]> = {
     'Explain Conditional Sentences rules for SSC English Error Spotting',
     'Quick trick for Time, Speed & Distance relative motion problems',
   ],
+  capf_ac: [
+    'Explain Internal Security & Border Management themes for UPSC CAPF AC',
+    'Key Indian Polity Fundamental Rights vs DPSP questions asked in CAPF Paper I',
+    'Give a crisp 300-word Essay & Counter-Argument structure for CAPF Paper II',
+  ],
+  state_psc: [
+    'Constitutional provisions for Governor Powers & State Legislature (Art. 153–213)',
+    'Difference between 73rd and 74th Constitutional Amendments for State PCS Prelims',
+    'Quick revision tricks for Modern Indian History chronology & Acts',
+  ],
+  railways_insurance: [
+    'Fastest shortcut for Train Crossing & Platform Length problems in RRB NTPC',
+    'Key IRDAI Insurance Terminology & Principle of Indemnity for LIC AAO',
+    'High-yield General Science (Physics SI units & Chemistry reactions) for RRB',
+  ],
   defence: [
     'Key Indian Military Exercises & participating countries for CDS/AFCAT',
     'Fast trick to solve Mensuration 3D cylinder-cone conversion questions',

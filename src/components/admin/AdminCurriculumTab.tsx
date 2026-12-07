@@ -33,10 +33,13 @@ import {
   deleteSubject,
   deleteTestWithQuestions,
   duplicateTest,
+  seedAllSixFlagshipCategories,
+  seedOfficialExamPattern,
   upsertExam,
   upsertSubject,
   upsertTest,
 } from '../../lib/platformService';
+import { OFFICIAL_EXAM_PATTERNS } from '../../data/officialExamPatterns';
 import type {
   Exam,
   ExamCategory,
@@ -49,10 +52,13 @@ import type {
 import { COVER_OPTIONS } from '../QuizCover';
 
 const EXAM_CATEGORY_OPTIONS: { value: ExamCategory; label: string }[] = [
-  { value: 'banking', label: 'Banking' },
+  { value: 'banking', label: 'Bank Exam' },
   { value: 'ssc', label: 'SSC' },
-  { value: 'upsc_psc', label: 'UPSC & State PSC' },
-  { value: 'defence', label: 'Defence / CAPF' },
+  { value: 'upsc_psc', label: 'UPSC CSE' },
+  { value: 'capf_ac', label: 'CAPF AC' },
+  { value: 'state_psc', label: 'State PSCs' },
+  { value: 'railways_insurance', label: 'Railways & Insurance' },
+  { value: 'defence', label: 'Defence' },
   { value: 'other', label: 'Other Exam' },
 ];
 
@@ -67,6 +73,7 @@ const TEST_TYPE_LABELS: Record<TestType, string> = {
   sectional: 'Sectional',
   full: 'Full-Length',
   pyp: 'PYP',
+  gamified_sprint: 'Speed Blitz',
 };
 
 function generateShortCode(name: string, parentCode?: string): string {
@@ -175,6 +182,7 @@ interface AdminCurriculumTabProps {
   subjects: Subject[];
   tests: MockTest[];
   onOpenQuestionBankForTest: (testId: string) => void;
+  onCloneAndRegenerateWithAi?: (test: MockTest) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -221,8 +229,10 @@ export function AdminCurriculumTab({
   subjects,
   tests,
   onOpenQuestionBankForTest,
+  onCloneAndRegenerateWithAi,
   onNotify,
 }: AdminCurriculumTabProps) {
+  const [seedingPatternId, setSeedingPatternId] = useState<string | null>(null);
   const sortedExams = useMemo(() => sortExams(exams), [exams]);
   const rootExams = useMemo(() => getRootExams(sortedExams), [sortedExams]);
   const examsById = useMemo(() => new Map(sortedExams.map((e) => [e.id, e])), [sortedExams]);
@@ -1042,11 +1052,72 @@ export function AdminCurriculumTab({
         <button
           type="button"
           onClick={() => openFastCreator('category')}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
           Add Exam Category
         </button>
+      </div>
+
+      {/* 1-Click Official Indian Exam Pattern Seeder */}
+      <div className="bg-[#FFFDF7] border border-[#FDE68A] rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-[#CA8A04]">
+              1-Click Official Exam Pattern Presets
+            </span>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Instantly create authentic Bank, SSC, UPSC CSE, CAPF AC, State PSC, or Railway hierarchies + sample mocks with official marking schemes.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={Boolean(seedingPatternId)}
+            onClick={async () => {
+              setSeedingPatternId('all');
+              try {
+                const res = await seedAllSixFlagshipCategories();
+                onNotify(
+                  `Seeded ${res.examsAdded} exam nodes & ${res.testsAdded} tests across all 6 flagship categories!`
+                );
+              } catch (err) {
+                onNotify(err instanceof Error ? err.message : 'Seeding failed.', 'error');
+              } finally {
+                setSeedingPatternId(null);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-xl cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {seedingPatternId === 'all' ? 'Seeding All 6...' : 'Seed All 6 Categories'}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {OFFICIAL_EXAM_PATTERNS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              disabled={Boolean(seedingPatternId)}
+              onClick={async () => {
+                setSeedingPatternId(preset.id);
+                try {
+                  const res = await seedOfficialExamPattern(preset.id);
+                  onNotify(
+                    `Seeded ${preset.label} (${res.testsAdded} tests, ${res.questionsAdded} sample questions).`
+                  );
+                } catch (err) {
+                  onNotify(err instanceof Error ? err.message : 'Pattern seed failed.', 'error');
+                } finally {
+                  setSeedingPatternId(null);
+                }
+              }}
+              className="px-3 py-1.5 text-xs font-semibold text-[#0F172A] bg-white hover:bg-[#FEF9C3] border border-[#FDE68A] rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {seedingPatternId === preset.id ? 'Seeding...' : `+ ${preset.label} (${preset.markingSummary})`}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Super-Fast 1-Click Hierarchy & Content Quick-Create Toolbar */}
@@ -2198,6 +2269,17 @@ export function AdminCurriculumTab({
                               >
                                 <Copy className="w-3.5 h-3.5" />
                               </button>
+                              {onCloneAndRegenerateWithAi && (
+                                <button
+                                  type="button"
+                                  onClick={() => onCloneAndRegenerateWithAi(test)}
+                                  title="Clone & Re-Generate fresh questions with AI Architect"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FACC15] border border-[#FDE68A] rounded-lg cursor-pointer whitespace-nowrap"
+                                >
+                                  <Sparkles className="w-3.5 h-3.5 text-[#CA8A04]" />
+                                  Clone &amp; AI Regen
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void handleToggleTestPublished(test)}

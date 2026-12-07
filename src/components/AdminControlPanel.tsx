@@ -43,6 +43,7 @@ import {
   TestComment,
   UserProfile,
 } from '../types/platform';
+import { AdminAiArchitectTab } from './admin/AdminAiArchitectTab';
 import { AdminAppearanceTab } from './admin/AdminAppearanceTab';
 import { AdminBannersTab } from './admin/AdminBannersTab';
 import { AdminChatbotTab } from './admin/AdminChatbotTab';
@@ -60,6 +61,7 @@ import { AdminUsersTab } from './admin/AdminUsersTab';
 
 type AdminTabId =
   | 'overview'
+  | 'ai_architect'
   | 'curriculum'
   | 'questions'
   | 'ai_factory'
@@ -147,16 +149,24 @@ const ADMIN_WORKSPACES: WorkspaceDef[] = [
   {
     id: 'catalog',
     title: 'Catalog & Tests',
-    subtitle: 'Exams, bank & AI factory',
+    subtitle: 'AI Architect, exams & bank',
     icon: Layers,
     tabs: [
       {
+        id: 'ai_architect',
+        label: 'AI Exam Architect & Review',
+        shortLabel: 'AI Architect',
+        icon: Sparkles,
+        requiredPerms: ['manage_curriculum', 'manage_questions'],
+        keywords: 'ai architect blueprint draft review quality gate clone regenerate gemini',
+      },
+      {
         id: 'curriculum',
-        label: 'Exam Tree & Tests',
-        shortLabel: 'Exam Tree & Tests',
+        label: 'Exam Tree & Presets',
+        shortLabel: 'Exam Tree',
         icon: Layers,
         requiredPerms: ['manage_curriculum'],
-        keywords: 'exams subjects topics tests sbi clerk bank upsc ssc catalog',
+        keywords: 'exams subjects topics tests sbi clerk bank upsc ssc capf presets catalog',
       },
       {
         id: 'questions',
@@ -168,8 +178,8 @@ const ADMIN_WORKSPACES: WorkspaceDef[] = [
       },
       {
         id: 'ai_factory',
-        label: 'AI Question Factory',
-        shortLabel: 'AI Question Factory',
+        label: 'Bulk Question Factory',
+        shortLabel: 'Bulk Factory',
         icon: Sparkles,
         requiredPerms: ['manage_questions'],
         keywords: 'auto generate bulk ai gemini factory trends',
@@ -334,6 +344,7 @@ export function AdminControlPanel({
   );
   const [lastTabByWorkspace, setLastTabByWorkspace] = useState<Partial<Record<AdminWorkspaceId, AdminTabId>>>({});
   const [focusedTestId, setFocusedTestId] = useState<string | undefined>(undefined);
+  const [architectCommandSeed, setArchitectCommandSeed] = useState<string>('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   // Ensure activeTab is always within this admin's allowed set
@@ -457,10 +468,10 @@ export function AdminControlPanel({
   };
 
   return (
-    <div className="w-full min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row items-stretch bg-[#F7F8FC]">
+    <div className="w-full min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row items-stretch bg-[#FFFDF7]">
       {/* FIXED / VIEWPORT-LOCKED DESKTOP ADMIN RAIL — 6 TIDY WORKSPACES */}
       <aside
-        className="hidden lg:flex lg:flex-col w-68 shrink-0 bg-[#161E35] text-slate-200 border-r border-slate-800/80 sticky top-16 h-[calc(100vh-4rem)] z-20"
+        className="hidden lg:flex lg:flex-col w-68 shrink-0 bg-[#0F172A] text-slate-200 border-r border-slate-800 sticky top-16 h-[calc(100vh-4rem)] z-20"
         aria-label="Fixed admin console navigation"
       >
         {/* Role & Authority Identity Block (Visible ONLY to Owners & Admin Tiers) */}
@@ -573,25 +584,25 @@ export function AdminControlPanel({
                   onClick={() => selectWorkspace(ws.id)}
                   className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-3 rounded-xl text-left transition-all cursor-pointer ${
                     isSelected
-                      ? 'bg-[#4F46E5] text-white shadow-sm shadow-indigo-950/30'
+                      ? 'bg-[#FACC15] text-[#0F172A] shadow-sm font-bold'
                       : 'text-slate-300 hover:bg-white/8 hover:text-white'
                   }`}
                 >
                   <span className="flex items-center gap-3 min-w-0">
                     <span
                       className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                        isSelected ? 'bg-white/15 text-white' : 'bg-white/6 text-slate-300'
+                        isSelected ? 'bg-[#0F172A]/12 text-[#0F172A]' : 'bg-white/6 text-slate-300'
                       }`}
                     >
                       <Icon className="w-4 h-4" />
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-[13px] font-semibold leading-tight truncate">
+                      <span className="block text-[13px] font-bold leading-tight truncate">
                         {ws.title}
                       </span>
                       <span
                         className={`block text-[11px] truncate mt-0.5 ${
-                          isSelected ? 'text-indigo-100' : 'text-slate-400'
+                          isSelected ? 'text-[#0F172A]/75' : 'text-slate-400'
                         }`}
                       >
                         {ws.subtitle}
@@ -758,10 +769,10 @@ export function AdminControlPanel({
                       role="tab"
                       aria-selected={active}
                       onClick={() => selectTab(tab.id)}
-                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                         active
-                          ? 'bg-white text-[#4F46E5] shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-[#0F172A] text-[#FACC15] shadow-xs'
+                          : 'text-slate-600 hover:text-[#0F172A]'
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -770,7 +781,7 @@ export function AdminControlPanel({
                         <span
                           className={`font-mono text-[11px] tabular-nums px-1.5 py-0.2 rounded ${
                             active
-                              ? 'bg-indigo-50 text-[#4F46E5]'
+                              ? 'bg-white/15 text-[#FACC15]'
                               : tab.id === 'comments' && unrepliedCommentsCount > 0
                               ? 'bg-amber-50 text-[#D97706] font-bold'
                               : 'bg-slate-200/70 text-slate-600'
@@ -811,12 +822,30 @@ export function AdminControlPanel({
                 />
               )}
 
+              {activeTab === 'ai_architect' && (
+                <AdminAiArchitectTab
+                  exams={exams}
+                  tests={tests}
+                  initialCommand={architectCommandSeed}
+                  onClearInitialCommand={() => setArchitectCommandSeed('')}
+                  onOpenQuestionBankForTest={handleOpenQuestionBankForTest}
+                  onNotify={notify}
+                />
+              )}
+
               {activeTab === 'curriculum' && (
                 <AdminCurriculumTab
                   exams={exams}
                   subjects={subjects}
                   tests={tests}
                   onOpenQuestionBankForTest={handleOpenQuestionBankForTest}
+                  onCloneAndRegenerateWithAi={(test) => {
+                    const parentExam = exams.find((e) => e.id === test.examId);
+                    setArchitectCommandSeed(
+                      `Create a fresh variant of "${test.title}" for ${parentExam?.name || 'Competitive Exam'} with ${Math.max(10, Math.min(50, test.questionCount || 20))} brand-new questions, ${test.durationMinutes} minutes, +${test.positiveMarks}/-${test.negativeMarks} marking, ${test.allowSectionSwitching === false ? 'strict sectional locks' : 'free section switching'}, and exam-hall shortcuts.`
+                    );
+                    selectTab('ai_architect');
+                  }}
                   onNotify={notify}
                 />
               )}

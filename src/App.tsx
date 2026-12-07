@@ -13,6 +13,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExamDashboard } from './components/ExamDashboard';
 import { ExamRunner, type ExamSubmissionPayload } from './components/ExamRunner';
 import { FormulaSheetModal } from './components/FormulaSheetModal';
+import { GamifiedQuizRunner } from './components/GamifiedQuizRunner';
 import { HomePage } from './components/HomePage';
 import { LeaderboardPage } from './components/LeaderboardPage';
 import { LegalCompliancePage } from './components/LegalCompliancePage';
@@ -37,8 +38,11 @@ import {
   fetchQuestionsForTest,
   gradeExamOnServer,
   prepareServerExamSession,
+  requestServerTestStart,
   resetCatalogToBankHierarchy,
   saveTestAttemptAndScore,
+  saveUserLastSessionState,
+  seedAllSixFlagshipCategories,
   seedFullPlatformData,
   setActiveAdminAuditContext,
   subscribeToAdminAuditLogs,
@@ -66,6 +70,13 @@ import {
   type UserReferralSummary,
 } from './lib/platformService';
 import { getNextRecommendedTest } from './lib/gamification';
+import {
+  clearInProgressResume,
+  loadResumeSnapshot,
+  resolveResumeTarget,
+  saveResumeSnapshot,
+  serializeRoute,
+} from './lib/sessionRestore';
 import { recordResultToStudyVault } from './lib/studyVault';
 import {
   EXAM_CATEGORY_LABELS,
@@ -235,6 +246,9 @@ export default function App() {
   const [runnerPreviewLocked, setRunnerPreviewLocked] = useState(false);
   const [runnerLoading, setRunnerLoading] = useState(false);
   const [runnerSubmitting, setRunnerSubmitting] = useState(false);
+  const [blitzQuestions, setBlitzQuestions] = useState<TestQuestion[]>([]);
+  const [blitzLoading, setBlitzLoading] = useState(false);
+  const [resumeDismissed, setResumeDismissed] = useState(false);
   const [latestResult, setLatestResult] = useState<{
     test: MockTest;
     result: GradedResult;
@@ -268,6 +282,25 @@ export default function App() {
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  // Persist lightweight returning-user session snapshot on navigation
+  useEffect(() => {
+    if (route.view === 'admin' || route.view === 'legal') return;
+    const serialized = serializeRoute(route);
+    const activeExamId = route.view === 'exam' ? route.examId : undefined;
+    const partial = {
+      lastVisitedRoute: serialized,
+      ...(activeExamId ? { activeExamId } : {}),
+    };
+    saveResumeSnapshot(user?.uid, partial);
+    if (user?.uid && route.view === 'exam') {
+      void saveUserLastSessionState(user.uid, {
+        lastVisitedRoute: serialized,
+        activeExamId: route.examId,
+        lastActiveAt: Date.now(),
+      });
+    }
+  }, [route, user?.uid]);
 
   // Browser back/forward sync
   useEffect(() => {
@@ -539,6 +572,20 @@ export default function App() {
     }
   }, [showNotice]);
 
+  const handleSeedAllSixCategories = useCallback(async () => {
+    setSeeding(true);
+    try {
+      const result = await seedAllSixFlagshipCategories();
+      showNotice(
+        `Seeded ${result.examsAdded} official exam nodes and ${result.testsAdded} ready-to-play mocks across all 6 categories!`
+      );
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Category seeding failed.', 'error');
+    } finally {
+      setSeeding(false);
+    }
+  }, [showNotice]);
+
   const handleResetToBankHierarchy = useCallback(async () => {
     setSeeding(true);
     try {
@@ -686,13 +733,48 @@ export default function App() {
       setRunnerFallbackRaw([]);
       setRunnerPreviewLocked(false);
       setActiveSessionId('');
+
+      // Strict server-side exam-category pass verification for authenticated non-free launches
+      let effectiveFullAccess = fullAccess;
+      let effectivePreviewLimit = previewLimit;
+      if (user && !test.isFreeSample && !test.isDailyDose && !isAdmin && !forceFullAccess) {
+        const lockCheck = await requestServerTestStart(test.id);
+        if (!lockCheck.allowed) {
+          setRunnerLoading(false);
+          const reqCat = lockCheck.requiredCategory || resolveExamCategory(testExam, exams);
+          showNotice(
+            lockCheck.error || `Activate a ${EXAM_CATEGORY_LABELS[reqCat]} Pass to unlock this test.`,
+            'error'
+          );
+          openCheckoutForPlan(undefined, test.title, reqCat);
+          return;
+        }
+        if (lockCheck.previewOnly && (lockCheck.previewLimit ?? 0) > 0) {
+          effectiveFullAccess = false;
+          effectivePreviewLimit = lockCheck.previewLimit;
+        } else {
+          effectiveFullAccess = true;
+          effectivePreviewLimit = undefined;
+        }
+      }
+
       setRoute({ view: 'runner', testId: test.id, mode });
+      saveResumeSnapshot(user?.uid, {
+        inProgressAttemptId: test.id,
+        inProgressMode: mode,
+        activeTestTitle: test.title,
+        activeExamId: test.examId,
+      });
 
       try {
-        const rawQuestions = await fetchQuestionsForTest(test, fullAccess, previewLimit);
+        const rawQuestions = await fetchQuestionsForTest(
+          test,
+          effectiveFullAccess,
+          effectivePreviewLimit
+        );
         if (rawQuestions.length === 0) {
           showNotice(
-            previewLimit
+            effectivePreviewLimit
               ? 'No free preview questions are unlocked on this test yet. Activate a Pass to unlock all questions.'
               : 'This mock test has no published questions yet.',
             'error'
@@ -705,7 +787,9 @@ export default function App() {
         setActiveSessionId(prepared.sessionId);
         setRunnerQuestions(prepared.questions);
         setRunnerFallbackRaw(rawQuestions);
-        setRunnerPreviewLocked(Boolean(previewLimit && test.questionCount > rawQuestions.length));
+        setRunnerPreviewLocked(
+          Boolean(effectivePreviewLimit && test.questionCount > rawQuestions.length)
+        );
       } catch (err) {
         showNotice(
           err instanceof Error ? err.message : 'Unable to start exam session.',
@@ -716,7 +800,42 @@ export default function App() {
         setRunnerLoading(false);
       }
     },
-    [exams, isAdmin, profile, userPasses, navigate, showNotice]
+    [exams, isAdmin, profile, userPasses, user, openCheckoutForPlan, navigate, showNotice]
+  );
+
+  // Launch Gamified Speed Blitz Runner for a catalog test
+  const handleStartBlitz = useCallback(
+    async (test: MockTest) => {
+      const testExam = exams.find((e) => e.id === test.examId);
+      const testCategory = resolveExamCategory(testExam, exams);
+      const fullAccess =
+        test.isFreeSample ||
+        Boolean(test.isDailyDose) ||
+        isAdmin ||
+        hasPassAccessForExam(profile, userPasses, testExam, exams);
+      if (!fullAccess) {
+        if (!user) {
+          openAuthModal('register');
+          return;
+        }
+        openCheckoutForPlan(undefined, test.title, testCategory);
+        return;
+      }
+
+      setBlitzLoading(true);
+      setBlitzQuestions([]);
+      setRoute({ view: 'blitz', testId: test.id, customTitle: test.title });
+      try {
+        const raw = await fetchQuestionsForTest(test, true);
+        setBlitzQuestions(raw);
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : 'Could not load Speed Blitz.', 'error');
+        navigate({ view: 'home' });
+      } finally {
+        setBlitzLoading(false);
+      }
+    },
+    [exams, isAdmin, profile, userPasses, user, openAuthModal, openCheckoutForPlan, navigate, showNotice]
   );
 
   // Re-Attempt ONLY Wrong & Skipped Questions from Latest Analysis in Practice Mode
@@ -807,6 +926,7 @@ export default function App() {
           });
         }
 
+        clearInProgressResume(user?.uid);
         setLatestResult({ test, result });
         setRoute({ view: 'analysis', testId: test.id });
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -825,6 +945,19 @@ export default function App() {
   // Active exam/test lookups for current route
   const currentExam = route.view === 'exam' ? examsById.get(route.examId) ?? null : null;
   const runnerTest = route.view === 'runner' ? testsById.get(route.testId) ?? null : null;
+  const blitzTest = route.view === 'blitz' ? testsById.get(route.testId) ?? null : null;
+
+  const resumeTarget = useMemo(() => {
+    if (resumeDismissed) return null;
+    const localSnap = loadResumeSnapshot(user?.uid);
+    return resolveResumeTarget({
+      uid: user?.uid,
+      remote: profile?.lastSessionState,
+      local: localSnap,
+      exams,
+      tests,
+    });
+  }, [resumeDismissed, user?.uid, profile?.lastSessionState, exams, tests]);
 
   const walletBalanceInr = useMemo(() => {
     const earned = Math.max(0, Math.floor(profile?.walletEarnedInr ?? 0));
@@ -869,9 +1002,9 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
+      <div className="min-h-screen bg-[#FFFDF7] text-[#0F172A] flex flex-col">
         {/* Hide global Navbar during live exam runner for distraction-free focus */}
-        {route.view !== 'runner' && (
+        {route.view !== 'runner' && route.view !== 'blitz' && (
           <Navbar
             siteSettings={siteSettings}
             route={route}
@@ -919,7 +1052,10 @@ export default function App() {
 
         {/* Modern EdTech Shell: Sticky Left Sidebar + Main Content Canvas (hidden in dedicated full-bleed Admin Console) */}
         <div className="flex-1 flex items-start min-w-0">
-          {route.view !== 'runner' && !(route.view === 'admin' && isAdmin) && !isMaintenanceBlocked && (
+          {route.view !== 'runner' &&
+            route.view !== 'blitz' &&
+            !(route.view === 'admin' && isAdmin) &&
+            !isMaintenanceBlocked && (
             <EdTechSidebar
               siteSettings={siteSettings}
               route={route}
@@ -982,6 +1118,7 @@ export default function App() {
                     userAttempts={userAttempts}
                     userPasses={userPasses}
                     attemptCountsByTest={attemptCountsByTest}
+                    resumeTarget={resumeTarget}
                     loading={!catalogLoaded}
                     user={user}
                     profile={profile}
@@ -992,7 +1129,12 @@ export default function App() {
                       navigate({ view: 'exam', examId, initialTab })
                     }
                     onStartTest={handleRequestStartTest}
+                    onStartBlitz={(t) => void handleStartBlitz(t)}
                     onResumeDraft={(test, mode) => void handleBeginTest(test, mode)}
+                    onDismissResumeTarget={() => {
+                      clearInProgressResume(user?.uid);
+                      setResumeDismissed(true);
+                    }}
                     onOpenFormulaSheet={() => setFormulaSheetOpen(true)}
                     onOpenDoubtSolver={() => navigate({ view: 'doubt_solver' })}
                     onOpenStudyCoach={() => navigate({ view: 'planner' })}
@@ -1000,6 +1142,7 @@ export default function App() {
                     onNavigatePasses={() => navigate({ view: 'passes' })}
                     onOpenSearch={() => setSearchOpen(true)}
                     onSeedDemoData={() => void handleSeedDemoData()}
+                    onSeedAllSixCategories={() => void handleSeedAllSixCategories()}
                   />
                 </>
               )}
@@ -1021,6 +1164,7 @@ export default function App() {
                     onBack={() => navigate({ view: 'home' })}
                     onOpenExam={(examId) => navigate({ view: 'exam', examId })}
                     onStartTest={handleRequestStartTest}
+                    onStartBlitz={(t) => void handleStartBlitz(t)}
                     onUnlockPass={(title, cat) => openCheckoutForPlan(undefined, title, cat)}
                     onSignIn={() => void handleSignIn()}
                     onOpenLegal={(section) => navigate({ view: 'legal', section })}
@@ -1087,6 +1231,32 @@ export default function App() {
                 />
               )}
 
+              {route.view === 'blitz' && (
+                <GamifiedQuizRunner
+                  title={route.customTitle || blitzTest?.title || 'Speed Blitz Sprint'}
+                  subtitle={
+                    route.customQuestions
+                      ? 'Personalized AI Weak-Area Remedial Booster'
+                      : blitzTest?.sectionLabel
+                  }
+                  questions={route.customQuestions || blitzQuestions}
+                  test={blitzTest}
+                  loading={!route.customQuestions && blitzLoading}
+                  onExit={() =>
+                    latestResult && route.customQuestions
+                      ? setRoute({ view: 'analysis', testId: latestResult.test.id })
+                      : blitzTest
+                      ? navigate({ view: 'exam', examId: blitzTest.examId })
+                      : navigate({ view: 'home' })
+                  }
+                  onCompleteSummary={(summary) => {
+                    showNotice(
+                      `Sprint complete! ${summary.correctCount}/${summary.totalCount} correct · +${summary.earnedXp} XP · ${summary.maxCombo}x combo!`
+                    );
+                  }}
+                />
+              )}
+
               {route.view === 'analysis' && latestResult && (
                 <ResultAnalysisDashboard
                   user={user}
@@ -1109,6 +1279,14 @@ export default function App() {
                   canUseAi={isAdmin || hasActivePass(profile)}
                   onRetake={() => setPreTestTarget(latestResult.test)}
                   onReattemptWrong={() => void handleReattemptWrong()}
+                  onLaunchWeakAreaDrill={(drillTitle, questions) => {
+                    setRoute({
+                      view: 'blitz',
+                      testId: 'ai_weak_remedial',
+                      customTitle: drillTitle,
+                      customQuestions: questions,
+                    });
+                  }}
                   onStartNextTest={(nextTest) => handleRequestStartTest(nextTest)}
                   onBackToExam={() => navigate({ view: 'exam', examId: latestResult.test.examId })}
                   onOpenRevision={() => navigate({ view: 'revision' })}

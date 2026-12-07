@@ -368,10 +368,10 @@ export function EdTechSidebar({
           const Icon = item.icon;
           const badgeStyle =
             item.badgeTone === 'emerald'
-              ? 'bg-teal-50 text-[#0D9488] border-teal-200/80'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
               : item.badgeTone === 'amber'
-              ? 'bg-amber-50 text-amber-700 border-amber-200/80'
-              : 'bg-indigo-50 text-[#4F46E5] border-indigo-200/80';
+              ? 'bg-[#FEF9C3] text-amber-900 border-amber-300'
+              : 'bg-slate-100 text-slate-800 border-slate-200';
 
           return (
             <button
@@ -383,14 +383,14 @@ export function EdTechSidebar({
                 compact ? 'justify-center px-2' : 'justify-between px-3'
               } py-2.5 rounded-xl text-[13px] font-semibold transition-all cursor-pointer group ${
                 item.active
-                  ? 'bg-[#4F46E5] text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-indigo-50/60 hover:text-slate-900'
+                  ? 'bg-[#FACC15] text-[#0F172A] font-bold shadow-xs'
+                  : 'text-slate-700 hover:bg-[#FEFCE8] hover:text-slate-950'
               }`}
             >
               <span className="inline-flex items-center gap-2.5 min-w-0">
                 <Icon
                   className={`w-[18px] h-[18px] shrink-0 ${
-                    item.active ? 'text-white' : 'text-slate-500 group-hover:text-[#4F46E5]'
+                    item.active ? 'text-[#0F172A]' : 'text-slate-500 group-hover:text-amber-700'
                   }`}
                 />
                 {!compact && <span className="truncate">{item.label}</span>}
@@ -400,7 +400,7 @@ export function EdTechSidebar({
                 <span
                   className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded-md border shrink-0 ${
                     item.active
-                      ? 'bg-white/20 text-white border-white/30'
+                      ? 'bg-[#0F172A] text-[#FACC15] border-[#0F172A]'
                       : badgeStyle
                   }`}
                 >
@@ -419,11 +419,11 @@ export function EdTechSidebar({
       {hasCourseAccess ? (
         <>
           {!compact && enrolledBadgeLabel && (
-            <div className="mx-1 px-3.5 py-3 rounded-2xl bg-gradient-to-br from-indigo-50 via-white to-teal-50/70 border border-indigo-100 space-y-1">
-              <p className="text-[10px] font-semibold text-[#4F46E5]">
+            <div className="mx-1 px-3.5 py-3 rounded-2xl bg-gradient-to-br from-[#FEF9C3] via-[#FFFBEB] to-white border border-amber-200 space-y-1">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
                 Active Course Track
               </p>
-              <p className="text-xs font-bold text-slate-900 truncate">{enrolledBadgeLabel}</p>
+              <p className="text-xs font-bold text-slate-950 truncate">{enrolledBadgeLabel}</p>
             </div>
           )}
 
@@ -446,21 +446,21 @@ export function EdTechSidebar({
           {renderSection('Menu', basicItems, compact)}
 
           {!compact && (
-            <div className="mx-1 mt-4 p-3.5 rounded-2xl bg-indigo-50/50 border border-indigo-100 space-y-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                <Lock className="w-3.5 h-3.5 text-[#4F46E5]" />
+            <div className="mx-1 mt-4 p-3.5 rounded-2xl bg-[#FFFBEB] border border-amber-200 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-950">
+                <Lock className="w-3.5 h-3.5 text-amber-700" />
                 <span>Unlock Full Study Suite</span>
               </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                Enroll in a course pass to unlock Gemini AI Doubt Solver, Personalized AI Study
-                Timetable, Formula Sheets, Analytics &amp; Revision Notebook.
+              <p className="text-[11px] text-slate-700 leading-relaxed">
+                Enroll in an exam pass to unlock full mock series, Gemini AI Doubt Solver, AI Study
+                Timetable, Formula Sheets &amp; Deep Analytics.
               </p>
               <button
                 type="button"
                 onClick={() => go({ view: 'passes' })}
-                className="w-full py-2 px-3 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] rounded-xl transition-colors cursor-pointer"
+                className="w-full py-2 px-3 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors cursor-pointer"
               >
-                Explore Course Passes
+                Explore Exam Passes
               </button>
             </div>
           )}
@@ -474,7 +474,7 @@ export function EdTechSidebar({
             [
               {
                 id: 'admin',
-                label: 'Admin Panel',
+                label: 'Owner Command Center',
                 icon: ShieldCheck,
                 active: route.view === 'admin',
                 onClick: () => go({ view: 'admin' }),
@@ -491,7 +491,7 @@ export function EdTechSidebar({
     <>
       {/* Desktop Sticky Modern EdTech Left Sidebar */}
       <aside
-        className={`hidden lg:flex flex-col shrink-0 bg-white border-r border-slate-200 sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 z-20 ${
+        className={`hidden lg:flex flex-col shrink-0 bg-white border-r border-amber-200/60 sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 z-20 ${
           collapsed ? 'w-[72px]' : 'w-60'
         }`}
         aria-label="Primary EdTech navigation"
@@ -504,7 +504,7 @@ export function EdTechSidebar({
             <button
               type="button"
               onClick={onOpenPermissions}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-600 hover:text-[#4F46E5] hover:bg-indigo-50/60 rounded-lg transition-colors cursor-pointer"
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-950 hover:bg-[#FEFCE8] rounded-lg transition-colors cursor-pointer"
               title="Manage Device Permissions"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
@@ -547,16 +547,16 @@ export function EdTechSidebar({
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
               className="relative w-72 max-w-[82vw] bg-white h-full shadow-2xl flex flex-col z-10"
             >
-              <div className="px-4 h-16 border-b border-slate-200 flex items-center justify-between">
-                <span className="font-display text-lg font-bold text-slate-900 inline-flex items-center gap-2">
-                  <CalendarCheck className="w-4 h-4 text-[#1D4ED8]" />
+              <div className="px-4 h-16 border-b border-amber-200/70 flex items-center justify-between">
+                <span className="font-display text-lg font-bold text-slate-950 inline-flex items-center gap-2">
+                  <CalendarCheck className="w-4 h-4 text-amber-600" />
                   {siteSettings.siteTitle || 'ScoreVault'}
                 </span>
                 <button
                   type="button"
                   onClick={onCloseMobile}
                   aria-label="Close navigation menu"
-                  className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  className="p-2 text-slate-500 hover:text-slate-900 hover:bg-amber-50 rounded-lg cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -570,7 +570,7 @@ export function EdTechSidebar({
                       onCloseMobile();
                       onOpenPermissions();
                     }}
-                    className="w-full flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold text-slate-700 hover:text-[#4F46E5] bg-slate-50 hover:bg-indigo-50/70 border border-slate-200 rounded-xl cursor-pointer"
+                    className="w-full flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold text-slate-700 hover:text-slate-950 bg-[#FFFBEB] hover:bg-[#FEF9C3] border border-amber-200 rounded-xl cursor-pointer"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
                     Device Permissions

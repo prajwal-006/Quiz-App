@@ -197,7 +197,7 @@ export function RazorpayCheckoutModal({
               email: profile.email || undefined,
               contact: profile.phone || undefined,
             },
-            theme: { color: '#1D4ED8' },
+            theme: { color: '#EAB308' },
             handler: (resp: RazorpayHandlerResponse) => resolve(resp),
             modal: {
               ondismiss: () => reject(new Error('Payment cancelled.')),
@@ -318,18 +318,18 @@ export function RazorpayCheckoutModal({
                   onClick={() => setSelectedPlanId(plan.id)}
                   className={`text-left p-4 rounded-xl border transition-all cursor-pointer ${
                     selected
-                      ? 'border-[#1D4ED8] bg-blue-50/40 ring-1 ring-[#1D4ED8]'
+                      ? 'border-[#0F172A] bg-[#FEF9C3]/75 ring-1 ring-[#0F172A]'
                       : coversRequired
-                      ? 'border-slate-200 hover:border-slate-300 bg-white'
+                      ? 'border-slate-200 hover:border-amber-300 bg-white'
                       : 'border-slate-200 bg-slate-50/70 opacity-70 hover:opacity-100'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8]">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#B45309]">
                       <Layers className="w-3 h-3" />
                       {scopeText}
                     </span>
-                    {selected && <Check className="w-4 h-4 text-[#1D4ED8] shrink-0" />}
+                    {selected && <Check className="w-4 h-4 text-[#0F172A] shrink-0" />}
                   </div>
                   <div className="mt-1.5 text-sm font-bold text-slate-900">{plan.name}</div>
                   <div className="mt-2 flex items-baseline gap-1.5">
@@ -348,7 +348,7 @@ export function RazorpayCheckoutModal({
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                <Tag className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                <Tag className="w-3.5 h-3.5 text-[#B45309]" />
                 Have a Coupon Code?
               </span>
               {appliedCoupon && (
@@ -375,7 +375,7 @@ export function RazorpayCheckoutModal({
                   setCouponError(null);
                 }}
                 placeholder="Enter coupon code (e.g. WELCOME20)"
-                className="flex-1 px-3 py-2 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                className="flex-1 px-3 py-2 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F172A]"
               />
               <button
                 type="button"
@@ -412,10 +412,10 @@ export function RazorpayCheckoutModal({
                         key={c.id}
                         type="button"
                         onClick={() => applyCodeString(c.code)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] bg-white hover:bg-blue-50 border border-dashed border-[#1D4ED8]/50 rounded-lg text-slate-700 hover:text-[#1D4ED8] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] bg-white hover:bg-[#FEF9C3] border border-dashed border-amber-500 rounded-lg text-[#0F172A] cursor-pointer"
                       >
-                        <span className="font-mono font-bold text-[#1D4ED8]">{c.code}</span>
-                        <span className="text-slate-500">({label})</span>
+                        <span className="font-mono font-bold text-[#B45309]">{c.code}</span>
+                        <span className="text-slate-600">({label})</span>
                       </button>
                     );
                   })}
@@ -553,7 +553,7 @@ export function RazorpayCheckoutModal({
             type="button"
             disabled={processing || loadingConfig}
             onClick={() => void handleCheckout()}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap cursor-pointer shadow-xs"
           >
             {processing ? (
               <>

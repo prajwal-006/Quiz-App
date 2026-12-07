@@ -27,6 +27,7 @@ import {
   SEED_SUBJECTS,
   SEED_TESTS,
 } from '../data/seedPlatform';
+import { OFFICIAL_EXAM_PATTERNS } from '../data/officialExamPatterns';
 import {
   ALL_ADMIN_PERMISSIONS,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -52,6 +53,7 @@ import {
   type MockTest,
   type PassPlan,
   type PassPurchase,
+  type QuestionType,
   type ReferralRecord,
   type SanitizedQuestion,
   type SectionTimerConfig,
@@ -62,6 +64,7 @@ import {
   type TestComment,
   type TestQuestion,
   type TestType,
+  type UserLastSessionState,
   type UserProfile,
 } from '../types/platform';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
@@ -564,6 +567,12 @@ export function subscribeToUserProfile(
         displayName: data.displayName ?? 'Learner',
         photoUrl: data.photoUrl ?? '',
         phone: data.phone ?? '',
+        authMethod: data.authMethod,
+        state: data.state ?? '',
+        city: data.city ?? '',
+        targetExam: data.targetExam,
+        qualification: data.qualification ?? '',
+        registrationCompleted: Boolean(data.registrationCompleted),
         notes: data.notes ?? '',
         activePassPlanId: data.activePassPlanId ?? '',
         activePassName: data.activePassName ?? '',
@@ -572,9 +581,21 @@ export function subscribeToUserProfile(
           ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ??
           null,
         lastPassId: data.lastPassId ?? '',
+        enrolledCategories: Array.isArray(data.enrolledCategories) ? data.enrolledCategories : [],
+        hasAllAccessPass:
+          typeof data.hasAllAccessPass === 'boolean' ? data.hasAllAccessPass : undefined,
         referralCode: data.referralCode ?? '',
         walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
         walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
+        xp: typeof data.xp === 'number' ? data.xp : undefined,
+        level: typeof data.level === 'number' ? data.level : undefined,
+        currentStreakDays: typeof data.currentStreakDays === 'number' ? data.currentStreakDays : undefined,
+        longestStreakDays: typeof data.longestStreakDays === 'number' ? data.longestStreakDays : undefined,
+        lastActiveDate: data.lastActiveDate,
+        streakShields: typeof data.streakShields === 'number' ? data.streakShields : undefined,
+        badges: Array.isArray(data.badges) ? data.badges : undefined,
+        dailyQuestProgress: data.dailyQuestProgress,
+        lastSessionState: data.lastSessionState,
         createdAt: data.createdAt,
         updatedAt: data.updatedAt,
       });
@@ -960,10 +981,16 @@ export async function prepareServerExamSession(
       questions: rawQuestions.map((q) => ({
         id: q.id,
         topic: q.topic,
+        questionType: q.questionType,
+        passageOrSetData: q.passageOrSetData,
+        statements: q.statements,
         prompt: q.prompt,
         options: q.options,
         correctIndex: q.correctIndex,
         explanation: q.explanation,
+        shortcutTip: q.shortcutTip,
+        difficulty: q.difficulty,
+        pyqTag: q.pyqTag,
       })),
     }),
   });
@@ -1025,10 +1052,16 @@ export async function gradeExamOnServer(params: {
         questions: params.fallbackQuestions.map((q) => ({
           id: q.id,
           topic: q.topic,
+          questionType: q.questionType,
+          passageOrSetData: q.passageOrSetData,
+          statements: q.statements,
           prompt: q.prompt,
           options: q.options,
           correctIndex: q.correctIndex,
           explanation: q.explanation,
+          shortcutTip: q.shortcutTip,
+          difficulty: q.difficulty,
+          pyqTag: q.pyqTag,
         })),
       },
     }),
@@ -1645,6 +1678,8 @@ export interface UpsertTestInput {
   freePreviewCount?: number;
   isDailyDose?: boolean;
   isPublished: boolean;
+  allowSectionSwitching?: boolean;
+  xpReward?: number;
   expectedCutoff?: number;
   sectionalTimers?: SectionTimerConfig[];
   benchmarkAvgScore: number;
@@ -1683,6 +1718,8 @@ export async function upsertTest(input: UpsertTestInput): Promise<string> {
     freePreviewCount,
     isDailyDose: Boolean(input.isDailyDose),
     isPublished: Boolean(input.isPublished),
+    allowSectionSwitching: input.allowSectionSwitching !== false,
+    xpReward: Math.max(0, Math.min(5000, Math.floor(Number(input.xpReward ?? 150)))),
     expectedCutoff: Math.max(0, Math.min(10000, Number(input.expectedCutoff) || 0)),
     sectionalTimers: cleanTimers,
     benchmarkAvgScore: Math.max(0, Math.min(10000, Number(input.benchmarkAvgScore) || 0)),
@@ -3930,6 +3967,559 @@ export async function generateAiStudyCoachPlan(payload: {
   }
   return data as AiStudyCoachResponse;
 }
+
+// ============================================================================
+// Flagship Upgrades: Returning-User Sync, Official Pattern Seeder,
+// Server Test Lock, AI Exam Architect, Draft Quality Gate & Weak-Area Drills
+// ============================================================================
+
+export async function saveUserLastSessionState(
+  uid: string,
+  state: UserLastSessionState
+): Promise<void> {
+  if (!uid) return;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      lastSessionState: {
+        lastVisitedRoute: (state.lastVisitedRoute || '/home').slice(0, 200),
+        activeExamId: (state.activeExamId || '').slice(0, 128),
+        inProgressAttemptId: (state.inProgressAttemptId || '').slice(0, 128),
+        activeTestTitle: (state.activeTestTitle || '').slice(0, 140),
+        lastActiveAt: Number(state.lastActiveAt) || Date.now(),
+      },
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking background sync
+  }
+}
+
+export async function requestServerTestStart(testId: string): Promise<{
+  allowed: boolean;
+  previewOnly?: boolean;
+  previewLimit?: number;
+  requiredCategory?: ExamCategory;
+  error?: string;
+}> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/tests/${encodeURIComponent(testId)}/start`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({}),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    allowed?: boolean;
+    previewOnly?: boolean;
+    previewLimit?: number;
+    requiredCategory?: ExamCategory;
+    error?: string;
+  };
+  if (res.status === 403 || res.status === 401) {
+    return {
+      allowed: false,
+      requiredCategory: data.requiredCategory,
+      error: data.error || 'An active pass for this exam category is required.',
+    };
+  }
+  if (!res.ok) {
+    return { allowed: true };
+  }
+  return {
+    allowed: data.allowed !== false,
+    previewOnly: Boolean(data.previewOnly),
+    previewLimit: data.previewLimit,
+    requiredCategory: data.requiredCategory,
+  };
+}
+
+export async function seedOfficialExamPattern(patternId: string): Promise<{
+  examsAdded: number;
+  testsAdded: number;
+  questionsAdded: number;
+}> {
+  const preset = OFFICIAL_EXAM_PATTERNS.find((p) => p.id === patternId);
+  if (!preset) {
+    throw new Error(`Unknown official exam pattern "${patternId}".`);
+  }
+
+  let examsAdded = 0;
+  let testsAdded = 0;
+  let questionsAdded = 0;
+
+  try {
+    const batch = writeBatch(db);
+    for (const exam of preset.exams) {
+      const ref = doc(db, 'exams', exam.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        batch.set(ref, {
+          ...exam,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        examsAdded += 1;
+      }
+    }
+    for (const sub of preset.subjects) {
+      const ref = doc(db, 'subjects', sub.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        batch.set(ref, {
+          ...sub,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    for (const test of preset.tests) {
+      const ref = doc(db, 'tests', test.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        batch.set(ref, {
+          ...test,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        testsAdded += 1;
+      }
+    }
+    for (let i = 0; i < preset.questions.length; i += 1) {
+      const q = preset.questions[i];
+      const ref = doc(db, 'tests', q.testId, 'questions', q.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        batch.set(ref, {
+          ...q,
+          orderIndex: i,
+          isPublished: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        questionsAdded += 1;
+      }
+    }
+    await batch.commit();
+    void logAdminActivity({
+      action: 'Seeded official exam pattern',
+      category: 'manage_curriculum',
+      targetLabel: preset.label,
+      details: `${examsAdded} exam node(s), ${testsAdded} test(s), ${questionsAdded} question(s)`,
+    });
+    return { examsAdded, testsAdded, questionsAdded };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `official_pattern/${patternId}`);
+  }
+}
+
+export async function seedAllSixFlagshipCategories(): Promise<{
+  examsAdded: number;
+  testsAdded: number;
+  questionsAdded: number;
+}> {
+  let examsAdded = 0;
+  let testsAdded = 0;
+  let questionsAdded = 0;
+  for (const preset of OFFICIAL_EXAM_PATTERNS) {
+    const res = await seedOfficialExamPattern(preset.id);
+    examsAdded += res.examsAdded;
+    testsAdded += res.testsAdded;
+    questionsAdded += res.questionsAdded;
+  }
+  const batch = writeBatch(db);
+  let planWrites = 0;
+  for (const plan of DEFAULT_PASS_PLANS) {
+    const ref = doc(db, 'pass_plans', plan.id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      batch.set(ref, { ...plan, updatedAt: serverTimestamp() });
+      planWrites += 1;
+    }
+  }
+  if (planWrites > 0) await batch.commit();
+  return { examsAdded, testsAdded, questionsAdded };
+}
+
+export interface AiArchitectBlueprint {
+  category: ExamCategory;
+  categoryName: string;
+  organizationName: string;
+  subExamName: string;
+  testTitle: string;
+  testDescription: string;
+  testType: TestType;
+  sectionLabel: string;
+  durationMinutes: number;
+  positiveMarks: number;
+  negativeMarks: number;
+  allowSectionSwitching: boolean;
+  sectionalTimers: SectionTimerConfig[];
+  totalQuestions: number;
+  topics: string[];
+  questionFormats: QuestionType[];
+  useSearchGrounding: boolean;
+  isFreeSample: boolean;
+  xpReward: number;
+}
+
+export async function planAiExamArchitect(prompt: string): Promise<AiArchitectBlueprint> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/admin/ai-architect/plan', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ prompt }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    blueprint?: AiArchitectBlueprint;
+    error?: string;
+  };
+  if (!res.ok || !data.blueprint) {
+    throw new Error(data.error || 'Could not plan exam blueprint from prompt.');
+  }
+  return data.blueprint;
+}
+
+export async function executeAiExamArchitectStream(
+  blueprint: AiArchitectBlueprint,
+  onProgress: (info: {
+    batchIndex: number;
+    totalBatches: number;
+    generatedCount: number;
+    totalTarget: number;
+    statusText: string;
+  }) => void
+): Promise<{ questions: GeneratedDraftQuestion[]; groundedWithSearch: boolean }> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/admin/ai-architect/execute', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ blueprint }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'AI Exam Architect generation failed.');
+  }
+  const reader = res.body?.getReader();
+  if (!reader) {
+    throw new Error('Streaming response unavailable.');
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalQuestions: GeneratedDraftQuestion[] = [];
+  let groundedWithSearch = false;
+
+  const handleEvent = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    const raw = trimmed.slice(5).trim();
+    if (!raw || raw === '[DONE]') return;
+    try {
+      const parsed = JSON.parse(raw) as {
+        type?: string;
+        batchIndex?: number;
+        totalBatches?: number;
+        generatedCount?: number;
+        totalTarget?: number;
+        statusText?: string;
+        questions?: GeneratedDraftQuestion[];
+        groundedWithSearch?: boolean;
+        error?: string;
+      };
+      if (parsed.type === 'error' || parsed.error) {
+        throw new Error(parsed.error || 'AI generation batch failed.');
+      }
+      if (parsed.type === 'progress') {
+        onProgress({
+          batchIndex: parsed.batchIndex ?? 1,
+          totalBatches: parsed.totalBatches ?? 1,
+          generatedCount: parsed.generatedCount ?? 0,
+          totalTarget: parsed.totalTarget ?? blueprint.totalQuestions,
+          statusText: parsed.statusText || 'Generating questions…',
+        });
+      } else if (parsed.type === 'complete' && Array.isArray(parsed.questions)) {
+        finalQuestions = parsed.questions;
+        groundedWithSearch = Boolean(parsed.groundedWithSearch);
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message && !e.message.includes('JSON')) {
+        throw e;
+      }
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const l of lines) handleEvent(l);
+    }
+    if (buffer.trim()) {
+      for (const l of buffer.split(/\r?\n/)) handleEvent(l);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return { questions: finalQuestions, groundedWithSearch };
+}
+
+export async function saveAiArchitectTestBundle(params: {
+  blueprint: AiArchitectBlueprint;
+  questions: GeneratedDraftQuestion[];
+  existingExams: Exam[];
+  publishImmediately: boolean;
+}): Promise<{ examId: string; testId: string; savedQuestions: number }> {
+  const { blueprint, questions, existingExams, publishImmediately } = params;
+  const findByName = (name: string, parentId: string) =>
+    existingExams.find(
+      (e) =>
+        (e.parentId || '') === parentId &&
+        e.name.trim().toLowerCase() === name.trim().toLowerCase()
+    );
+
+  const categoryNode =
+    findByName(blueprint.categoryName, '') ||
+    existingExams.find((e) => !e.parentId && e.category === blueprint.category);
+  const categoryId = categoryNode
+    ? categoryNode.id
+    : await upsertExam({
+        parentId: '',
+        nodeType: 'category',
+        name: blueprint.categoryName,
+        shortCode: blueprint.categoryName.slice(0, 8).toUpperCase(),
+        description: `${blueprint.categoryName} competitive exam preparation hub.`,
+        badgeText: blueprint.categoryName.slice(0, 32),
+        coverKey: 'economics_finance',
+        category: blueprint.category,
+        isActive: true,
+        sortOrder: existingExams.length + 1,
+      });
+
+  const orgNode = findByName(blueprint.organizationName, categoryId);
+  const orgId = orgNode
+    ? orgNode.id
+    : await upsertExam({
+        parentId: categoryId,
+        nodeType: 'organization',
+        name: blueprint.organizationName,
+        shortCode: blueprint.organizationName.slice(0, 10).toUpperCase(),
+        description: `${blueprint.organizationName} official recruitment exam suite.`,
+        badgeText: blueprint.organizationName.slice(0, 32),
+        coverKey: 'economics_finance',
+        category: blueprint.category,
+        isActive: true,
+        sortOrder: 1,
+      });
+
+  const subNode = findByName(blueprint.subExamName, orgId);
+  const subExamId = subNode
+    ? subNode.id
+    : await upsertExam({
+        parentId: orgId,
+        nodeType: 'exam',
+        name: blueprint.subExamName,
+        shortCode: blueprint.subExamName.slice(0, 14).toUpperCase(),
+        description: `${blueprint.subExamName} mock test series (+${blueprint.positiveMarks} / -${blueprint.negativeMarks}).`,
+        badgeText: blueprint.subExamName.slice(0, 32),
+        coverKey: 'economics_finance',
+        category: blueprint.category,
+        isActive: true,
+        sortOrder: 1,
+      });
+
+  const maxScore = Math.max(1, questions.length * blueprint.positiveMarks);
+  const testId = await upsertTest({
+    examId: subExamId,
+    subjectId: '',
+    title: blueprint.testTitle,
+    description: blueprint.testDescription,
+    testType: blueprint.testType,
+    sectionLabel: blueprint.sectionLabel || blueprint.subExamName,
+    topicLabel: blueprint.topics.slice(0, 3).join(', '),
+    durationMinutes: blueprint.durationMinutes,
+    positiveMarks: blueprint.positiveMarks,
+    negativeMarks: blueprint.negativeMarks,
+    questionCount: questions.length,
+    isFreeSample: blueprint.isFreeSample,
+    isPublished: publishImmediately,
+    allowSectionSwitching: blueprint.allowSectionSwitching,
+    xpReward: blueprint.xpReward || 200,
+    expectedCutoff: Number((maxScore * 0.6).toFixed(1)),
+    sectionalTimers: blueprint.sectionalTimers || [],
+    benchmarkAvgScore: Number((maxScore * 0.52).toFixed(1)),
+    benchmarkTopperScore: Number((maxScore * 0.88).toFixed(1)),
+  });
+
+  const chunkSize = 350;
+  for (let start = 0; start < questions.length; start += chunkSize) {
+    const chunk = questions.slice(start, start + chunkSize);
+    const batch = writeBatch(db);
+    chunk.forEach((q, offset) => {
+      const idx = start + offset;
+      const qId = makeUniqueId('aiq');
+      const docData: Record<string, unknown> = {
+        id: qId,
+        testId,
+        examId: subExamId,
+        subjectId: '',
+        topic: (q.topic || 'General').trim().slice(0, LIMITS.topicMax),
+        questionType: q.questionType || 'single_mcq',
+        prompt: q.prompt.trim().slice(0, LIMITS.promptMax),
+        options: q.options.map((o) => o.trim().slice(0, LIMITS.optionMax)),
+        correctIndex: Math.max(0, Math.min(3, Math.floor(q.correctIndex))),
+        explanation: q.explanation.trim().slice(0, LIMITS.explanationMax),
+        difficulty: q.difficulty === 1 || q.difficulty === 3 ? q.difficulty : 2,
+        status: publishImmediately ? 'approved' : 'draft',
+        orderIndex: idx,
+        isFreeSample: Boolean(blueprint.isFreeSample),
+        isPublished: publishImmediately,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (q.passageOrSetData && q.passageOrSetData.trim()) {
+        docData.passageOrSetData = q.passageOrSetData.trim().slice(0, 4000);
+      }
+      if (Array.isArray(q.statements) && q.statements.length > 0) {
+        docData.statements = q.statements.slice(0, 8).map((s) => s.trim().slice(0, 400));
+      }
+      if (q.shortcutTip && q.shortcutTip.trim()) {
+        docData.shortcutTip = q.shortcutTip.trim().slice(0, 600);
+      }
+      if (q.pyqTag && q.pyqTag.trim()) {
+        docData.pyqTag = q.pyqTag.trim().slice(0, 80);
+      }
+      batch.set(doc(db, 'tests', testId, 'questions', qId), docData);
+    });
+    await batch.commit();
+  }
+
+  void logAdminActivity({
+    action: publishImmediately ? 'AI Architect published test' : 'AI Architect queued draft test',
+    category: 'manage_questions',
+    targetLabel: blueprint.testTitle,
+    details: `${questions.length} AI questions under ${blueprint.categoryName} → ${blueprint.organizationName} → ${blueprint.subExamName}`,
+  });
+
+  return { examId: subExamId, testId, savedQuestions: questions.length };
+}
+
+export async function updateQuestionReviewItem(
+  testId: string,
+  questionId: string,
+  updates: {
+    topic?: string;
+    prompt?: string;
+    options?: [string, string, string, string];
+    correctIndex?: number;
+    explanation?: string;
+    shortcutTip?: string;
+    status?: 'draft' | 'approved';
+    isPublished?: boolean;
+  }
+): Promise<void> {
+  try {
+    const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.topic !== undefined) clean.topic = updates.topic.trim().slice(0, LIMITS.topicMax);
+    if (updates.prompt !== undefined) clean.prompt = updates.prompt.trim().slice(0, LIMITS.promptMax);
+    if (updates.options !== undefined) {
+      clean.options = updates.options.map((o) => o.trim().slice(0, LIMITS.optionMax));
+    }
+    if (updates.correctIndex !== undefined) {
+      clean.correctIndex = Math.max(0, Math.min(3, Math.floor(updates.correctIndex)));
+    }
+    if (updates.explanation !== undefined) {
+      clean.explanation = updates.explanation.trim().slice(0, LIMITS.explanationMax);
+    }
+    if (updates.shortcutTip !== undefined) {
+      clean.shortcutTip = updates.shortcutTip.trim().slice(0, 600);
+    }
+    if (updates.status !== undefined) clean.status = updates.status;
+    if (updates.isPublished !== undefined) clean.isPublished = Boolean(updates.isPublished);
+
+    await updateDoc(doc(db, 'tests', testId, 'questions', questionId), clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `tests/${testId}/questions/${questionId}`);
+  }
+}
+
+export async function bulkApproveTestQuestions(
+  testId: string,
+  questionIds: string[],
+  alsoPublishTest = true
+): Promise<void> {
+  if (questionIds.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    for (const qId of questionIds) {
+      batch.update(doc(db, 'tests', testId, 'questions', qId), {
+        status: 'approved',
+        isPublished: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (alsoPublishTest) {
+      batch.update(doc(db, 'tests', testId), {
+        isPublished: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    void logAdminActivity({
+      action: 'Bulk approved draft questions',
+      category: 'manage_questions',
+      targetLabel: testId,
+      details: `${questionIds.length} question(s) approved & published`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `tests/${testId}/bulk_approve`);
+  }
+}
+
+export async function generateWeakAreaRemedialDrill(payload: {
+  examName: string;
+  weakTopics: string[];
+  recentWrongPrompts?: string[];
+  count?: number;
+}): Promise<TestQuestion[]> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/practice/generate-weak-variants', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    questions?: GeneratedDraftQuestion[];
+    error?: string;
+  };
+  if (!res.ok || !Array.isArray(data.questions) || data.questions.length === 0) {
+    throw new Error(data.error || 'Could not generate weak-area practice questions.');
+  }
+  return data.questions.map((q, idx) => ({
+    id: `remedial_${Date.now()}_${idx}`,
+    testId: 'ai_weak_remedial',
+    examId: 'remedial',
+    subjectId: '',
+    topic: q.topic || payload.weakTopics[0] || 'Remedial Drill',
+    questionType: q.questionType || 'single_mcq',
+    passageOrSetData: q.passageOrSetData,
+    statements: q.statements,
+    prompt: q.prompt,
+    options: q.options,
+    correctIndex: q.correctIndex,
+    explanation: q.explanation,
+    shortcutTip: q.shortcutTip,
+    difficulty: q.difficulty || 2,
+    pyqTag: q.pyqTag || 'AI Weak-Area Variant',
+    status: 'approved',
+    orderIndex: idx,
+    isFreeSample: true,
+    isPublished: true,
+  }));
+}
+
 
 
 

@@ -51,6 +51,7 @@ import {
 } from '../lib/gamification';
 import {
   generateAiStudyCoachPlan,
+  generateWeakAreaRemedialDrill,
   type AiStudyCoachPlan,
 } from '../lib/platformService';
 import {
@@ -66,6 +67,7 @@ import type {
   MockTest,
   SiteSettings,
   TestAttempt,
+  TestQuestion,
 } from '../types/platform';
 import { GamifiedJourneyTrack } from './GamifiedJourneyTrack';
 import { ShareScorecardModal } from './ShareScorecardModal';
@@ -94,6 +96,7 @@ interface ResultAnalysisDashboardProps {
   onOpenRevision: () => void;
   onAskAiDoubt?: (prompt: string) => void;
   onOpenAiPlanner?: () => void;
+  onLaunchWeakAreaDrill?: (drillTitle: string, questions: TestQuestion[]) => void;
   onSignInToSave: () => void;
   onOpenLegal?: (section: LegalSectionId) => void;
 }
@@ -128,12 +131,13 @@ export function ResultAnalysisDashboard({
   onOpenRevision,
   onAskAiDoubt,
   onOpenAiPlanner,
+  onLaunchWeakAreaDrill,
   onSignInToSave,
   onOpenLegal,
 }: ResultAnalysisDashboardProps) {
-  const [solutionFilter, setSolutionFilter] = useState<'all' | 'incorrect' | 'skipped' | 'correct'>(
-    'all'
-  );
+  const [solutionFilter, setSolutionFilter] = useState<
+    'all' | 'incorrect' | 'skipped' | 'correct' | 'bookmarked'
+  >('all');
   const [solutionTopicFilter, setSolutionTopicFilter] = useState<string>('all');
   const [solutionSearch, setSolutionSearch] = useState('');
   const [spoilerFreeMode, setSpoilerFreeMode] = useState(false);
@@ -161,10 +165,54 @@ export function ResultAnalysisDashboard({
     ? Math.max(1, effectiveTrackStage - 1)
     : effectiveTrackStage;
 
-  // On-demand Gemini AI Post-Test Weakness Debrief
+  // On-demand Gemini AI Post-Test Weakness Debrief & 5-Question AI Remedial Drill
   const [aiDebrief, setAiDebrief] = useState<AiStudyCoachPlan | null>(null);
   const [loadingDebrief, setLoadingDebrief] = useState(false);
   const [debriefError, setDebriefError] = useState<string | null>(null);
+  const [loadingWeakDrill, setLoadingWeakDrill] = useState(false);
+  const [weakDrillError, setWeakDrillError] = useState<string | null>(null);
+
+  const handleLaunchWeakAreaDrill = async () => {
+    if (!onLaunchWeakAreaDrill) return;
+    if (isGuest) {
+      onSignInToSave();
+      return;
+    }
+    setLoadingWeakDrill(true);
+    setWeakDrillError(null);
+    try {
+      const weakTopics =
+        result.weakAreas.length > 0
+          ? result.weakAreas.map((w) => w.topic)
+          : Array.from(
+              new Set(
+                result.solutions
+                  .filter((s) => s.outcome !== 'correct')
+                  .map((s) => s.topic)
+              )
+            ).slice(0, 4);
+      const recentWrongPrompts = result.solutions
+        .filter((s) => s.outcome !== 'correct')
+        .slice(0, 5)
+        .map((s) => `[${s.topic}] ${s.prompt.slice(0, 200)}`);
+
+      const targetTopics = weakTopics.length > 0 ? weakTopics : [test.title];
+      const questions = await generateWeakAreaRemedialDrill({
+        examName,
+        weakTopics: targetTopics,
+        recentWrongPrompts,
+        count: 5,
+      });
+      const drillTitle = `AI Weak-Area Practice · ${targetTopics.slice(0, 2).join(', ')}`;
+      onLaunchWeakAreaDrill(drillTitle, questions);
+    } catch (err) {
+      setWeakDrillError(
+        err instanceof Error ? err.message : 'Could not generate AI weak-area practice right now.'
+      );
+    } finally {
+      setLoadingWeakDrill(false);
+    }
+  };
 
   const handleGenerateDebrief = async () => {
     setLoadingDebrief(true);
@@ -223,7 +271,7 @@ export function ResultAnalysisDashboard({
 
   const comparisonData = useMemo(
     () => [
-      { label: 'Your Score', score: Math.max(0, result.score), fill: '#1D4ED8' },
+      { label: 'Your Score', score: Math.max(0, result.score), fill: '#EAB308' },
       { label: 'Average Score', score: result.averageScore, fill: '#64748B' },
       { label: 'Topper Score', score: result.topperScore, fill: '#059669' },
     ],
@@ -236,7 +284,7 @@ export function ResultAnalysisDashboard({
         topic: t.topic,
         accuracy: t.accuracyPct,
         detail: `${t.correct}/${t.total} correct`,
-        fill: t.accuracyPct < 50 ? '#DC2626' : t.accuracyPct < 75 ? '#1D4ED8' : '#059669',
+        fill: t.accuracyPct < 50 ? '#DC2626' : t.accuracyPct < 75 ? '#EAB308' : '#059669',
       })),
     [result.topicPerformance]
   );
@@ -258,16 +306,101 @@ export function ResultAnalysisDashboard({
     [result.solutions]
   );
 
+  // Section-wise Breakdown Table (server-provided or computed fallback)
+  const sectionRows = useMemo(() => {
+    if (result.sectionBreakdown && result.sectionBreakdown.length > 0) {
+      return result.sectionBreakdown;
+    }
+    const grouped = new Map<
+      string,
+      {
+        section: string;
+        total: number;
+        attempted: number;
+        correct: number;
+        incorrect: number;
+        skipped: number;
+        timeSpentSeconds: number;
+      }
+    >();
+    result.solutions.forEach((s) => {
+      const key = s.topic || 'General';
+      const cur = grouped.get(key) || {
+        section: key,
+        total: 0,
+        attempted: 0,
+        correct: 0,
+        incorrect: 0,
+        skipped: 0,
+        timeSpentSeconds: 0,
+      };
+      cur.total += 1;
+      cur.timeSpentSeconds += s.timeSpentSeconds ?? 0;
+      if (s.outcome === 'correct') {
+        cur.attempted += 1;
+        cur.correct += 1;
+      } else if (s.outcome === 'incorrect') {
+        cur.attempted += 1;
+        cur.incorrect += 1;
+      } else {
+        cur.skipped += 1;
+      }
+      grouped.set(key, cur);
+    });
+    return Array.from(grouped.values()).map((row) => ({
+      section: row.section,
+      total: row.total,
+      attempted: row.attempted,
+      correct: row.correct,
+      incorrect: row.incorrect,
+      skipped: row.skipped,
+      score: Number((row.correct * result.positiveMarks - row.incorrect * result.negativeMarks).toFixed(2)),
+      maxScore: Number((row.total * result.positiveMarks).toFixed(2)),
+      accuracyPct: row.attempted > 0 ? Math.round((row.correct / row.attempted) * 100) : 0,
+      avgTimeSeconds: row.total > 0 ? Math.round(row.timeSpentSeconds / row.total) : 0,
+    }));
+  }, [result]);
+
+  // 4-Quadrant Behavioral Breakdown (server-provided or computed fallback)
+  const quadrants = useMemo(() => {
+    if (result.behavioralQuadrants) return result.behavioralQuadrants;
+    const threshold = Math.max(20, result.topperAvgTimePerQuestion ?? 38);
+    let fastAccurate = 0;
+    let slowAccurate = 0;
+    let fastWrong = 0;
+    let slowWrong = 0;
+    result.solutions.forEach((s) => {
+      const sec = s.timeSpentSeconds ?? 0;
+      if (s.outcome === 'correct') {
+        if (sec <= threshold) fastAccurate += 1;
+        else slowAccurate += 1;
+      } else if (s.outcome === 'incorrect') {
+        if (sec <= threshold) fastWrong += 1;
+        else slowWrong += 1;
+      }
+    });
+    return { fastAccurate, slowAccurate, fastWrong, slowWrong, thresholdSeconds: threshold };
+  }, [result]);
+
   const solutionTopics = useMemo(() => {
     const set = new Set<string>();
     result.solutions.forEach((s) => set.add(s.topic));
     return Array.from(set).sort();
   }, [result.solutions]);
 
+  const bookmarkedSolutionsCount = useMemo(
+    () => result.solutions.filter((s) => bookmarkedIds.has(s.id)).length,
+    [result.solutions, bookmarkedIds]
+  );
+
   const filteredSolutions = useMemo(() => {
     const q = solutionSearch.trim().toLowerCase();
     return result.solutions.filter((s) => {
-      if (solutionFilter !== 'all' && s.outcome !== solutionFilter) return false;
+      if (solutionFilter === 'bookmarked') {
+        if (!bookmarkedIds.has(s.id)) return false;
+      } else if (solutionFilter !== 'all' && s.outcome !== solutionFilter) {
+        return false;
+      }
       if (solutionTopicFilter !== 'all' && s.topic !== solutionTopicFilter) return false;
       if (
         q &&
@@ -279,7 +412,7 @@ export function ResultAnalysisDashboard({
       }
       return true;
     });
-  }, [result.solutions, solutionFilter, solutionTopicFilter, solutionSearch]);
+  }, [result.solutions, solutionFilter, solutionTopicFilter, solutionSearch, bookmarkedIds]);
 
   const handleToggleBookmark = (sol: GradedSolution) => {
     const updated = toggleBookmarkSolutionInVault({
@@ -418,7 +551,7 @@ export function ResultAnalysisDashboard({
           <button
             type="button"
             onClick={onRetake}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors whitespace-nowrap cursor-pointer shadow-xs"
           >
             <RotateCcw className="w-4 h-4" />
             Retake Test
@@ -427,9 +560,9 @@ export function ResultAnalysisDashboard({
       </div>
 
       {/* Gamified XP Earned + Level Progression & Instant "Next Stage" Loop */}
-      <section className="rounded-3xl border border-indigo-100 bg-gradient-to-r from-[#EEF2FF] via-white to-[#F0FDFA] p-5 sm:p-6 shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-5 items-center print:hidden">
+      <section className="rounded-3xl border border-amber-200 bg-gradient-to-r from-[#FEF9C3]/75 via-white to-[#FFFDF7] p-5 sm:p-6 shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-5 items-center print:hidden">
         <div className="lg:col-span-7 flex items-start sm:items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl overflow-hidden border border-amber-200 bg-white shrink-0 shadow-xs">
+          <div className="w-14 h-14 rounded-2xl overflow-hidden border border-amber-300 bg-white shrink-0 shadow-xs">
             <img
               src={LEVEL_EMBLEM_SRC}
               alt={`Level ${gameProfile.level} mastery emblem`}
@@ -439,8 +572,8 @@ export function ResultAnalysisDashboard({
           </div>
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1 font-bold text-[#4F46E5]">
-                <Crown className="w-3.5 h-3.5 text-amber-500" />
+              <span className="inline-flex items-center gap-1 font-bold text-[#0F172A]">
+                <Crown className="w-3.5 h-3.5 text-[#CA8A04]" />
                 +{earnedXp.totalEarnedXp} XP Earned
               </span>
               <span aria-hidden="true" className="text-slate-300">
@@ -454,8 +587,8 @@ export function ResultAnalysisDashboard({
                   <span aria-hidden="true" className="text-slate-300">
                     ·
                   </span>
-                  <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-700 tabular-nums">
-                    <Flame className="w-3.5 h-3.5 text-amber-500" />
+                  <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-800 tabular-nums">
+                    <Flame className="w-3.5 h-3.5 text-[#EAB308]" />
                     {gameProfile.currentStreakDays}d streak
                   </span>
                 </>
@@ -463,13 +596,13 @@ export function ResultAnalysisDashboard({
             </div>
 
             <div className="space-y-1">
-              <div className="h-2.5 w-full bg-indigo-100 rounded-full overflow-hidden">
+              <div className="h-2.5 w-full bg-amber-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-[#4F46E5] to-[#0D9488] rounded-full transition-all duration-500"
+                  className="h-full bg-gradient-to-r from-[#EAB308] to-[#0F172A] rounded-full transition-all duration-500"
                   style={{ width: `${Math.max(8, gameProfile.levelProgressPct)}%` }}
                 />
               </div>
-              <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+              <p className="text-[11px] font-mono text-slate-600 tabular-nums">
                 Base +{earnedXp.baseXp} · Accuracy +{earnedXp.correctXp + earnedXp.accuracyBonusXp}
                 {earnedXp.cutoffBonusXp > 0 ? ` · Cutoff Bonus +${earnedXp.cutoffBonusXp}` : ''} ·{' '}
                 {gameProfile.nextLevelTitle
@@ -481,9 +614,9 @@ export function ResultAnalysisDashboard({
         </div>
 
         {nextRecommendedTest && onStartNextTest && (
-          <div className="lg:col-span-5 lg:border-l lg:border-indigo-100 lg:pl-5 flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center justify-between gap-3">
+          <div className="lg:col-span-5 lg:border-l lg:border-amber-200 lg:pl-5 flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-[#0D9488]">
+              <p className="text-[11px] font-bold text-[#B45309]">
                 Next Stage Ready · +{estimateTestRewardXp(nextRecommendedTest, siteSettings)} XP
               </p>
               <p className="text-sm font-bold text-slate-900 truncate mt-0.5">
@@ -496,7 +629,7 @@ export function ResultAnalysisDashboard({
             <button
               type="button"
               onClick={() => onStartNextTest(nextRecommendedTest)}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               Play Next Test
@@ -660,6 +793,110 @@ export function ResultAnalysisDashboard({
           <p className="text-[11px] font-mono text-slate-500 tabular-nums mt-1">
             Avg {result.avgTimePerQuestion ?? 0}s / Q · Limit {test.durationMinutes}m
           </p>
+        </div>
+      </section>
+
+      {/* Section-Wise Breakdown Table + 4-Quadrant Behavioral Analysis */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                Section-Wise Breakdown
+              </h2>
+              <p className="text-xs text-slate-500">
+                Score, accuracy, and time spent per section or subject area
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                <tr>
+                  <th className="py-2.5 px-4 font-semibold">Section</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Score</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">C / W / S</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Accuracy</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sectionRows.map((row) => (
+                  <tr key={row.section} className="hover:bg-amber-50/30">
+                    <td className="py-3 px-4 font-semibold text-slate-900">{row.section}</td>
+                    <td className="py-3 px-3 text-right font-mono font-bold text-slate-900 tabular-nums">
+                      {row.score}
+                      <span className="font-normal text-slate-400">/{row.maxScore}</span>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      <span className="text-[#059669] font-semibold">{row.correct}</span>
+                      {' / '}
+                      <span className="text-[#DC2626] font-semibold">{row.incorrect}</span>
+                      {' / '}
+                      <span className="text-slate-500">{row.skipped}</span>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono font-semibold tabular-nums">
+                      <span
+                        className={
+                          row.accuracyPct >= 75
+                            ? 'text-[#059669]'
+                            : row.accuracyPct >= 50
+                            ? 'text-[#B45309]'
+                            : 'text-[#DC2626]'
+                        }
+                      >
+                        {row.accuracyPct}%
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                      {row.avgTimeSeconds}s / Q
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900">
+              4-Quadrant Behavioral Matrix
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pacing threshold: <strong className="font-mono">{quadrants.thresholdSeconds}s</strong> / question
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/50 space-y-1">
+              <p className="text-[11px] font-bold text-[#059669]">Fast &amp; Accurate</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                {quadrants.fastAccurate}
+              </p>
+              <p className="text-[11px] text-slate-600">Exam-ready mastery</p>
+            </div>
+            <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/50 space-y-1">
+              <p className="text-[11px] font-bold text-[#B45309]">Slow &amp; Accurate</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                {quadrants.slowAccurate}
+              </p>
+              <p className="text-[11px] text-slate-600">Needs shortcut drills</p>
+            </div>
+            <div className="p-3.5 rounded-xl border border-red-200 bg-red-50/50 space-y-1">
+              <p className="text-[11px] font-bold text-[#DC2626]">Fast &amp; Wrong</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                {quadrants.fastWrong}
+              </p>
+              <p className="text-[11px] text-slate-600">Silly mistakes / rushed guesses</p>
+            </div>
+            <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1">
+              <p className="text-[11px] font-bold text-slate-700">Slow &amp; Wrong</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                {quadrants.slowWrong}
+              </p>
+              <p className="text-[11px] text-slate-600">Concept gaps &amp; time traps</p>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1048,27 +1285,56 @@ export function ResultAnalysisDashboard({
         </div>
       </section>
 
-      {/* Weak Areas to Revise Diagnosis Card */}
+      {/* Weak Areas to Revise + Fix My Weak Areas (AI Practice) CTA */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="flex items-center gap-2.5">
-          {result.weakAreas.length > 0 ? (
-            <AlertTriangle className="w-5 h-5 text-[#DC2626] shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-5 h-5 text-[#059669] shrink-0" />
-          )}
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">
-              {result.weakAreas.length > 0
-                ? 'Weak Areas to Revise (Below 50% Accuracy)'
-                : 'Balanced Performance Across All Topics'}
-            </h2>
-            <p className="text-xs text-slate-500">
-              {result.weakAreas.length > 0
-                ? 'Prioritize these topics before your next timed mock test.'
-                : 'Every topic tested in this paper scored 50% or above. Focus on speed optimization.'}
-            </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            {result.weakAreas.length > 0 ? (
+              <AlertTriangle className="w-5 h-5 text-[#DC2626] shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-[#059669] shrink-0" />
+            )}
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                {result.weakAreas.length > 0
+                  ? 'Weak Areas to Revise (Below 50% Accuracy)'
+                  : 'Balanced Performance Across All Topics'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {result.weakAreas.length > 0
+                  ? 'Prioritize these topics before your next timed mock test.'
+                  : 'Every topic tested in this paper scored 50% or above. Focus on speed optimization.'}
+              </p>
+            </div>
           </div>
+
+          {onLaunchWeakAreaDrill && (
+            <button
+              type="button"
+              disabled={loadingWeakDrill}
+              onClick={() => void handleLaunchWeakAreaDrill()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-xl shadow-xs transition-colors whitespace-nowrap cursor-pointer print:hidden"
+            >
+              {loadingWeakDrill ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Generating 5 Fresh Questions...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  Fix My Weak Areas (AI Practice)
+                </>
+              )}
+            </button>
+          )}
         </div>
+
+        {weakDrillError && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC2626]">
+            {weakDrillError}
+          </div>
+        )}
 
         {result.weakAreas.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
@@ -1207,13 +1473,14 @@ export function ResultAnalysisDashboard({
               {spoilerFreeMode ? 'Spoiler-Free ON' : 'Hide Answers'}
             </button>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
               {(
                 [
                   { id: 'all', label: `All (${result.solutions.length})` },
                   { id: 'incorrect', label: `Incorrect (${result.incorrectCount})` },
                   { id: 'skipped', label: `Skipped (${result.skippedCount})` },
                   { id: 'correct', label: `Correct (${result.correctCount})` },
+                  { id: 'bookmarked', label: `Bookmarked (${bookmarkedSolutionsCount})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -1222,7 +1489,7 @@ export function ResultAnalysisDashboard({
                   onClick={() => setSolutionFilter(tab.id)}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     solutionFilter === tab.id
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-[#FACC15] text-[#0F172A] shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -1378,6 +1645,24 @@ export function ResultAnalysisDashboard({
                     </div>
                   </div>
 
+                  {sol.passageOrSetData && (
+                    <div className="p-3.5 rounded-lg bg-[#FFFDF7] border border-amber-200/80 text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+                      <strong className="text-[#B45309] block mb-1">Passage / Data Set:</strong>
+                      {sol.passageOrSetData}
+                    </div>
+                  )}
+
+                  {sol.statements && sol.statements.length > 0 && (
+                    <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1 text-xs text-slate-800">
+                      {sol.statements.map((stmt, stIdx) => (
+                        <p key={stIdx}>
+                          <strong className="font-mono text-[#B45309] mr-1.5">{stIdx + 1}.</strong>
+                          {stmt}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                     {sol.options.map((opt, optIdx) => {
                       const isCorrect = optIdx === sol.correctIndex;
@@ -1408,14 +1693,24 @@ export function ResultAnalysisDashboard({
                     <button
                       type="button"
                       onClick={() => setRevealedIds((prev) => new Set(prev).add(sol.id))}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer print:hidden"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FACC15] border border-amber-300 rounded-lg cursor-pointer print:hidden"
                     >
                       <Eye className="w-3.5 h-3.5" />
                       Reveal Answer &amp; Explanation
                     </button>
                   ) : (
-                    <div className="p-4 rounded-lg bg-slate-50 border border-slate-100 text-xs text-slate-700 leading-relaxed">
-                      <strong className="text-slate-900">Explanation:</strong> {sol.explanation}
+                    <div className="space-y-2.5">
+                      <div className="p-4 rounded-lg bg-slate-50 border border-slate-100 text-xs text-slate-700 leading-relaxed">
+                        <strong className="text-slate-900">Explanation:</strong> {sol.explanation}
+                      </div>
+                      {sol.shortcutTip && (
+                        <div className="p-3.5 rounded-lg bg-[#FEF9C3]/75 border border-amber-300 text-xs text-[#0F172A] leading-relaxed flex items-start gap-2">
+                          <Zap className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" />
+                          <div>
+                            <strong className="font-bold">Exam Shortcut Tip:</strong> {sol.shortcutTip}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 

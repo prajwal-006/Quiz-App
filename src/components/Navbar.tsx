@@ -116,7 +116,7 @@ export function Navbar({
         <div className="bg-[#0F172A] text-slate-100 text-xs">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-4">
             <p className="inline-flex items-center gap-2 truncate">
-              <Megaphone className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <Megaphone className="w-3.5 h-3.5 text-[#FACC15] shrink-0" />
               <span className="truncate">{siteSettings.announcementText}</span>
             </p>
             <button
@@ -132,7 +132,7 @@ export function Navbar({
       )}
 
       {/* Strict 3-Zone Top Bar */}
-      <header className="bg-white/95 backdrop-blur-sm border-b border-slate-200">
+      <header className="bg-white/95 backdrop-blur-sm border-b border-amber-200/70">
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-6">
           {/* Zone 1: Mobile Drawer Button + Single-line Wordmark */}
           <div className="flex items-center gap-2.5 shrink-0">
@@ -140,16 +140,19 @@ export function Navbar({
               type="button"
               onClick={onOpenMobileMenu}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+              className="lg:hidden p-2 -ml-1 text-slate-700 hover:text-slate-950 hover:bg-amber-50 rounded-lg cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
             <button
               type="button"
               onClick={() => onNavigate({ view: 'home' })}
-              className="font-display text-xl font-bold tracking-tight text-slate-900 hover:text-[#4F46E5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-slate-950 hover:text-amber-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {siteSettings.siteTitle || 'ScoreVault'}
+              <span className="w-7 h-7 rounded-lg bg-[#FACC15] text-[#0F172A] font-display font-extrabold text-sm inline-flex items-center justify-center shadow-xs">
+                SV
+              </span>
+              <span>{siteSettings.siteTitle || 'ScoreVault'}</span>
             </button>
           </div>
 
@@ -158,14 +161,14 @@ export function Navbar({
             {navItems.map((item) => {
               const isActive =
                 route.view === item.id ||
-                (item.id === 'home' && (route.view === 'exam' || route.view === 'analysis'));
+                (item.id === 'home' && (route.view === 'exam' || route.view === 'analysis' || route.view === 'blitz'));
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => onNavigate(item.target)}
                   className={`relative py-5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isActive ? 'text-slate-900 font-semibold' : 'text-slate-600 hover:text-slate-900'
+                    isActive ? 'text-slate-950 font-bold' : 'text-slate-600 hover:text-slate-950'
                   }`}
                 >
                   {item.label}
@@ -173,7 +176,7 @@ export function Navbar({
                     <motion.span
                       layoutId="nav-underline"
                       transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                      className="absolute inset-x-0 bottom-0 h-0.5 bg-[#4F46E5]"
+                      className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-[#EAB308]"
                     />
                   )}
                 </button>
@@ -187,21 +190,21 @@ export function Navbar({
               <button
                 type="button"
                 onClick={onInstallApp}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#4F46E5] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FEF08A] border border-amber-300 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
                 <span>Install App</span>
               </button>
             )}
             {authLoading ? (
-              <div className="h-9 w-32 rounded-xl bg-slate-100 animate-pulse" />
+              <div className="h-9 w-32 rounded-xl bg-amber-50 animate-pulse" />
             ) : !user ? (
               <button
                 type="button"
                 onClick={onSignIn}
-                className="px-4 py-2 text-sm font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-4 py-2 text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Register / Login
+                Sign In
               </button>
             ) : (
               <div className="relative">
@@ -209,7 +212,7 @@ export function Navbar({
                   type="button"
                   onClick={() => setMenuOpen((prev) => !prev)}
                   aria-expanded={menuOpen}
-                  className="inline-flex items-center gap-2.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-800 bg-slate-50/90 hover:bg-slate-100 border border-slate-200/80 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2.5 px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-900 bg-[#FFFBEB] hover:bg-[#FEF9C3] border border-amber-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {user.photoURL ? (
                     <img
@@ -219,28 +222,28 @@ export function Navbar({
                       className="w-6 h-6 rounded-full object-cover shrink-0"
                     />
                   ) : (
-                    <span className="w-6 h-6 rounded-full bg-[#1D4ED8] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                    <span className="w-6 h-6 rounded-full bg-[#0F172A] text-[#FACC15] text-xs font-bold flex items-center justify-center shrink-0">
                       {firstName.charAt(0).toUpperCase()}
                     </span>
                   )}
                   <span className="max-w-[110px] truncate">{firstName}</span>
                   {activePass && (
                     <>
-                      <span aria-hidden="true" className="text-slate-300 hidden sm:inline">
+                      <span aria-hidden="true" className="text-amber-300 hidden sm:inline">
                         ·
                       </span>
-                      <span className="hidden sm:inline font-mono text-xs tabular-nums text-[#059669] font-semibold">
+                      <span className="hidden sm:inline font-mono text-xs tabular-nums text-[#059669] font-bold">
                         {daysLeft}d left
                       </span>
                     </>
                   )}
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                 </button>
 
                 {menuOpen && (
-                  <div className="absolute right-0 mt-2 w-72 bg-white border border-slate-200 rounded-xl shadow-lg p-4 z-50">
+                  <div className="absolute right-0 mt-2 w-72 bg-white border border-amber-200 rounded-xl shadow-xl p-4 z-50">
                     <div className="pb-3 border-b border-slate-100">
-                      <p className="text-sm font-semibold text-slate-900 truncate">
+                      <p className="text-sm font-bold text-slate-950 truncate">
                         {profile?.displayName || user.displayName || 'Learner'}
                       </p>
                       <p className="text-xs text-slate-500 truncate mt-0.5">
@@ -251,12 +254,12 @@ export function Navbar({
                     <div className="py-3 border-b border-slate-100 space-y-2 text-xs">
                       <div className="flex items-center justify-between gap-2 text-slate-600">
                         <span className="inline-flex items-center gap-1.5">
-                          <Ticket className="w-3.5 h-3.5 text-slate-400" />
+                          <Ticket className="w-3.5 h-3.5 text-amber-600" />
                           Pass Status
                         </span>
                         <span
                           className={`font-semibold ${
-                            activePass ? 'text-[#059669]' : 'text-slate-800'
+                            activePass ? 'text-[#059669]' : 'text-slate-900'
                           }`}
                         >
                           {activePass ? profile?.activePassName || 'Active Pass' : 'No Active Pass'}
@@ -290,10 +293,10 @@ export function Navbar({
                         return (
                           <div className="flex items-center justify-between gap-2 text-slate-600">
                             <span className="inline-flex items-center gap-1.5">
-                              <ShieldCheck className="w-3.5 h-3.5 text-[#4F46E5]" />
+                              <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
                               {tierMeta.shortBadge}
                             </span>
-                            <span className="font-semibold text-[#4F46E5] truncate max-w-[140px]">
+                            <span className="font-bold text-slate-950 truncate max-w-[140px]">
                               {adminAccess?.roleTitle || tierMeta.uniqueName}
                             </span>
                           </div>
@@ -308,9 +311,9 @@ export function Navbar({
                           setMenuOpen(false);
                           onNavigate({ view: 'passes' });
                         }}
-                        className="w-full text-left px-2.5 py-2 text-xs font-semibold text-[#1D4ED8] hover:bg-blue-50 rounded-md transition-colors cursor-pointer"
+                        className="w-full text-left px-2.5 py-2 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FEF08A] rounded-lg transition-colors cursor-pointer"
                       >
-                        {activePass ? 'Extend or Manage Pass' : 'Buy Unlimited Pass'}
+                        {activePass ? 'Extend or Manage Pass' : 'Buy Exam Pass'}
                       </button>
                       <button
                         type="button"
@@ -318,7 +321,7 @@ export function Navbar({
                           setMenuOpen(false);
                           onNavigate({ view: 'refer' });
                         }}
-                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#059669] hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#059669] hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
                       >
                         <Gift className="w-3.5 h-3.5" />
                         Refer &amp; Earn (₹{walletBalanceInr})
@@ -330,9 +333,9 @@ export function Navbar({
                             setMenuOpen(false);
                             onNavigate({ view: 'admin' });
                           }}
-                          className="w-full text-left px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                          className="w-full text-left px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                         >
-                          Open Admin Control Panel
+                          Open Owner Command Center
                         </button>
                       )}
                       <button
@@ -341,7 +344,7 @@ export function Navbar({
                           setMenuOpen(false);
                           onSignOut();
                         }}
-                        className="w-full inline-flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                        className="w-full inline-flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                       >
                         <LogOut className="w-3.5 h-3.5" />
                         Sign out

@@ -8,13 +8,18 @@
 
 @layer base {
   :root {
-    --sv-canvas: #F7F8FC;
+    --sv-canvas: #FFFDF7;
     --sv-surface: #FFFFFF;
-    --sv-surface-soft: #F1F4FB;
-    --sv-ink: #131B2E;
-    --sv-accent: #4F46E5;
-    --sv-accent-hover: #4338CA;
-    --sv-sage: #0D9488;
+    --sv-surface-soft: #FEFCE8;
+    --sv-ink: #0F172A;
+    --sv-ink-muted: #475569;
+    --sv-yellow: #FACC15;
+    --sv-yellow-deep: #EAB308;
+    --sv-yellow-soft: #FEF9C3;
+    --sv-yellow-border: #FDE047;
+    --sv-accent: #EAB308;
+    --sv-accent-hover: #CA8A04;
+    --sv-sage: #059669;
     --sv-gold: #D97706;
   }
 
@@ -23,8 +28,8 @@
     background-color: var(--sv-canvas);
     color: var(--sv-ink);
     background-image:
-      radial-gradient(640px circle at 8% -6%, rgba(99, 102, 241, 0.06), transparent 65%),
-      radial-gradient(560px circle at 94% 4%, rgba(20, 184, 166, 0.06), transparent 60%);
+      radial-gradient(720px circle at 10% -4%, rgba(250, 204, 21, 0.14), transparent 62%),
+      radial-gradient(560px circle at 92% 4%, rgba(234, 179, 8, 0.08), transparent 58%);
     background-attachment: fixed;
   }
 
@@ -39,12 +44,40 @@
 
 .sv-card {
   background-color: #ffffff;
-  border: 1px solid rgba(226, 232, 240, 0.85);
-  box-shadow: 0 2px 14px -4px rgba(19, 27, 46, 0.05);
+  border: 1px solid rgba(226, 232, 240, 0.92);
+  box-shadow: 0 2px 14px -4px rgba(15, 23, 42, 0.05);
+}
+
+.sv-card-warm {
+  background-color: #ffffff;
+  border: 1px solid #FDE68A;
+  box-shadow: 0 4px 18px -6px rgba(234, 179, 8, 0.14);
 }
 
 .sv-hero-wash {
-  background: linear-gradient(135deg, #ffffff 0%, #f5f7ff 58%, #f0fdfa 100%);
+  background: linear-gradient(135deg, #FFFFFF 0%, #FFFBEB 55%, #FEF9C3 100%);
+}
+
+.sv-btn-yellow {
+  background-color: #FACC15;
+  color: #0F172A;
+  font-weight: 700;
+  transition: background-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
+}
+
+.sv-btn-yellow:hover {
+  background-color: #EAB308;
+}
+
+.sv-btn-charcoal {
+  background-color: #0F172A;
+  color: #FACC15;
+  font-weight: 700;
+  transition: background-color 150ms ease;
+}
+
+.sv-btn-charcoal:hover {
+  background-color: #1E293B;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -61,7 +94,8 @@
     background-image: none !important;
   }
   header,
-  footer {
+  footer,
+  aside {
     display: none !important;
   }
 }

@@ -306,21 +306,21 @@ export function GamifiedJourneyTrack({
   return (
     <section
       aria-label="Gamified rank journey track"
-      className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-xs"
+      className="bg-white border border-amber-200/80 rounded-2xl overflow-hidden shadow-xs"
     >
       {/* Header strip */}
       <div
         className={`px-5 ${
           compact ? 'py-3.5' : 'py-4'
-        } border-b border-slate-100 bg-gradient-to-r from-[#EEF2FF]/70 via-white to-[#F0FDFA]/70 flex flex-wrap items-center justify-between gap-3`}
+        } border-b border-amber-100 bg-gradient-to-r from-[#FFFBEB] via-white to-[#FEF9C3]/60 flex flex-wrap items-center justify-between gap-3`}
       >
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <Trophy className="w-4 h-4 text-[#4F46E5] shrink-0" />
-            <h3 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight truncate">
+            <Trophy className="w-4 h-4 text-[#CA8A04] shrink-0" />
+            <h3 className="text-sm sm:text-base font-bold text-slate-950 tracking-tight truncate">
               {trackTitle}
             </h3>
-            <span className="font-mono text-xs font-bold text-[#4F46E5] bg-indigo-50 border border-indigo-200/70 px-2 py-0.5 rounded-md tabular-nums">
+            <span className="font-mono text-xs font-bold text-[#0F172A] bg-[#FEF9C3] border border-amber-300 px-2 py-0.5 rounded-md tabular-nums">
               Stage {safeCurrent} / {safeTotal}
             </span>
           </div>
@@ -328,7 +328,7 @@ export function GamifiedJourneyTrack({
             {celebrationLabel ||
               `${moverMeta.name} · ${
                 advanceWithoutPassing
-                  ? 'Every completed test moves you forward — pass minimum marks to earn Gold Stars & Bonus Points.'
+                  ? 'Every completed test moves you forward — pass minimum marks to earn Gold Stars & Bonus XP.'
                   : 'Clear minimum pass marks on each mock test to drive to the next milestone.'
               }`}
           </p>
@@ -336,17 +336,17 @@ export function GamifiedJourneyTrack({
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {typeof totalXp === 'number' && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs">
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-200 text-xs">
               <Award className="w-3.5 h-3.5 text-[#D97706]" />
-              <span className="font-mono font-bold text-slate-900 tabular-nums">
+              <span className="font-mono font-bold text-slate-950 tabular-nums">
                 {totalXp.toLocaleString('en-IN')}
               </span>
-              <span className="text-slate-500">pts</span>
+              <span className="text-slate-500">XP</span>
             </div>
           )}
 
           {typeof streakDays === 'number' && streakDays > 0 && (
-            <div className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200/80 text-xs font-semibold text-[#B45309]">
+            <div className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FEF9C3] border border-amber-300 text-xs font-bold text-[#0F172A]">
               <Flame className="w-3.5 h-3.5 text-[#D97706]" />
               <span className="font-mono tabular-nums">{streakDays}d</span>
             </div>
@@ -355,10 +355,10 @@ export function GamifiedJourneyTrack({
           <button
             type="button"
             onClick={() => setReplayNonce((n) => n + 1)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-amber-50 border border-slate-200 rounded-lg cursor-pointer"
             title="Replay mover animation"
           >
-            <RotateCcw className="w-3.5 h-3.5 text-[#4F46E5]" />
+            <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
             Replay Drive
           </button>
 
@@ -366,7 +366,7 @@ export function GamifiedJourneyTrack({
             <button
               type="button"
               onClick={onActionCta}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-lg cursor-pointer"
             >
               <Play className="w-3.5 h-3.5" />
               {actionCtaLabel}
@@ -376,7 +376,7 @@ export function GamifiedJourneyTrack({
       </div>
 
       {/* Winding Game Circuit SVG Canvas */}
-      <div className="px-3 sm:px-5 py-4 bg-[#FAFBFD] overflow-x-auto">
+      <div className="px-3 sm:px-5 py-4 bg-[#FFFDF7] overflow-x-auto">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="w-full min-w-[600px] h-auto select-none"
@@ -385,9 +385,9 @@ export function GamifiedJourneyTrack({
         >
           <defs>
             <linearGradient id="sv-track-active" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#4F46E5" />
-              <stop offset="55%" stopColor="#0D9488" />
-              <stop offset="100%" stopColor="#F59E0B" />
+              <stop offset="0%" stopColor="#0F172A" />
+              <stop offset="50%" stopColor="#EAB308" />
+              <stop offset="100%" stopColor="#FACC15" />
             </linearGradient>
           </defs>
 
@@ -405,7 +405,7 @@ export function GamifiedJourneyTrack({
           <path
             d={pathD}
             fill="none"
-            stroke="#F1F5F9"
+            stroke="#F8FAFC"
             strokeWidth="18"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -449,10 +449,10 @@ export function GamifiedJourneyTrack({
                     cx="0"
                     cy="0"
                     r="26"
-                    fill="#4F46E5"
-                    fillOpacity="0.12"
-                    stroke="#4F46E5"
-                    strokeWidth="1.5"
+                    fill="#FACC15"
+                    fillOpacity="0.22"
+                    stroke="#EAB308"
+                    strokeWidth="1.8"
                     strokeDasharray="4 4"
                   />
                 )}
@@ -464,23 +464,23 @@ export function GamifiedJourneyTrack({
                   r={isCurrent ? 19 : 16}
                   fill={
                     isCurrent
-                      ? '#4F46E5'
+                      ? '#0F172A'
                       : isPassed
-                      ? '#FEF3C7'
+                      ? '#FEF08A'
                       : isCompleted
-                      ? '#CCFBF1'
+                      ? '#D1FAE5'
                       : '#FFFFFF'
                   }
                   stroke={
                     isCurrent
-                      ? '#312E81'
+                      ? '#EAB308'
                       : isPassed
-                      ? '#D97706'
+                      ? '#CA8A04'
                       : isCompleted
-                      ? '#0D9488'
+                      ? '#059669'
                       : '#CBD5E1'
                   }
-                  strokeWidth={isCurrent ? 2.5 : 2}
+                  strokeWidth={isCurrent ? 2.8 : 2}
                 />
 
                 {/* Stage Number or Gold Star / Check */}
@@ -489,14 +489,14 @@ export function GamifiedJourneyTrack({
                     <Star
                       width={14}
                       height={14}
-                      fill="#D97706"
-                      stroke="#B45309"
+                      fill="#EAB308"
+                      stroke="#A16207"
                       strokeWidth={1.6}
                     />
                   </g>
                 ) : isCompleted && !isCurrent ? (
                   <g transform="translate(-7, -7)">
-                    <Check width={14} height={14} stroke="#0F766E" strokeWidth={2.8} />
+                    <Check width={14} height={14} stroke="#047857" strokeWidth={2.8} />
                   </g>
                 ) : (
                   <text
@@ -506,7 +506,7 @@ export function GamifiedJourneyTrack({
                     fontSize="12"
                     fontWeight="700"
                     fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                    fill={isCurrent ? '#FFFFFF' : '#475569'}
+                    fill={isCurrent ? '#FACC15' : '#475569'}
                   >
                     {node.stage}
                   </text>
@@ -519,7 +519,7 @@ export function GamifiedJourneyTrack({
                   textAnchor="middle"
                   fontSize="10.5"
                   fontWeight={isCurrent || isFinal ? '700' : '600'}
-                  fill={isCurrent ? '#4F46E5' : isFinal ? '#B45309' : '#64748B'}
+                  fill={isCurrent ? '#0F172A' : isFinal ? '#A16207' : '#64748B'}
                 >
                   {isFinal ? `Lv.${node.stage} Goal` : `Lv.${node.stage}`}
                 </text>
@@ -530,7 +530,7 @@ export function GamifiedJourneyTrack({
           {/* Animated Moving Token riding smoothly along the track */}
           <g
             transform={`translate(${moverPose.x}, ${moverPose.y - 14})`}
-            style={{ filter: 'drop-shadow(0 4px 6px rgba(15, 23, 42, 0.18))' }}
+            style={{ filter: 'drop-shadow(0 4px 6px rgba(15, 23, 42, 0.2))' }}
           >
             <g
               transform={
@@ -551,20 +551,20 @@ export function GamifiedJourneyTrack({
       <div className="px-5 py-2.5 border-t border-slate-100 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
         <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-[#FEF3C7] border border-[#D97706]" />
+            <span className="w-3 h-3 rounded-full bg-[#FEF08A] border border-[#CA8A04]" />
             Gold Star (Passed Min. Marks)
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-[#CCFBF1] border border-[#0D9488]" />
+            <span className="w-3 h-3 rounded-full bg-[#D1FAE5] border border-[#059669]" />
             Completed Stage
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-[#4F46E5]" />
+            <span className="w-3 h-3 rounded-full bg-[#0F172A] border border-[#EAB308]" />
             Current Position
           </span>
         </div>
         <span className="font-medium text-slate-500">
-          Mover: <strong className="text-slate-800">{moverMeta.name}</strong>
+          Mover: <strong className="text-slate-900">{moverMeta.name}</strong>
         </span>
       </div>
     </section>

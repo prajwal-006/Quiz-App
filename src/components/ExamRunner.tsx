@@ -13,6 +13,7 @@ import {
   FileText,
   Flag,
   HelpCircle,
+  Info,
   LayoutGrid,
   Loader2,
   Lock,
@@ -117,11 +118,13 @@ export function ExamRunner({
   const [reportDetails, setReportDetails] = useState('');
   const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [restoredDraftBanner, setRestoredDraftBanner] = useState(false);
   const [lockedPaywallOpen, setLockedPaywallOpen] = useState(false);
+  const [lockedSectionIndex, setLockedSectionIndex] = useState(0);
 
   const effectiveTotalQuestions = Math.max(
     questions.length,
@@ -130,6 +133,37 @@ export function ExamRunner({
   const lockedQuestionsCount = isPreviewLocked
     ? Math.max(0, effectiveTotalQuestions - questions.length)
     : 0;
+
+  // Derive ordered section groups early so strict sectional lock & per-section timers can share them
+  const sectionGroups = useMemo(() => {
+    const groups: Array<{
+      name: string;
+      firstIndex: number;
+      lastIndex: number;
+      total: number;
+      answered: number;
+    }> = [];
+    const byName = new Map<string, (typeof groups)[number]>();
+    questions.forEach((q, idx) => {
+      const name = q.topic || 'General';
+      let entry = byName.get(name);
+      if (!entry) {
+        entry = { name, firstIndex: idx, lastIndex: idx, total: 0, answered: 0 };
+        byName.set(name, entry);
+        groups.push(entry);
+      }
+      entry.lastIndex = idx;
+      entry.total += 1;
+      if (answers[q.id] !== undefined) entry.answered += 1;
+    });
+    return groups;
+  }, [questions, answers]);
+
+  const strictSectionLock =
+    mode === 'timed' && test.allowSectionSwitching === false && sectionGroups.length > 1;
+  const activeLockedSection = strictSectionLock
+    ? sectionGroups[Math.min(lockedSectionIndex, Math.max(0, sectionGroups.length - 1))]
+    : null;
 
   const [secondsLeft, setSecondsLeft] = useState(totalLimitSeconds);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -141,6 +175,29 @@ export function ExamRunner({
     });
     return map;
   });
+
+  // Ensure every section in strict sectional lock has an active countdown
+  useEffect(() => {
+    if (!strictSectionLock || sectionGroups.length === 0) return;
+    setSectionSecondsLeft((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      const fallbackPerSection = Math.max(60, Math.floor(totalLimitSeconds / sectionGroups.length));
+      sectionGroups.forEach((sec) => {
+        const matched = (test.sectionalTimers || []).find(
+          (st) =>
+            sec.name.toLowerCase().includes(st.section.toLowerCase()) ||
+            st.section.toLowerCase().includes(sec.name.toLowerCase())
+        );
+        const key = matched?.section || sec.name;
+        if (next[key] === undefined) {
+          next[key] = matched ? Math.max(60, Math.floor(matched.durationMinutes) * 60) : fallbackPerSection;
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [strictSectionLock, sectionGroups, test.sectionalTimers, totalLimitSeconds]);
 
   const autoSubmittedRef = useRef(false);
   const draftLoadedRef = useRef(false);
@@ -238,18 +295,30 @@ export function ExamRunner({
     });
   }, [onSubmit, submitting, userId, test.id, mode]);
 
-  // Master 1-second clock + per-question stopwatch + optional per-section countdown
+  const advanceToNextLockedSection = useCallback(() => {
+    if (!strictSectionLock) return;
+    if (lockedSectionIndex + 1 < sectionGroups.length) {
+      const nextSecIdx = lockedSectionIndex + 1;
+      setLockedSectionIndex(nextSecIdx);
+      setCurrentIndex(sectionGroups[nextSecIdx].firstIndex);
+    } else {
+      triggerSubmit();
+    }
+  }, [strictSectionLock, lockedSectionIndex, sectionGroups, triggerSubmit]);
+
+  // Master 1-second clock + per-question stopwatch + per-section countdown with strict auto-advance
   useEffect(() => {
     if (loading || questions.length === 0 || submitting || paused) return;
     const currentQ = questions[currentIndex];
     const currentQId = currentQ?.id;
-    const matchingSectionKey =
-      mode === 'timed' && test.sectionalTimers && test.sectionalTimers.length > 0 && currentQ
-        ? test.sectionalTimers.find(
+    const matchedTimerKey =
+      mode === 'timed' && currentQ
+        ? (test.sectionalTimers || []).find(
             (s) =>
               s.section.toLowerCase() === currentQ.topic.toLowerCase() ||
-              currentQ.topic.toLowerCase().includes(s.section.toLowerCase())
-          )?.section
+              currentQ.topic.toLowerCase().includes(s.section.toLowerCase()) ||
+              s.section.toLowerCase().includes(currentQ.topic.toLowerCase())
+          )?.section || (strictSectionLock ? activeLockedSection?.name : undefined)
         : undefined;
 
     const interval = window.setInterval(() => {
@@ -260,11 +329,16 @@ export function ExamRunner({
           [currentQId]: (prev[currentQId] ?? 0) + 1,
         }));
       }
-      if (matchingSectionKey) {
+      if (matchedTimerKey) {
         setSectionSecondsLeft((prev) => {
-          const cur = prev[matchingSectionKey] ?? 0;
-          if (cur <= 0) return prev;
-          return { ...prev, [matchingSectionKey]: cur - 1 };
+          const cur = prev[matchedTimerKey] ?? 0;
+          if (cur <= 1) {
+            if (strictSectionLock) {
+              window.setTimeout(() => advanceToNextLockedSection(), 0);
+            }
+            return { ...prev, [matchedTimerKey]: 0 };
+          }
+          return { ...prev, [matchedTimerKey]: cur - 1 };
         });
       }
       if (mode === 'timed') {
@@ -279,7 +353,19 @@ export function ExamRunner({
       }
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [loading, questions, currentIndex, submitting, paused, mode, triggerSubmit, test.sectionalTimers]);
+  }, [
+    loading,
+    questions,
+    currentIndex,
+    submitting,
+    paused,
+    mode,
+    triggerSubmit,
+    test.sectionalTimers,
+    strictSectionLock,
+    activeLockedSection?.name,
+    advanceToNextLockedSection,
+  ]);
 
   const getQuestionStatus = useCallback(
     (qId: string): PaletteStatus => {
@@ -295,19 +381,22 @@ export function ExamRunner({
     [answers, markedIds, visitedIds]
   );
 
+  // Authentic 5-state TCS-iON / NTA / IBPS live counters
   const stats = useMemo(() => {
     let answered = 0;
     let notAnswered = 0;
     let marked = 0;
+    let answeredMarked = 0;
     let notVisited = 0;
     questions.forEach((q) => {
       const st = getQuestionStatus(q.id);
       if (st === 'answered') answered += 1;
-      else if (st === 'answered_marked' || st === 'marked') marked += 1;
+      else if (st === 'answered_marked') answeredMarked += 1;
+      else if (st === 'marked') marked += 1;
       else if (st === 'not_answered') notAnswered += 1;
       else notVisited += 1;
     });
-    return { answered, notAnswered, marked, notVisited };
+    return { answered, notAnswered, marked, answeredMarked, notVisited };
   }, [questions, getQuestionStatus]);
 
   // Sync fullscreen status when user presses Esc
@@ -331,28 +420,25 @@ export function ExamRunner({
     }
   }, []);
 
-  // Derive distinct ordered sections/topics for the live Section Switcher bar
-  const sectionGroups = useMemo(() => {
-    const groups: Array<{
-      name: string;
-      firstIndex: number;
-      total: number;
-      answered: number;
-    }> = [];
-    const byName = new Map<string, (typeof groups)[number]>();
-    questions.forEach((q, idx) => {
-      const name = q.topic || 'General';
-      let entry = byName.get(name);
-      if (!entry) {
-        entry = { name, firstIndex: idx, total: 0, answered: 0 };
-        byName.set(name, entry);
-        groups.push(entry);
+  const isIndexInActiveSection = useCallback(
+    (idx: number) => {
+      if (!strictSectionLock || !activeLockedSection) return true;
+      return (questions[idx]?.topic || 'General') === activeLockedSection.name;
+    },
+    [strictSectionLock, activeLockedSection, questions]
+  );
+
+  const getAdjacentIndex = useCallback(
+    (fromIdx: number, direction: 1 | -1): number | null => {
+      let probe = fromIdx + direction;
+      while (probe >= 0 && probe < questions.length) {
+        if (isIndexInActiveSection(probe)) return probe;
+        probe += direction;
       }
-      entry.total += 1;
-      if (answers[q.id] !== undefined) entry.answered += 1;
-    });
-    return groups;
-  }, [questions, answers]);
+      return null;
+    },
+    [questions.length, isIndexInActiveSection]
+  );
 
   const selectOption = useCallback(
     (optIndex: number) => {
@@ -364,13 +450,16 @@ export function ExamRunner({
         return { ...prev, [currentQuestion.id]: list.filter((i) => i !== optIndex) };
       });
       setAnswers((prev) => ({ ...prev, [currentQuestion.id]: optIndex }));
-      if (autoAdvance && currentIndex + 1 < questions.length) {
-        window.setTimeout(() => {
-          setCurrentIndex((prev) => Math.min(questions.length - 1, prev + 1));
-        }, 220);
+      if (autoAdvance) {
+        const nextIdx = getAdjacentIndex(currentIndex, 1);
+        if (nextIdx !== null) {
+          window.setTimeout(() => {
+            setCurrentIndex(nextIdx);
+          }, 220);
+        }
       }
     },
-    [currentQuestion, paused, autoAdvance, currentIndex, questions.length]
+    [currentQuestion, paused, autoAdvance, currentIndex, getAdjacentIndex]
   );
 
   const toggleEliminateOption = useCallback(
@@ -410,10 +499,11 @@ export function ExamRunner({
       next.delete(currentQuestion.id);
       return next;
     });
-    if (currentIndex + 1 < questions.length) {
-      setCurrentIndex((prev) => prev + 1);
+    const nextIdx = getAdjacentIndex(currentIndex, 1);
+    if (nextIdx !== null) {
+      setCurrentIndex(nextIdx);
     }
-  }, [currentQuestion, currentIndex, questions.length]);
+  }, [currentQuestion, currentIndex, getAdjacentIndex]);
 
   const markForReviewAndNext = useCallback(() => {
     if (!currentQuestion) return;
@@ -422,10 +512,11 @@ export function ExamRunner({
       next.add(currentQuestion.id);
       return next;
     });
-    if (currentIndex + 1 < questions.length) {
-      setCurrentIndex((prev) => prev + 1);
+    const nextIdx = getAdjacentIndex(currentIndex, 1);
+    if (nextIdx !== null) {
+      setCurrentIndex(nextIdx);
     }
-  }, [currentQuestion, currentIndex, questions.length]);
+  }, [currentQuestion, currentIndex, getAdjacentIndex]);
 
   const toggleBookmark = useCallback(() => {
     if (!currentQuestion) return;
@@ -447,13 +538,14 @@ export function ExamRunner({
         setShortcutsOpen((prev) => !prev);
       } else if (e.key === 'Escape') {
         setShortcutsOpen(false);
+        setInstructionsOpen(false);
         setCalculatorOpen(false);
         setScratchpadOpen(false);
         setPaperViewOpen(false);
         setReportModalOpen(false);
       } else if (['1', '2', '3', '4'].includes(e.key)) {
         selectOption(Number(e.key) - 1);
-      } else if (e.key.toLowerCase() === 's') {
+      } else if (e.key.toLowerCase() === 's' || e.key.toLowerCase() === 'n') {
         e.preventDefault();
         saveAndNext();
       } else if (e.key.toLowerCase() === 'm') {
@@ -475,10 +567,12 @@ export function ExamRunner({
       } else if (e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setPaperViewOpen((prev) => !prev);
-      } else if (e.key === 'ArrowRight' && currentIndex + 1 < questions.length) {
-        setCurrentIndex((prev) => prev + 1);
-      } else if (e.key === 'ArrowLeft' && currentIndex > 0) {
-        setCurrentIndex((prev) => prev - 1);
+      } else if (e.key === 'ArrowRight') {
+        const nextIdx = getAdjacentIndex(currentIndex, 1);
+        if (nextIdx !== null) setCurrentIndex(nextIdx);
+      } else if (e.key === 'ArrowLeft') {
+        const prevIdx = getAdjacentIndex(currentIndex, -1);
+        if (prevIdx !== null) setCurrentIndex(prevIdx);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -494,7 +588,7 @@ export function ExamRunner({
     clearResponse,
     toggleBookmark,
     currentIndex,
-    questions.length,
+    getAdjacentIndex,
   ]);
 
   if (loading) {
@@ -534,17 +628,20 @@ export function ExamRunner({
   const eliminatedForCurrent = eliminated[currentQuestion.id] ?? [];
   const isCurrentBookmarked = bookmarkedIds.has(currentQuestion.id);
   const currentQSeconds = questionTimes[currentQuestion.id] ?? 0;
+  const prevQuestionIdx = getAdjacentIndex(currentIndex, -1);
+  const nextQuestionIdx = getAdjacentIndex(currentIndex, 1);
+  const hasPassagePane = Boolean(currentQuestion.passageOrSetData?.trim());
 
-  // Theme tokens for Night Exam Mode vs Light Cobalt Mode
+  // Theme tokens for Night Exam Mode vs Warm Yellow & Charcoal CBT Mode
   const dark = nightExamMode;
-  const pageBg = dark ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900';
+  const pageBg = dark ? 'bg-slate-950 text-slate-100' : 'bg-[#FFFDF7] text-[#0F172A]';
   const surfaceBg = dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200';
   const mutedText = dark ? 'text-slate-400' : 'text-slate-500';
-  const headingText = dark ? 'text-slate-100' : 'text-slate-900';
+  const headingText = dark ? 'text-slate-100' : 'text-[#0F172A]';
   const dividerCls = dark ? 'border-slate-800' : 'border-slate-100';
   const toolBtnCls = dark
     ? 'text-slate-300 hover:bg-slate-800 border-slate-700'
-    : 'text-slate-700 hover:bg-slate-100 border-slate-200';
+    : 'text-slate-700 hover:bg-amber-50/70 border-slate-200';
 
   const promptTextSize =
     fontScale === 'sm'
@@ -558,44 +655,66 @@ export function ExamRunner({
       : fontScale === 'lg'
       ? 'text-base sm:text-lg'
       : 'text-sm sm:text-base';
+  const passageTextSize =
+    fontScale === 'sm' ? 'text-xs sm:text-sm' : fontScale === 'lg' ? 'text-base sm:text-lg' : 'text-sm';
 
   const renderPaletteBody = () => (
     <div className="space-y-5">
-      <div className="grid grid-cols-2 gap-2.5 text-xs">
+      {/* Authentic 5-State TCS-iON / NTA / IBPS Legend Counters */}
+      <div className="grid grid-cols-2 gap-2 text-[11px]">
         <div className={`flex items-center gap-2 ${dark ? 'text-slate-300' : 'text-slate-700'}`}>
-          <span className="w-5 h-5 rounded-md bg-[#059669] text-white font-mono text-[11px] flex items-center justify-center tabular-nums">
+          <span className="w-5 h-5 rounded-md bg-[#059669] text-white font-mono text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
             {stats.answered}
           </span>
-          Answered
+          <span>Answered</span>
         </div>
         <div className={`flex items-center gap-2 ${dark ? 'text-slate-300' : 'text-slate-700'}`}>
-          <span className="w-5 h-5 rounded-md bg-[#DC2626] text-white font-mono text-[11px] flex items-center justify-center tabular-nums">
+          <span className="w-5 h-5 rounded-md bg-[#DC2626] text-white font-mono text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
             {stats.notAnswered}
           </span>
-          Not Answered
+          <span>Not Answered</span>
         </div>
         <div className={`flex items-center gap-2 ${dark ? 'text-slate-300' : 'text-slate-700'}`}>
-          <span className="w-5 h-5 rounded-md bg-[#D97706] text-white font-mono text-[11px] flex items-center justify-center tabular-nums">
+          <span className="w-5 h-5 rounded-md bg-[#7C3AED] text-white font-mono text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
             {stats.marked}
           </span>
-          Marked
+          <span>Marked for Review</span>
         </div>
         <div className={`flex items-center gap-2 ${dark ? 'text-slate-300' : 'text-slate-700'}`}>
           <span
-            className={`w-5 h-5 rounded-md font-mono text-[11px] flex items-center justify-center tabular-nums ${
+            className={`w-5 h-5 rounded-md font-mono text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0 ${
               dark ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'
             }`}
           >
             {stats.notVisited}
           </span>
-          Not Visited
+          <span>Not Visited</span>
+        </div>
+        <div className={`col-span-2 flex items-center gap-2 ${dark ? 'text-slate-300' : 'text-slate-700'}`}>
+          <span className="relative w-5 h-5 rounded-md bg-[#7C3AED] text-white font-mono text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
+            {stats.answeredMarked}
+            <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#10B981] border border-white" />
+          </span>
+          <span>Answered &amp; Marked for Review (Evaluated)</span>
         </div>
       </div>
 
       <div className={`border-t pt-4 ${dark ? 'border-slate-800' : 'border-slate-200'}`}>
-        <p className={`text-xs font-semibold mb-3 ${mutedText}`}>Jump to Question</p>
+        <div className="flex items-center justify-between mb-3">
+          <p className={`text-xs font-semibold ${mutedText}`}>
+            {strictSectionLock && activeLockedSection
+              ? `${activeLockedSection.name} Palette`
+              : 'Jump to Question'}
+          </p>
+          {strictSectionLock && (
+            <span className="text-[10px] font-semibold text-amber-700 inline-flex items-center gap-1">
+              <Lock className="w-3 h-3" /> Section Locked
+            </span>
+          )}
+        </div>
         <div className="grid grid-cols-5 gap-2">
           {questions.map((q, idx) => {
+            const inActiveSec = isIndexInActiveSection(idx);
             const st = getQuestionStatus(q.id);
             const isCurrent = idx === currentIndex;
             const isBookmarked = bookmarkedIds.has(q.id);
@@ -606,7 +725,7 @@ export function ExamRunner({
             if (st === 'answered') {
               bgClass = 'bg-[#059669] text-white border-[#059669]';
             } else if (st === 'answered_marked' || st === 'marked') {
-              bgClass = 'bg-[#D97706] text-white border-[#D97706]';
+              bgClass = 'bg-[#7C3AED] text-white border-[#7C3AED]';
             } else if (st === 'not_answered') {
               bgClass = 'bg-[#DC2626] text-white border-[#DC2626]';
             }
@@ -615,28 +734,33 @@ export function ExamRunner({
               <button
                 key={q.id}
                 type="button"
+                disabled={!inActiveSec}
                 onClick={() => {
+                  if (!inActiveSec) return;
                   setLockedPaywallOpen(false);
                   setCurrentIndex(idx);
                   setMobilePaletteOpen(false);
                 }}
-                className={`relative h-10 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-all cursor-pointer ${bgClass} ${
+                title={!inActiveSec ? 'Locked until current section timer finishes' : `Question ${idx + 1}`}
+                className={`relative h-10 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-all ${
+                  inActiveSec ? 'cursor-pointer' : 'opacity-35 cursor-not-allowed'
+                } ${bgClass} ${
                   isCurrent && !lockedPaywallOpen
-                    ? `ring-2 ring-offset-2 ring-[#1D4ED8] ${dark ? 'ring-offset-slate-900' : ''}`
+                    ? `ring-2 ring-offset-2 ring-[#EAB308] ${dark ? 'ring-offset-slate-900' : ''}`
                     : ''
                 }`}
               >
                 {idx + 1}
                 {st === 'answered_marked' && (
                   <span
-                    title="Answered & Marked for Review"
-                    className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#059669] border border-white"
+                    title="Answered & Marked for Review (Will be evaluated)"
+                    className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#10B981] border border-white"
                   />
                 )}
                 {isBookmarked && (
                   <span
                     title="Bookmarked"
-                    className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#1D4ED8] border border-white"
+                    className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#FACC15] border border-[#0F172A]"
                   />
                 )}
               </button>
@@ -680,7 +804,7 @@ export function ExamRunner({
             <button
               type="button"
               onClick={() => onUnlockPass?.()}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-md cursor-pointer"
             >
               <Unlock className="w-3.5 h-3.5" />
               Unlock All {effectiveTotalQuestions} Questions
@@ -761,7 +885,7 @@ export function ExamRunner({
               title="Toggle Quick Calculator"
               className={`hidden sm:inline-flex p-2 rounded-lg border transition-colors cursor-pointer ${
                 calculatorOpen
-                  ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                  ? 'bg-[#FACC15] text-[#0F172A] border-[#EAB308]'
                   : toolBtnCls
               }`}
               aria-label="Toggle calculator"
@@ -779,7 +903,7 @@ export function ExamRunner({
               title="Toggle Digital Rough Sheet (R)"
               className={`hidden sm:inline-flex p-2 rounded-lg border transition-colors cursor-pointer ${
                 scratchpadOpen
-                  ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                  ? 'bg-[#FACC15] text-[#0F172A] border-[#EAB308]'
                   : toolBtnCls
               }`}
               aria-label="Toggle rough sheet scratchpad"
@@ -796,6 +920,17 @@ export function ExamRunner({
               aria-label="View full question paper"
             >
               <FileText className="w-4 h-4" />
+            </button>
+
+            {/* Instructions & Marking Legend */}
+            <button
+              type="button"
+              onClick={() => setInstructionsOpen(true)}
+              title="Exam Instructions & Marking Legend"
+              className={`hidden md:inline-flex p-2 rounded-lg border transition-colors cursor-pointer ${toolBtnCls}`}
+              aria-label="Exam instructions and marking scheme"
+            >
+              <Info className="w-4 h-4" />
             </button>
 
             {/* Auto-Advance Speed Toggle */}
@@ -817,17 +952,38 @@ export function ExamRunner({
               <FastForward className="w-4 h-4" />
             </button>
 
-            {/* Font Size Cycle (A- / A / A+) */}
-            <button
-              type="button"
-              onClick={() =>
-                setFontScale((prev) => (prev === 'sm' ? 'md' : prev === 'md' ? 'lg' : 'sm'))
-              }
-              title="Adjust Reading Text Size"
-              className={`inline-flex items-center px-2 sm:px-2.5 py-1.5 text-xs font-mono font-semibold rounded-lg border transition-colors cursor-pointer ${toolBtnCls}`}
+            {/* Explicit A- / A / A+ Text Zoom Controls */}
+            <div
+              className={`inline-flex items-center rounded-lg border overflow-hidden ${
+                dark ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-slate-50'
+              }`}
+              role="group"
+              aria-label="Font zoom controls"
             >
-              {fontScale === 'sm' ? 'A-' : fontScale === 'lg' ? 'A+' : 'A'}
-            </button>
+              {(
+                [
+                  { id: 'sm', label: 'A-' },
+                  { id: 'md', label: 'A' },
+                  { id: 'lg', label: 'A+' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setFontScale(item.id)}
+                  title={`Text size: ${item.label}`}
+                  className={`px-2 py-1.5 text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                    fontScale === item.id
+                      ? 'bg-[#FACC15] text-[#0F172A]'
+                      : dark
+                      ? 'text-slate-300 hover:bg-slate-700'
+                      : 'text-slate-600 hover:bg-slate-200/70'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
 
             {/* Dark Eye-Care Mode Toggle */}
             <button
@@ -896,7 +1052,7 @@ export function ExamRunner({
               type="button"
               disabled={submitting}
               onClick={() => setConfirmOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer shadow-xs"
             >
               {submitting ? (
                 <>
@@ -914,9 +1070,9 @@ export function ExamRunner({
         </div>
 
         {/* Live Progress Track */}
-        <div className={`h-1 w-full overflow-hidden ${dark ? 'bg-slate-800' : 'bg-slate-100'}`}>
+        <div className={`h-1 w-full overflow-hidden ${dark ? 'bg-slate-800' : 'bg-amber-100/70'}`}>
           <div
-            className="h-full bg-[#1D4ED8] transition-transform duration-200 origin-left"
+            className="h-full bg-[#EAB308] transition-transform duration-200 origin-left"
             style={{ transform: `scaleX(${Math.max(0.02, progressPct / 100)})` }}
           />
         </div>
@@ -936,7 +1092,7 @@ export function ExamRunner({
               <button
                 type="button"
                 onClick={onUnlockPass}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-md cursor-pointer whitespace-nowrap"
               >
                 <Unlock className="w-3 h-3" />
                 Unlock All {effectiveTotalQuestions} Qs
@@ -948,40 +1104,64 @@ export function ExamRunner({
 
       {/* Auto-Save Recovery Notice */}
       {restoredDraftBanner && (
-        <div className="bg-blue-50 border-b border-blue-200 px-4 py-2 text-xs text-[#1D4ED8] text-center font-medium">
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-[#0F172A] text-center font-medium">
           Recovered your saved in-progress answers and timer automatically.
         </div>
       )}
 
-      {/* Live Section Switcher & Optional Per-Section Countdown Strip */}
+      {/* Live Section Switcher & Strict Sectional Lock Strip */}
       {(sectionGroups.length > 1 ||
         (mode === 'timed' && test.sectionalTimers && test.sectionalTimers.length > 0)) && (
         <div className={`border-b ${dark ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center gap-2.5 overflow-x-auto text-xs">
             <span className={`font-semibold shrink-0 ${mutedText}`}>Sections:</span>
-            {sectionGroups.map((sec) => {
-              const isCurrentSection = currentQuestion.topic === sec.name;
+            {sectionGroups.map((sec, secIdx) => {
+              const isCurrentSection = strictSectionLock
+                ? secIdx === lockedSectionIndex
+                : currentQuestion.topic === sec.name;
+              const isSectionLocked = strictSectionLock && secIdx !== lockedSectionIndex;
+              const isSectionFinished = strictSectionLock && secIdx < lockedSectionIndex;
               const matchedTimer = (test.sectionalTimers || []).find(
                 (st) =>
                   sec.name.toLowerCase().includes(st.section.toLowerCase()) ||
                   st.section.toLowerCase().includes(sec.name.toLowerCase())
               );
-              const secRem = matchedTimer
-                ? sectionSecondsLeft[matchedTimer.section] ?? matchedTimer.durationMinutes * 60
-                : null;
+              const timerKey = matchedTimer?.section || sec.name;
+              const secRem =
+                sectionSecondsLeft[timerKey] !== undefined
+                  ? sectionSecondsLeft[timerKey]
+                  : matchedTimer
+                  ? matchedTimer.durationMinutes * 60
+                  : null;
               return (
                 <button
                   key={sec.name}
                   type="button"
-                  onClick={() => setCurrentIndex(sec.firstIndex)}
-                  className={`inline-flex items-center gap-2 px-3 py-1 rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  disabled={isSectionLocked}
+                  onClick={() => {
+                    if (isSectionLocked) return;
+                    setCurrentIndex(sec.firstIndex);
+                  }}
+                  title={
+                    isSectionFinished
+                      ? 'Section completed and locked'
+                      : isSectionLocked
+                      ? 'Unlocks automatically after current section timer ends'
+                      : `Switch to ${sec.name}`
+                  }
+                  className={`inline-flex items-center gap-2 px-3 py-1 rounded-md border transition-colors whitespace-nowrap shrink-0 ${
                     isCurrentSection
-                      ? 'border-[#1D4ED8] bg-blue-50 text-[#1D4ED8] font-semibold'
+                      ? 'border-[#0F172A] bg-[#FACC15] text-[#0F172A] font-bold cursor-pointer'
+                      : isSectionLocked
+                      ? dark
+                        ? 'border-slate-800 bg-slate-950 text-slate-500 cursor-not-allowed opacity-70'
+                        : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
                       : dark
-                      ? 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-600'
-                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                      ? 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-600 cursor-pointer'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 cursor-pointer'
                   }`}
                 >
+                  {isSectionLocked && <Lock className="w-3 h-3 shrink-0" />}
                   <span>{sec.name}</span>
                   <span className="font-mono text-[11px] tabular-nums opacity-80">
                     {sec.answered}/{sec.total}
@@ -989,7 +1169,7 @@ export function ExamRunner({
                   {mode === 'timed' && secRem !== null && (
                     <span
                       className={`font-mono text-[11px] tabular-nums ${
-                        secRem <= 30 ? 'text-[#DC2626] font-bold' : ''
+                        secRem <= 30 && isCurrentSection ? 'text-[#DC2626] font-bold' : ''
                       }`}
                     >
                       · {formatClock(secRem)}
@@ -998,6 +1178,16 @@ export function ExamRunner({
                 </button>
               );
             })}
+            {strictSectionLock && lockedSectionIndex + 1 < sectionGroups.length && (
+              <button
+                type="button"
+                onClick={advanceToNextLockedSection}
+                className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-slate-900 text-white hover:bg-slate-800 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Next Section
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1093,7 +1283,15 @@ export function ExamRunner({
                     {lockedQuestionsCount > 0 ? ` (${questions.length} Free)` : ''}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-medium text-[#1D4ED8]">{currentQuestion.topic}</span>
+                  <span className="font-semibold text-[#B45309]">{currentQuestion.topic}</span>
+                  {currentQuestion.pyqTag && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[11px] font-semibold text-slate-600">
+                        {currentQuestion.pyqTag}
+                      </span>
+                    </>
+                  )}
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">
                     +{test.positiveMarks} /{' '}
@@ -1147,9 +1345,9 @@ export function ExamRunner({
                   <button
                     type="button"
                     onClick={toggleBookmark}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
                       isCurrentBookmarked
-                        ? 'border-[#1D4ED8] bg-blue-50 text-[#1D4ED8]'
+                        ? 'border-[#EAB308] bg-[#FEF9C3] text-[#0F172A]'
                         : toolBtnCls
                     }`}
                   >
@@ -1161,7 +1359,7 @@ export function ExamRunner({
                 </div>
               </div>
 
-              {/* Animated Question Prompt & Options with Strike-Through Elimination */}
+              {/* Animated Question Prompt & Options (with Split-Pane Passage/DI & Statements Support) */}
               <AnimatePresence mode="wait">
                 <motion.div
                   key={currentQuestion.id}
@@ -1169,85 +1367,127 @@ export function ExamRunner({
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.14 }}
-                  className="space-y-6"
+                  className={
+                    hasPassagePane
+                      ? 'grid grid-cols-1 xl:grid-cols-12 gap-5 items-start'
+                      : 'space-y-6'
+                  }
                 >
-                  <h2
-                    className={`${promptTextSize} font-semibold leading-relaxed whitespace-pre-line ${headingText}`}
-                  >
-                    {currentQuestion.prompt}
-                  </h2>
+                  {hasPassagePane && (
+                    <div
+                      className={`xl:col-span-5 xl:max-h-[58vh] xl:overflow-y-auto rounded-xl border p-4 space-y-2 ${
+                        dark
+                          ? 'bg-slate-950/70 border-slate-800 text-slate-200'
+                          : 'bg-[#FFFDF7] border-amber-200/80 text-slate-800'
+                      }`}
+                    >
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#B45309]">
+                        Directions / Passage / Data Set
+                      </p>
+                      <div className={`${passageTextSize} leading-relaxed whitespace-pre-line font-sans`}>
+                        {currentQuestion.passageOrSetData}
+                      </div>
+                    </div>
+                  )}
 
-                  <div className="space-y-3" role="radiogroup" aria-label="Answer options">
-                    {currentQuestion.options.map((opt, idx) => {
-                      const isSelected = selectedForCurrent === idx;
-                      const isEliminated = eliminatedForCurrent.includes(idx);
+                  <div className={hasPassagePane ? 'xl:col-span-7 space-y-5' : 'space-y-6'}>
+                    <h2
+                      className={`${promptTextSize} font-semibold leading-relaxed whitespace-pre-line ${headingText}`}
+                    >
+                      {currentQuestion.prompt}
+                    </h2>
 
-                      const cardStyle = isSelected
-                        ? dark
-                          ? 'border-blue-500 bg-blue-950/50 ring-1 ring-blue-500 text-white'
-                          : 'border-[#1D4ED8] bg-blue-50/50 ring-1 ring-[#1D4ED8] text-slate-900'
-                        : dark
-                        ? 'border-slate-800 bg-slate-900/70 hover:border-slate-700 text-slate-200'
-                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70 text-slate-800';
+                    {currentQuestion.statements && currentQuestion.statements.length > 0 && (
+                      <div
+                        className={`rounded-xl border p-4 space-y-2 ${
+                          dark
+                            ? 'bg-slate-950/60 border-slate-800 text-slate-200'
+                            : 'bg-slate-50/80 border-slate-200 text-slate-800'
+                        }`}
+                      >
+                        {currentQuestion.statements.map((stmt, sIdx) => (
+                          <p key={sIdx} className={`${optionTextSize} leading-relaxed`}>
+                            <span className="font-mono font-bold text-[#B45309] mr-2">
+                              {sIdx + 1}.
+                            </span>
+                            {stmt}
+                          </p>
+                        ))}
+                      </div>
+                    )}
 
-                      return (
-                        <div
-                          key={idx}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            toggleEliminateOption(idx);
-                          }}
-                          className={`group w-full rounded-xl border transition-all flex items-center gap-2 pr-2.5 ${cardStyle}`}
-                        >
-                          <button
-                            type="button"
-                            role="radio"
-                            aria-checked={isSelected}
-                            onClick={() => selectOption(idx)}
-                            className="flex-1 text-left p-4 flex items-start gap-3.5 cursor-pointer"
+                    <div className="space-y-3" role="radiogroup" aria-label="Answer options">
+                      {currentQuestion.options.map((opt, idx) => {
+                        const isSelected = selectedForCurrent === idx;
+                        const isEliminated = eliminatedForCurrent.includes(idx);
+
+                        const cardStyle = isSelected
+                          ? dark
+                            ? 'border-[#FACC15] bg-amber-950/40 ring-1 ring-[#FACC15] text-white'
+                            : 'border-[#0F172A] bg-[#FEF9C3]/75 ring-1 ring-[#0F172A] text-[#0F172A]'
+                          : dark
+                          ? 'border-slate-800 bg-slate-900/70 hover:border-slate-700 text-slate-200'
+                          : 'border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/30 text-slate-800';
+
+                        return (
+                          <div
+                            key={idx}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              toggleEliminateOption(idx);
+                            }}
+                            className={`group w-full rounded-xl border transition-all flex items-center gap-2 pr-2.5 ${cardStyle}`}
                           >
-                            <span
-                              className={`font-mono text-xs font-semibold w-6 h-6 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${
-                                isSelected
-                                  ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white'
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              onClick={() => selectOption(idx)}
+                              className="flex-1 text-left p-4 flex items-start gap-3.5 cursor-pointer"
+                            >
+                              <span
+                                className={`font-mono text-xs font-bold w-6 h-6 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${
+                                  isSelected
+                                    ? 'bg-[#FACC15] border-[#0F172A] text-[#0F172A]'
+                                    : dark
+                                    ? 'bg-slate-800 border-slate-700 text-slate-300'
+                                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {OPTION_LETTERS[idx]}
+                              </span>
+                              <span
+                                className={`${optionTextSize} leading-relaxed flex-1 transition-opacity ${
+                                  isEliminated ? 'line-through opacity-40' : ''
+                                }`}
+                              >
+                                {opt}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => toggleEliminateOption(idx)}
+                              title={
+                                isEliminated
+                                  ? 'Restore option'
+                                  : 'Eliminate option (or right-click)'
+                              }
+                              aria-label={`Eliminate option ${OPTION_LETTERS[idx]}`}
+                              className={`p-2 rounded-lg transition-colors shrink-0 cursor-pointer ${
+                                isEliminated
+                                  ? 'text-[#DC2626] bg-red-500/10'
                                   : dark
-                                  ? 'bg-slate-800 border-slate-700 text-slate-300'
-                                  : 'bg-slate-50 border-slate-200 text-slate-600'
+                                  ? 'text-slate-600 hover:text-slate-300 hover:bg-slate-800 opacity-70 group-hover:opacity-100'
+                                  : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100 opacity-60 group-hover:opacity-100'
                               }`}
                             >
-                              {OPTION_LETTERS[idx]}
-                            </span>
-                            <span
-                              className={`${optionTextSize} leading-relaxed flex-1 transition-opacity ${
-                                isEliminated ? 'line-through opacity-40' : ''
-                              }`}
-                            >
-                              {opt}
-                            </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => toggleEliminateOption(idx)}
-                            title={
-                              isEliminated
-                                ? 'Restore option'
-                                : 'Eliminate option (or right-click)'
-                            }
-                            aria-label={`Eliminate option ${OPTION_LETTERS[idx]}`}
-                            className={`p-2 rounded-lg transition-colors shrink-0 cursor-pointer ${
-                              isEliminated
-                                ? 'text-[#DC2626] bg-red-500/10'
-                                : dark
-                                ? 'text-slate-600 hover:text-slate-300 hover:bg-slate-800 opacity-70 group-hover:opacity-100'
-                                : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100 opacity-60 group-hover:opacity-100'
-                            }`}
-                          >
-                            <Strikethrough className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })}
+                              <Strikethrough className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </motion.div>
               </AnimatePresence>
@@ -1257,8 +1497,10 @@ export function ExamRunner({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={currentIndex === 0}
-                    onClick={() => setCurrentIndex((prev) => Math.max(0, prev - 1))}
+                    disabled={prevQuestionIdx === null}
+                    onClick={() => {
+                      if (prevQuestionIdx !== null) setCurrentIndex(prevQuestionIdx);
+                    }}
                     className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium disabled:opacity-40 border rounded-lg cursor-pointer ${toolBtnCls}`}
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
@@ -1280,22 +1522,31 @@ export function ExamRunner({
                     onClick={markForReviewAndNext}
                     className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border rounded-lg cursor-pointer ${
                       dark
-                        ? 'text-amber-300 bg-amber-950/50 hover:bg-amber-950 border-amber-800'
-                        : 'text-[#B45309] bg-amber-50 hover:bg-amber-100 border-amber-200'
+                        ? 'text-purple-200 bg-purple-950/60 hover:bg-purple-950 border-purple-700'
+                        : 'text-[#6D28D9] bg-purple-50 hover:bg-purple-100 border-purple-200'
                     }`}
                   >
                     <Flag className="w-3.5 h-3.5" />
-                    Mark & Next
+                    Mark &amp; Next
                   </button>
                 </div>
 
-                {currentIndex + 1 < questions.length ? (
+                {nextQuestionIdx !== null ? (
                   <button
                     type="button"
                     onClick={saveAndNext}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-lg transition-colors whitespace-nowrap cursor-pointer shadow-xs"
                   >
-                    Save & Next
+                    Save &amp; Next
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : strictSectionLock && lockedSectionIndex + 1 < sectionGroups.length ? (
+                  <button
+                    type="button"
+                    onClick={advanceToNextLockedSection}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Submit Section &amp; Continue
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 ) : lockedQuestionsCount > 0 ? (
@@ -1303,7 +1554,7 @@ export function ExamRunner({
                     <button
                       type="button"
                       onClick={() => setLockedPaywallOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                     >
                       <Lock className="w-3.5 h-3.5" />
                       Unlock Remaining ({lockedQuestionsCount})
@@ -1323,7 +1574,7 @@ export function ExamRunner({
                     onClick={() => setConfirmOpen(true)}
                     className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#059669] hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    Review & Submit
+                    Review &amp; Submit
                     <Send className="w-4 h-4" />
                   </button>
                 )}
@@ -1354,8 +1605,10 @@ export function ExamRunner({
       >
         <button
           type="button"
-          disabled={currentIndex === 0}
-          onClick={() => setCurrentIndex((prev) => Math.max(0, prev - 1))}
+          disabled={prevQuestionIdx === null}
+          onClick={() => {
+            if (prevQuestionIdx !== null) setCurrentIndex(prevQuestionIdx);
+          }}
           className={`flex-1 inline-flex items-center justify-center gap-1 py-2.5 text-xs font-semibold rounded-lg border disabled:opacity-40 cursor-pointer ${toolBtnCls}`}
         >
           <ArrowLeft className="w-3.5 h-3.5" />
@@ -1367,21 +1620,30 @@ export function ExamRunner({
           onClick={markForReviewAndNext}
           className={`flex-1 inline-flex items-center justify-center gap-1 py-2.5 text-xs font-semibold rounded-lg border cursor-pointer ${
             dark
-              ? 'text-amber-300 bg-amber-950/60 border-amber-800'
-              : 'text-[#B45309] bg-amber-50 border-amber-200'
+              ? 'text-purple-200 bg-purple-950/60 border-purple-700'
+              : 'text-[#6D28D9] bg-purple-50 border-purple-200'
           }`}
         >
           <Flag className="w-3.5 h-3.5" />
           Mark
         </button>
 
-        {currentIndex + 1 < questions.length ? (
+        {nextQuestionIdx !== null ? (
           <button
             type="button"
             onClick={saveAndNext}
-            className="flex-[1.35] inline-flex items-center justify-center gap-1 py-2.5 text-xs font-semibold text-white bg-[#1D4ED8] rounded-lg cursor-pointer"
+            className="flex-[1.35] inline-flex items-center justify-center gap-1 py-2.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] rounded-lg cursor-pointer"
           >
             Save &amp; Next
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        ) : strictSectionLock && lockedSectionIndex + 1 < sectionGroups.length ? (
+          <button
+            type="button"
+            onClick={advanceToNextLockedSection}
+            className="flex-[1.35] inline-flex items-center justify-center gap-1 py-2.5 text-xs font-bold text-white bg-[#0F172A] rounded-lg cursor-pointer"
+          >
+            Next Section
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         ) : (
@@ -1600,6 +1862,67 @@ export function ExamRunner({
         </div>
       )}
 
+      {/* Instructions & Marking Legend Modal */}
+      {instructionsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setInstructionsOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`max-w-lg w-full border rounded-xl shadow-xl p-6 space-y-4 ${surfaceBg}`}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className={`text-lg font-bold ${headingText}`}>
+                Exam Instructions &amp; Marking Scheme
+              </h2>
+              <button
+                type="button"
+                onClick={() => setInstructionsOpen(false)}
+                className="p-1 rounded hover:bg-slate-500/15 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className={`space-y-3 text-xs leading-relaxed ${mutedText}`}>
+              <div className={`p-3.5 rounded-lg border space-y-1 ${dark ? 'bg-slate-950 border-slate-800' : 'bg-[#FFFDF7] border-amber-200'}`}>
+                <p className={`font-bold ${headingText}`}>{test.title}</p>
+                <p className="font-mono tabular-nums">
+                  Questions: {effectiveTotalQuestions} · Duration: {test.durationMinutes} min · Correct: +{test.positiveMarks} · Wrong:{' '}
+                  {test.negativeMarks > 0 ? `-${test.negativeMarks}` : '0'}
+                </p>
+                {strictSectionLock && (
+                  <p className="font-semibold text-[#B45309]">
+                    Strict Sectional Timing Enabled: Sections unlock sequentially and auto-advance when each section clock ends.
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <p className={`font-semibold ${headingText}`}>TCS-iON / NTA Palette Color Key:</p>
+                <ul className="space-y-1">
+                  <li><strong className="text-[#059669]">Green (Answered):</strong> Saved and counted for scoring.</li>
+                  <li><strong className="text-[#DC2626]">Red (Not Answered):</strong> Visited without selecting an option.</li>
+                  <li><strong className="text-[#7C3AED]">Purple (Marked for Review):</strong> Flagged for revisit; not evaluated unless answered.</li>
+                  <li><strong className="text-[#7C3AED]">Purple + Green Dot (Answered &amp; Marked):</strong> Flagged AND considered for evaluation if left saved.</li>
+                  <li><strong>Grey (Not Visited):</strong> Not yet opened.</li>
+                </ul>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setInstructionsOpen(false)}
+                className="px-4 py-2 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-lg cursor-pointer"
+              >
+                Got It
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Keyboard Shortcuts Modal */}
       {shortcutsOpen && (
         <div
@@ -1622,7 +1945,7 @@ export function ExamRunner({
               {[
                 ['1, 2, 3, 4', 'Select option A, B, C, or D'],
                 ['Right-Click Option', 'Strike-through / eliminate distractor'],
-                ['S', 'Save response & move to next question'],
+                ['S / N', 'Save response & move to next question'],
                 ['M', 'Mark for review & move to next question'],
                 ['C', 'Clear selected response'],
                 ['B', 'Bookmark current question for revision'],
@@ -1675,7 +1998,7 @@ export function ExamRunner({
               </div>
               <div>
                 <p className={mutedText}>Marked</p>
-                <p className="font-mono text-lg font-bold text-[#D97706] tabular-nums mt-0.5">
+                <p className="font-mono text-lg font-bold text-[#7C3AED] tabular-nums mt-0.5">
                   {markedIds.size}
                 </p>
               </div>
@@ -1699,9 +2022,9 @@ export function ExamRunner({
                 type="button"
                 disabled={submitting}
                 onClick={triggerSubmit}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-lg cursor-pointer"
               >
-                Confirm & Submit
+                Confirm &amp; Submit
               </button>
             </div>
           </div>
