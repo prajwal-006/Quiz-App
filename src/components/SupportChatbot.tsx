@@ -27,9 +27,11 @@ import { AnimatePresence, motion } from 'motion/react';
 import { DEFAULT_CHATBOT_FAQS, DEFAULT_SITE_SETTINGS } from '../data/seedPlatform';
 import { getFullExamPathLabel } from '../lib/examTree';
 import {
+  getSavedPermissionChoice,
   hasAcknowledgedMicPrePrompt,
   markMicPrePromptAcknowledged,
   queryMicrophoneState,
+  savePermissionChoice,
   type PermissionRuntimeState,
 } from '../lib/permissionsManager';
 import {
@@ -687,11 +689,20 @@ export function SupportChatbot({
       setVoiceError('Microphone voice input is not supported in this browser.');
       return;
     }
+    const savedChoice = getSavedPermissionChoice('microphone', user?.uid);
     if (state === 'denied') {
-      setMicPromptOpen(true);
+      setVoiceError(
+        'Microphone is blocked in your browser. Enable it from the address bar or Device Permissions.'
+      );
       return;
     }
-    if (state === 'prompt' && requireMicPrePrompt && !hasAcknowledgedMicPrePrompt()) {
+    if (savedChoice === 'declined' && state !== 'granted') {
+      setVoiceError(
+        'Microphone is turned off in your saved preferences. You can enable it anytime in Device Permissions.'
+      );
+      return;
+    }
+    if (state === 'prompt' && requireMicPrePrompt && !hasAcknowledgedMicPrePrompt(user?.uid)) {
       setMicPromptOpen(true);
       return;
     }
@@ -700,9 +711,14 @@ export function SupportChatbot({
   };
 
   const handleConfirmMicPrePrompt = () => {
-    markMicPrePromptAcknowledged();
+    markMicPrePromptAcknowledged(user?.uid);
     setMicPromptOpen(false);
     beginVoiceCapture();
+  };
+
+  const handleDeclineMicPrePrompt = () => {
+    savePermissionChoice('microphone', 'declined', user?.uid);
+    setMicPromptOpen(false);
   };
 
   const stopStreaming = () => {
@@ -1569,6 +1585,7 @@ export function SupportChatbot({
         open={micPromptOpen}
         micState={micRuntimeState}
         onAllow={handleConfirmMicPrePrompt}
+        onDecline={handleDeclineMicPrePrompt}
         onClose={() => setMicPromptOpen(false)}
         onOpenCenter={onOpenPermissions}
       />

@@ -1,36 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { motion } from 'motion/react';
 import {
+  ArrowRight,
   ArrowRightLeft,
-  Award,
-  Banknote,
   CheckCircle2,
-  Coins,
-  Crown,
-  FileText,
-  Flame,
   Gift,
-  GraduationCap,
-  Headphones,
   KeyRound,
   Loader2,
   LogOut,
-  Mail,
-  MapPin,
-  Phone,
   Save,
-  Scale,
-  Shield,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Target,
   Ticket,
-  Trophy,
   User as UserIcon,
-  Wallet,
-  Zap,
 } from 'lucide-react';
 import { auth, sendPasswordResetEmail, updateProfile } from '../lib/firebase';
 import { computeGamificationProfile, computePointsCashSummary } from '../lib/gamification';
@@ -49,20 +29,17 @@ import {
 } from '../lib/inputValidation';
 import { convertPointsToWalletCash, updateStudentProfile } from '../lib/platformService';
 import {
-  ALL_EXAM_CATEGORIES,
-  EXAM_CATEGORY_LABELS,
   formatDateShort,
   getDaysRemaining,
   getGovernanceTierMeta,
   hasActivePass,
   type AdminAccessContext,
   type AppRoute,
-  type ExamCategory,
   type SiteSettings,
   type TestAttempt,
   type UserProfile,
 } from '../types/platform';
-import { INDIAN_STATES, QUALIFICATIONS } from './AuthModal';
+import { INDIAN_STATES } from './AuthModal';
 
 interface ProfilePageProps {
   user: User | null;
@@ -79,6 +56,8 @@ interface ProfilePageProps {
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
+type ProfileSection = 'overview' | 'edit' | 'pass';
+
 export const ProfilePage: React.FC<ProfilePageProps> = ({
   user,
   profile,
@@ -88,17 +67,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   isAdmin,
   adminAccess,
   onNavigate,
-  onOpenPermissions,
   onSignIn,
   onSignOut,
   onNotify,
 }) => {
+  const [activeSection, setActiveSection] = useState<ProfileSection>('overview');
   const [fullName, setFullName] = useState('');
   const [phoneDigits, setPhoneDigits] = useState('');
   const [stateName, setStateName] = useState('Karnataka');
   const [city, setCity] = useState('');
-  const [targetExam, setTargetExam] = useState<ExamCategory>('banking');
-  const [qualification, setQualification] = useState(QUALIFICATIONS[0]);
   const [saving, setSaving] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
   const [convertingPoints, setConvertingPoints] = useState(false);
@@ -111,8 +88,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     );
     setStateName(profile?.state || 'Karnataka');
     setCity(sanitizeCityInput(profile?.city || ''));
-    setTargetExam(profile?.targetExam || 'banking');
-    setQualification(profile?.qualification || QUALIFICATIONS[0]);
   }, [profile, user]);
 
   const gameProfile = useMemo(
@@ -148,7 +123,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         pointsToConvert: pointsCash.convertiblePoints,
       });
       onNotify(
-        `Converted ${res.convertedPoints} Points into ₹${res.creditedRupees} real Wallet Cash!`,
+        `Converted ${res.convertedPoints} points into ₹${res.creditedRupees} wallet cash.`,
         'success'
       );
     } catch (err) {
@@ -167,19 +142,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
     const cleanName = sanitizeNameInput(fullName).trim();
     if (!isValidPersonName(cleanName)) {
-      onNotify('Full Name must contain letters only (at least 2 characters — no numbers).', 'error');
+      onNotify('Full Name must contain letters only (at least 2 characters).', 'error');
       return;
     }
 
     const cleanCity = sanitizeCityInput(city).trim();
     if (cleanCity.length > 0 && !isValidCityName(cleanCity)) {
-      onNotify('City / District must contain letters only (no numbers allowed).', 'error');
+      onNotify('City must contain letters only.', 'error');
       return;
     }
 
     const cleanPhone = sanitizePhoneInput(phoneDigits, 10);
     if (cleanPhone.length > 0 && !isValidPhoneDigits(cleanPhone, false)) {
-      onNotify('Mobile Number must be 10 digits only (no alphabets allowed), or leave blank.', 'error');
+      onNotify('Mobile number must be 10 digits, or leave blank.', 'error');
       return;
     }
 
@@ -191,18 +166,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         phone: formattedPhone,
         state: stateName,
         city: cleanCity,
-        targetExam,
-        qualification,
+        targetExam: profile?.targetExam || 'upsc_psc',
+        qualification: profile?.qualification || 'Graduate',
       });
       try {
         await updateProfile(user, { displayName: cleanName });
       } catch {
         // Non-fatal auth displayName sync
       }
-      onNotify('Your student profile has been updated!', 'success');
+      onNotify('Profile saved.', 'success');
+      setActiveSection('overview');
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : 'Unable to save profile changes right now.',
+        err instanceof Error ? err.message : 'Unable to save profile right now.',
         'error'
       );
     } finally {
@@ -216,9 +192,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setSendingReset(true);
     try {
       await sendPasswordResetEmail(auth, email);
-      onNotify(`Password reset email sent to ${email}.`, 'success');
+      onNotify(`Password reset link sent to ${email}.`, 'success');
     } catch {
-      onNotify('Could not send password reset email right now. Please retry shortly.', 'error');
+      onNotify('Could not send password reset email right now.', 'error');
     } finally {
       setSendingReset(false);
     }
@@ -226,33 +202,33 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   if (!user) {
     return (
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12">
-        <div className="rounded-3xl border-2 border-[#FACC15] bg-white p-8 sm:p-10 text-center space-y-5 shadow-lg">
-          <div className="mx-auto w-16 h-16 rounded-2xl bg-[#0F172A] text-[#FACC15] flex items-center justify-center shadow-md">
-            <UserIcon className="w-8 h-8" />
+      <div className="max-w-lg mx-auto px-4 sm:px-6 py-14">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-5">
+          <div className="mx-auto w-14 h-14 rounded-2xl bg-[#0F172A] text-[#FACC15] flex items-center justify-center">
+            <UserIcon className="w-7 h-7" />
           </div>
-          <div className="space-y-2">
-            <h1 className="text-2xl font-extrabold text-[#0F172A]">Your Aspirant Profile</h1>
-            <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-              Sign in with Google or Email &amp; Password to manage your exam preferences, track XP
-              ranks &amp; streak shields, view your active pass, and claim referral rewards.
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white">Your Profile</h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Sign in to view your account details, test progress, and pass status.
             </p>
           </div>
           <button
             type="button"
             onClick={onSignIn}
-            className="inline-flex items-center gap-2 px-6 py-3 text-sm font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-2xl shadow-sm transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors cursor-pointer"
           >
-            <Sparkles className="w-4 h-4" />
-            Sign In to View Profile
+            Sign In
+            <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </div>
     );
   }
 
-  const displayName = profile?.displayName || user.displayName || 'Aspirant';
+  const displayName = profile?.displayName || user.displayName || 'Student';
   const email = profile?.email || user.email || '';
+  const locationText = [profile?.city, profile?.state].filter(Boolean).join(', ');
   const tierMeta = isAdmin
     ? getGovernanceTierMeta(
         adminAccess.isRootOwner ? 0 : adminAccess.level,
@@ -261,18 +237,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     : null;
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-      {/* GAMIFIED HERO ASPIRANT IDENTITY CARD */}
-      <motion.section
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="relative overflow-hidden rounded-3xl bg-[#0F172A] border-2 border-[#FACC15] p-6 sm:p-8 text-white shadow-[0_14px_40px_-14px_rgba(15,23,42,0.55)]"
-      >
-        <div className="pointer-events-none absolute -right-12 -top-12 w-56 h-56 rounded-full bg-[#FACC15]/15 blur-3xl" />
-
-        <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-            <div className="relative w-20 h-20 rounded-2xl bg-[#FACC15] text-[#0F172A] flex items-center justify-center text-2xl font-extrabold overflow-hidden shrink-0 border-2 border-white/20 shadow-lg">
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      {/* Compact Identity Header */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-14 h-14 rounded-xl bg-[#0F172A] text-[#FACC15] flex items-center justify-center text-xl font-bold overflow-hidden shrink-0">
               {user.photoURL ? (
                 <img
                   src={user.photoURL}
@@ -283,565 +253,378 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               ) : (
                 displayName.charAt(0).toUpperCase()
               )}
-              <span className="absolute -bottom-1 -right-1 px-2 py-0.5 rounded-lg bg-[#0F172A] border border-[#FACC15] text-[#FACC15] font-mono text-[10px] font-extrabold">
-                LVL {gameProfile.level}
-              </span>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">{displayName}</h1>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#FACC15] text-[#0F172A] text-[11px] font-extrabold">
-                  <Award className="w-3.5 h-3.5" />
-                  {gameProfile.title}
-                </span>
+            <div className="min-w-0 space-y-1">
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white truncate">
+                {displayName}
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                <span className="truncate">{email}</span>
                 {tierMeta && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold">
-                    <Crown className="w-3 h-3" />
-                    {tierMeta.shortBadge}
-                  </span>
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-[#CA8A04] dark:text-[#FACC15]">
+                      {tierMeta.shortBadge}
+                    </span>
+                  </>
                 )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
-                <span className="inline-flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-[#FACC15]" />
-                  {email}
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    activePass
+                      ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }
+                >
+                  {activePass ? profile?.activePassName || 'Active Pass' : 'Free Plan'}
                 </span>
-                <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  {isPasswordAccount ? 'Email & Password' : 'Google Verified'}
-                </span>
-                {profile?.targetExam && (
-                  <span className="inline-flex items-center gap-1 text-amber-200 font-semibold">
-                    <Target className="w-3.5 h-3.5" />
-                    Target: {EXAM_CATEGORY_LABELS[profile.targetExam]}
-                  </span>
-                )}
               </div>
             </div>
           </div>
 
-          {/* Gamified Stats Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
-            <div className="rounded-2xl bg-slate-800/80 border border-slate-700 px-3.5 py-2.5 text-center">
-              <p className="text-[10px] font-mono uppercase text-slate-400">Total XP</p>
-              <p className="text-lg font-mono font-extrabold text-[#FACC15] tabular-nums">
-                {gameProfile.totalXp}
-              </p>
-            </div>
-            <div className="rounded-2xl bg-slate-800/80 border border-slate-700 px-3.5 py-2.5 text-center">
-              <p className="text-[10px] font-mono uppercase text-slate-400">Streak</p>
-              <p className="text-lg font-mono font-extrabold text-white tabular-nums inline-flex items-center gap-1">
-                <Flame className="w-4 h-4 text-[#FACC15] fill-current" />
-                {gameProfile.currentStreakDays}d
-              </p>
-            </div>
-            <div className="rounded-2xl bg-slate-800/80 border border-slate-700 px-3.5 py-2.5 text-center">
-              <p className="text-[10px] font-mono uppercase text-slate-400">Tests Done</p>
-              <p className="text-lg font-mono font-extrabold text-white tabular-nums">
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer shrink-0 self-start sm:self-center whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        </div>
+      </section>
+
+      {/* Focused Sub-Page Switcher */}
+      <div
+        role="tablist"
+        aria-label="Profile sections"
+        className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl w-full sm:w-fit"
+      >
+        {(
+          [
+            { id: 'overview', label: 'Overview' },
+            { id: 'edit', label: 'Edit Details' },
+            { id: 'pass', label: 'Pass & Wallet' },
+          ] as const
+        ).map((tab) => {
+          const active = activeSection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveSection(tab.id)}
+              className={`flex-1 sm:flex-initial px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'bg-[#0F172A] text-[#FACC15] dark:bg-[#FACC15] dark:text-[#0F172A] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* PAGE 1: OVERVIEW (Minimum Essentials Only) */}
+      {activeSection === 'overview' && (
+        <div className="space-y-6">
+          {/* Minimal 3-Metric Strip */}
+          <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+            <div className="p-4 sm:p-5 text-center">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Tests Taken</p>
+              <p className="mt-1 text-xl sm:text-2xl font-mono font-bold text-slate-900 dark:text-white tabular-nums">
                 {gameProfile.testsCompleted}
               </p>
             </div>
-            <div className="rounded-2xl bg-slate-800/80 border border-slate-700 px-3.5 py-2.5 text-center">
-              <p className="text-[10px] font-mono uppercase text-slate-400">Avg Acc</p>
-              <p className="text-lg font-mono font-extrabold text-emerald-400 tabular-nums">
+            <div className="p-4 sm:p-5 text-center">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Avg Accuracy</p>
+              <p className="mt-1 text-xl sm:text-2xl font-mono font-bold text-slate-900 dark:text-white tabular-nums">
                 {gameProfile.avgAccuracyPct}%
               </p>
             </div>
-          </div>
-        </div>
-
-        {/* Live XP Progress Bar */}
-        <div className="relative mt-6 pt-4 border-t border-slate-800 space-y-1.5">
-          <div className="flex items-center justify-between text-xs font-mono">
-            <span className="text-slate-300">
-              Level {gameProfile.level} · {gameProfile.title}
-            </span>
-            <span className="text-[#FACC15] font-bold">
-              {gameProfile.levelProgressPct}% to Level {gameProfile.level + 1}
-              {gameProfile.nextLevelTitle ? ` (${gameProfile.nextLevelTitle})` : ''}
-            </span>
-          </div>
-          <div className="h-2.5 rounded-full bg-slate-800 overflow-hidden border border-slate-700">
-            <motion.div
-              initial={{ width: 0 }}
-              animate={{ width: `${Math.max(4, gameProfile.levelProgressPct)}%` }}
-              transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
-              className="h-full rounded-full bg-gradient-to-r from-[#EAB308] via-[#FACC15] to-emerald-400"
-            />
-          </div>
-        </div>
-      </motion.section>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* LEFT COLUMN: EDITABLE STUDENT DETAILS + MILESTONE BADGES */}
-        <div className="lg:col-span-7 space-y-6">
-          <form
-            onSubmit={(e) => void handleSaveProfile(e)}
-            className="rounded-3xl border border-[#FDE68A] bg-white p-6 space-y-5 shadow-xs"
-          >
-            <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-[#FEF9C3] border border-[#FDE68A] text-[#0F172A] flex items-center justify-center">
-                  <GraduationCap className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-base font-extrabold text-[#0F172A]">
-                    Personal &amp; Exam Profile
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Used to tailor your Quest Map, leaderboard card, and study plan
-                  </p>
-                </div>
-              </div>
+            <div className="p-4 sm:p-5 text-center">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Daily Streak</p>
+              <p className="mt-1 text-xl sm:text-2xl font-mono font-bold text-[#CA8A04] dark:text-[#FACC15] tabular-nums">
+                {gameProfile.currentStreakDays}d
+              </p>
             </div>
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Full Name — Letters Only */}
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-[#0F172A] mb-1">
-                  Full Name *{' '}
-                  <span className="font-normal text-[11px] text-slate-500">
-                    ({NAME_RULE_HINT})
-                  </span>
-                </label>
-                <div className="relative">
-                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    required
-                    pattern="[^\d]{2,80}"
-                    title={NAME_RULE_HINT}
-                    value={fullName}
-                    onKeyDown={blockDigitsKeyDown}
-                    onChange={(e) => setFullName(sanitizeNameInput(e.target.value))}
-                    placeholder="e.g. Aarav Sharma"
-                    className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F172A]"
-                  />
-                </div>
-              </div>
-
-              {/* State / UT */}
-              <div>
-                <label className="block text-xs font-bold text-[#0F172A] mb-1">State / UT</label>
-                <select
-                  value={stateName}
-                  onChange={(e) => setStateName(e.target.value)}
-                  className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-[#0F172A]"
-                >
-                  {INDIAN_STATES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* City — Letters Only */}
-              <div>
-                <label className="block text-xs font-bold text-[#0F172A] mb-1">
-                  City / District
-                </label>
-                <div className="relative">
-                  <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    pattern="[^\d]{0,60}"
-                    title={CITY_RULE_HINT}
-                    value={city}
-                    onKeyDown={blockDigitsKeyDown}
-                    onChange={(e) => setCity(sanitizeCityInput(e.target.value))}
-                    placeholder="e.g. Bengaluru"
-                    className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F172A]"
-                  />
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">{CITY_RULE_HINT}</p>
-              </div>
-
-              {/* Target Exam */}
-              <div>
-                <label className="block text-xs font-bold text-[#0F172A] mb-1">Target Exam</label>
-                <select
-                  value={targetExam}
-                  onChange={(e) => setTargetExam(e.target.value as ExamCategory)}
-                  className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-[#0F172A]"
-                >
-                  {ALL_EXAM_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {EXAM_CATEGORY_LABELS[cat]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Qualification */}
-              <div>
-                <label className="block text-xs font-bold text-[#0F172A] mb-1">Qualification</label>
-                <select
-                  value={qualification}
-                  onChange={(e) => setQualification(e.target.value)}
-                  className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-[#0F172A]"
-                >
-                  {QUALIFICATIONS.map((q) => (
-                    <option key={q} value={q}>
-                      {q}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Mobile Number — Digits Only */}
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-[#0F172A] mb-1">
-                  Mobile Number (Optional · 10 Digits){' '}
-                  <span className="font-normal text-[11px] text-slate-500">
-                    ({PHONE_RULE_HINT})
-                  </span>
-                </label>
-                <div className="flex gap-2">
-                  <span className="inline-flex items-center px-3 py-2.5 text-xs font-mono font-bold border border-slate-200 rounded-xl bg-[#FFFDF7] text-[#0F172A]">
-                    +91
-                  </span>
-                  <div className="relative flex-1">
-                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="tel"
-                      inputMode="numeric"
-                      pattern="[0-9]{10}"
-                      maxLength={10}
-                      title={PHONE_RULE_HINT}
-                      value={phoneDigits}
-                      onKeyDown={(e) => blockLettersKeyDown(e, false)}
-                      onChange={(e) => setPhoneDigits(sanitizePhoneInput(e.target.value, 10))}
-                      placeholder="9876543210 (numbers only)"
-                      className="w-full pl-9 pr-3 py-2.5 text-sm font-mono tracking-wide border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F172A]"
-                    />
-                  </div>
-                </div>
-              </div>
+          {/* Minimal Account Details Table */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm">
+              <span className="text-slate-500 dark:text-slate-400">Full Name</span>
+              <span className="font-semibold text-slate-900 dark:text-white text-right">
+                {displayName}
+              </span>
             </div>
-
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              {isPasswordAccount ? (
-                <button
-                  type="button"
-                  disabled={sendingReset}
-                  onClick={() => void handleSendPasswordReset()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  {sendingReset ? 'Sending Reset Email...' : 'Reset Account Password'}
-                </button>
-              ) : (
-                <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  Secured via Google Sign-In
+            <div className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm">
+              <span className="text-slate-500 dark:text-slate-400">Email</span>
+              <span className="font-mono text-xs sm:text-sm text-slate-900 dark:text-white text-right truncate">
+                {email}
+              </span>
+            </div>
+            {profile?.phone && (
+              <div className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm">
+                <span className="text-slate-500 dark:text-slate-400">Mobile</span>
+                <span className="font-mono text-xs sm:text-sm text-slate-900 dark:text-white tabular-nums">
+                  {profile.phone}
                 </span>
-              )}
-
+              </div>
+            )}
+            {locationText && (
+              <div className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm">
+                <span className="text-slate-500 dark:text-slate-400">Location</span>
+                <span className="text-slate-900 dark:text-white text-right">{locationText}</span>
+              </div>
+            )}
+            <div className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm">
+              <span className="text-slate-500 dark:text-slate-400">Pass Status</span>
               <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                type="button"
+                onClick={() => setActiveSection('pass')}
+                className="inline-flex items-center gap-1 font-semibold text-[#CA8A04] dark:text-[#FACC15] hover:underline cursor-pointer"
               >
-                {saving ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Save className="w-4 h-4" />
-                )}
-                {saving ? 'Saving...' : 'Save Profile Changes'}
+                <span>
+                  {activePass
+                    ? `${profile?.activePassName || 'Active Pass'} (${daysLeft}d left)`
+                    : 'Free Plan'}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
-          </form>
+          </div>
 
-          {/* Earned Milestone Badges */}
-          <div className="rounded-3xl border border-[#FDE68A] bg-white p-6 space-y-4 shadow-xs">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-extrabold text-[#0F172A] flex items-center gap-2">
-                <Trophy className="w-4 h-4 text-[#CA8A04]" />
-                Achievement Badges
-              </h2>
-              <span className="font-mono text-xs font-bold text-[#0F172A] bg-[#FEF9C3] border border-[#FDE68A] px-2.5 py-0.5 rounded-lg">
-                {gameProfile.unlockedBadgeCount} / {gameProfile.badges.length} Unlocked
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {gameProfile.badges.map((badge) => (
-                <div
-                  key={badge.id}
-                  className={`rounded-2xl border p-3.5 flex items-start gap-3 transition-colors ${
-                    badge.unlocked
-                      ? 'bg-[#FFFDF7] border-[#FACC15]'
-                      : 'bg-slate-50 border-slate-200 opacity-65'
-                  }`}
-                >
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      badge.unlocked
-                        ? 'bg-[#FACC15] text-[#0F172A]'
-                        : 'bg-slate-200 text-slate-500'
-                    }`}
-                  >
-                    <Zap className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-[#0F172A] truncate">{badge.title}</p>
-                    <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
-                      {badge.requirement}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigate({ view: 'history' })}
+              className="text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            >
+              View Test History →
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('edit')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors cursor-pointer"
+            >
+              Edit Profile Details
+            </button>
           </div>
         </div>
+      )}
 
-        {/* RIGHT COLUMN: POINTS→CASH VAULT, PASS, WALLET & IMPORTANT WEBSITE LINKS */}
-        <div className="lg:col-span-5 space-y-6">
-          {/* Gamified Points-to-Real-Money Vault Card */}
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="relative overflow-hidden rounded-3xl bg-[#0F172A] border-2 border-[#FACC15] p-6 text-white space-y-4 shadow-[0_12px_32px_-12px_rgba(234,179,8,0.45)]"
-          >
-            <div className="pointer-events-none absolute -right-8 -top-8 w-36 h-36 rounded-full bg-[#FACC15]/15 blur-2xl" />
+      {/* PAGE 2: EDIT DETAILS (Minimal Necessary Fields Only) */}
+      {activeSection === 'edit' && (
+        <form
+          onSubmit={(e) => void handleSaveProfile(e)}
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5"
+        >
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">Edit Details</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Update your name, contact number, or location.
+            </p>
+          </div>
 
-            <div className="relative flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="w-10 h-10 rounded-xl bg-[#FACC15] text-[#0F172A] flex items-center justify-center shrink-0">
-                  <Banknote className="w-5 h-5" />
-                </span>
-                <div>
-                  <h2 className="text-sm font-extrabold text-white">Points → Real Money Vault</h2>
-                  <p className="text-[11px] text-slate-300">
-                    Every <strong className="text-[#FACC15]">{pointsCash.pointsPerCashUnit} pts</strong>{' '}
-                    = <strong className="text-emerald-300">₹{pointsCash.rupeesPerCashUnit}</strong>{' '}
-                    Wallet Cash
-                  </p>
-                </div>
-              </div>
-              <span className="font-mono text-[10px] font-bold uppercase px-2 py-0.5 rounded-md bg-white/10 text-[#FACC15] shrink-0">
-                {pointsCash.enabled ? 'Live Rate' : 'Paused'}
-              </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Full Name *
+              </label>
+              <input
+                type="text"
+                required
+                pattern="[^\d]{2,80}"
+                title={NAME_RULE_HINT}
+                value={fullName}
+                onKeyDown={blockDigitsKeyDown}
+                onChange={(e) => setFullName(sanitizeNameInput(e.target.value))}
+                placeholder="Your full name"
+                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#EAB308]"
+              />
             </div>
 
-            <div className="relative grid grid-cols-3 gap-2.5">
-              <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-2.5 text-center">
-                <p className="text-[10px] font-mono text-slate-400 uppercase">Available</p>
-                <p className="font-mono text-sm font-extrabold text-[#FACC15] tabular-nums mt-0.5">
-                  {pointsCash.availablePoints} pts
-                </p>
-              </div>
-              <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-2.5 text-center">
-                <p className="text-[10px] font-mono text-slate-400 uppercase">Cash Ready</p>
-                <p className="font-mono text-sm font-extrabold text-emerald-400 tabular-nums mt-0.5">
-                  ₹{pointsCash.convertibleRupees}
-                </p>
-              </div>
-              <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-2.5 text-center">
-                <p className="text-[10px] font-mono text-slate-400 uppercase">Cashed Out</p>
-                <p className="font-mono text-sm font-extrabold text-white tabular-nums mt-0.5">
-                  ₹{pointsCash.alreadyCashedInr}
-                </p>
-              </div>
-            </div>
-
-            {/* Progress bar to next ₹10 unlock */}
-            <div className="relative space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] font-mono">
-                <span className="text-slate-300 flex items-center gap-1">
-                  <Coins className="w-3.5 h-3.5 text-[#FACC15]" />
-                  {pointsCash.canConvertNow
-                    ? `${pointsCash.convertibleUnits} cash unit${pointsCash.convertibleUnits > 1 ? 's' : ''} ready!`
-                    : `${pointsCash.pointsNeededForNextUnit} more pts to unlock ₹${pointsCash.rupeesPerCashUnit}`}
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Mobile Number (Optional)
+              </label>
+              <div className="flex gap-2">
+                <span className="inline-flex items-center px-3 py-2.5 text-xs font-mono font-semibold border border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300">
+                  +91
                 </span>
-                <span className="text-[#FACC15] font-bold">{pointsCash.progressToNextUnitPct}%</span>
-              </div>
-              <div className="h-2 rounded-full bg-slate-800 overflow-hidden border border-slate-700">
-                <motion.div
-                  initial={{ width: 0 }}
-                  animate={{ width: `${Math.max(5, pointsCash.progressToNextUnitPct)}%` }}
-                  transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-                  className="h-full rounded-full bg-gradient-to-r from-[#EAB308] via-[#FACC15] to-emerald-400"
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]{10}"
+                  maxLength={10}
+                  title={PHONE_RULE_HINT}
+                  value={phoneDigits}
+                  onKeyDown={(e) => blockLettersKeyDown(e, false)}
+                  onChange={(e) => setPhoneDigits(sanitizePhoneInput(e.target.value, 10))}
+                  placeholder="10-digit mobile number"
+                  className="flex-1 px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#EAB308]"
                 />
               </div>
             </div>
 
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                State / UT
+              </label>
+              <select
+                value={stateName}
+                onChange={(e) => setStateName(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#EAB308]"
+              >
+                {INDIAN_STATES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                City (Optional)
+              </label>
+              <input
+                type="text"
+                pattern="[^\d]{0,60}"
+                title={CITY_RULE_HINT}
+                value={city}
+                onKeyDown={blockDigitsKeyDown}
+                onChange={(e) => setCity(sanitizeCityInput(e.target.value))}
+                placeholder="e.g. Bengaluru"
+                className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#EAB308]"
+              />
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            {isPasswordAccount ? (
+              <button
+                type="button"
+                disabled={sendingReset}
+                onClick={() => void handleSendPasswordReset()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {sendingReset ? 'Sending...' : 'Reset Password'}
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                Signed in with Google
+              </span>
+            )}
+
             <button
-              type="button"
-              disabled={!pointsCash.canConvertNow || convertingPoints}
-              onClick={() => void handleConvertPointsToCash()}
-              className="relative w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-xs sm:text-sm font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:bg-slate-700 disabled:text-slate-400 rounded-xl shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed"
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors cursor-pointer disabled:opacity-60"
             >
-              {convertingPoints ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <ArrowRightLeft className="w-4 h-4" />
-              )}
-              {convertingPoints
-                ? 'Converting into Wallet...'
-                : pointsCash.canConvertNow
-                ? `Convert ${pointsCash.convertiblePoints} Points → ₹${pointsCash.convertibleRupees} Cash`
-                : !pointsCash.enabled
-                ? 'Conversion Temporarily Paused by Admin'
-                : pointsCash.remainingCapInr < pointsCash.rupeesPerCashUnit
-                ? `Max ₹${pointsCash.maxCashoutCapInr} Cashout Cap Reached`
-                : `Earn ${Math.max(0, pointsCash.minPointsToConvert - pointsCash.availablePoints)} more pts to unlock ₹${pointsCash.rupeesPerCashUnit}`}
+              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              {saving ? 'Saving...' : 'Save Changes'}
             </button>
+          </div>
+        </form>
+      )}
 
-            <p className="relative text-[10px] text-slate-400 leading-relaxed">
-              Converted cash credits instantly to your ScoreVault Wallet (cap ₹
-              {pointsCash.maxCashoutCapInr}/student) and applies automatically toward any Exam Pass.
-            </p>
-          </motion.div>
-
-          {/* Membership & Referral Wallet Card */}
-          <div className="rounded-3xl border border-[#FDE68A] bg-[#FFFDF7] p-6 space-y-4 shadow-xs">
-            <h2 className="text-sm font-extrabold text-[#0F172A] flex items-center gap-2">
-              <Ticket className="w-4 h-4 text-[#CA8A04]" />
-              Course Pass &amp; Wallet
-            </h2>
-
-            <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">Pass Status</span>
-                <span className={`font-extrabold ${activePass ? 'text-emerald-700' : 'text-slate-900'}`}>
-                  {activePass ? profile?.activePassName || 'Active Pass' : 'Free Starter Tier'}
+      {/* PAGE 3: PASS & WALLET (Separated cleanly from Profile Overview) */}
+      {activeSection === 'pass' && (
+        <div className="space-y-5">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+              <div className="pb-3.5 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">Current Pass</span>
+                <span
+                  className={`font-bold ${
+                    activePass
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {activePass ? profile?.activePassName || 'Active Pass' : 'Free Plan'}
                 </span>
               </div>
               {activePass && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-500">Valid Until</span>
-                  <span className="font-mono font-bold text-[#0F172A]">
+                <div className="py-3.5 flex items-center justify-between gap-4">
+                  <span className="text-slate-500 dark:text-slate-400">Valid Until</span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
                     {expiryShort} ({daysLeft}d left)
                   </span>
                 </div>
               )}
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                <span className="text-slate-500 inline-flex items-center gap-1">
-                  <Wallet className="w-3.5 h-3.5 text-emerald-600" />
-                  Total Wallet Cash
+              <div className="pt-3.5 flex items-center justify-between gap-4">
+                <span className="text-slate-500 dark:text-slate-400">Wallet Balance</span>
+                <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  ₹{walletBalanceInr}
                 </span>
-                <span className="font-mono font-extrabold text-emerald-700">₹{walletBalanceInr}</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => onNavigate({ view: 'passes' })}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl cursor-pointer transition-colors"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl cursor-pointer transition-colors"
               >
-                <Ticket className="w-3.5 h-3.5" />
-                {activePass ? 'Extend Pass' : 'Upgrade Pass'}
+                <Ticket className="w-4 h-4" />
+                {activePass ? 'Extend Pass' : 'View Passes'}
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate({ view: 'refer' })}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-bold text-white bg-[#0F172A] hover:bg-slate-800 rounded-xl cursor-pointer transition-colors"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F172A] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl cursor-pointer transition-colors"
               >
-                <Gift className="w-3.5 h-3.5 text-[#FACC15]" />
+                <Gift className="w-4 h-4 text-[#FACC15]" />
                 Refer &amp; Earn
               </button>
             </div>
           </div>
 
-          {/* Important Website Links & Support */}
-          <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-4 shadow-xs">
-            <div>
-              <h2 className="text-sm font-extrabold text-[#0F172A]">
-                Important Website Links &amp; Support
-              </h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Policies, student support desk, and browser permission controls
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {(
-                [
-                  {
-                    label: 'Terms & Conditions',
-                    icon: FileText,
-                    action: () => onNavigate({ view: 'legal', section: 'terms' }),
-                  },
-                  {
-                    label: 'Privacy Policy (DPDP)',
-                    icon: Shield,
-                    action: () => onNavigate({ view: 'legal', section: 'privacy' }),
-                  },
-                  {
-                    label: 'Refund & Cancellation',
-                    icon: Scale,
-                    action: () => onNavigate({ view: 'legal', section: 'refund' }),
-                  },
-                  {
-                    label: 'Grievance & Support',
-                    icon: Headphones,
-                    action: () => onNavigate({ view: 'legal', section: 'grievance' }),
-                  },
-                  {
-                    label: 'Exam Disclaimer',
-                    icon: ShieldCheck,
-                    action: () => onNavigate({ view: 'legal', section: 'disclaimer' }),
-                  },
-                  {
-                    label: 'Device Permissions',
-                    icon: SlidersHorizontal,
-                    action: onOpenPermissions,
-                  },
-                ] as const
-              ).map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={item.action}
-                    className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-slate-200 hover:border-[#EAB308] hover:bg-[#FFFDF7] text-xs font-semibold text-slate-700 hover:text-[#0F172A] text-left transition-colors cursor-pointer"
-                  >
-                    <Icon className="w-3.5 h-3.5 text-[#CA8A04] shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Support Contact Box */}
-            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 text-[11px] text-slate-600 space-y-1">
-              <p className="font-bold text-[#0F172A]">Student Support Desk</p>
-              <p>
-                Email:{' '}
-                <span className="font-mono font-semibold text-slate-800">
-                  {siteSettings.supportEmail || 'support@scorevault.in'}
+          {pointsCash.enabled && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Study Points to Wallet Cash
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {pointsCash.pointsPerCashUnit} points = ₹{pointsCash.rupeesPerCashUnit} wallet
+                    cash
+                  </p>
+                </div>
+                <span className="font-mono text-sm font-bold text-[#CA8A04] dark:text-[#FACC15] tabular-nums">
+                  {pointsCash.availablePoints} pts
                 </span>
-              </p>
-              {siteSettings.supportPhone && (
-                <p>
-                  Helpline:{' '}
-                  <span className="font-mono font-semibold text-slate-800">
-                    {siteSettings.supportPhone}
-                  </span>
-                </p>
-              )}
-              <p className="text-slate-500">
-                Hours: {siteSettings.supportHours || 'Mon–Sat, 9:00 AM – 8:00 PM IST'}
-              </p>
-            </div>
+              </div>
 
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out of {siteSettings.siteTitle || 'ScoreVault'}
-            </button>
-          </div>
+              <button
+                type="button"
+                disabled={!pointsCash.canConvertNow || convertingPoints}
+                onClick={() => void handleConvertPointsToCash()}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:bg-slate-100 dark:disabled:bg-slate-800 disabled:text-slate-400 rounded-xl transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                {convertingPoints ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ArrowRightLeft className="w-4 h-4" />
+                )}
+                {convertingPoints
+                  ? 'Converting...'
+                  : pointsCash.canConvertNow
+                  ? `Convert ${pointsCash.convertiblePoints} Points to ₹${pointsCash.convertibleRupees}`
+                  : `Earn ${Math.max(0, pointsCash.minPointsToConvert - pointsCash.availablePoints)} more points to convert`}
+              </button>
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 };

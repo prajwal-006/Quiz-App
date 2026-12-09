@@ -1,4 +1,11 @@
-import type { ExamMode, GradedResult, GradedSolution, MockTest } from '../types/platform';
+import type {
+  ConfidenceTag,
+  ExamHallStyle,
+  ExamMode,
+  GradedResult,
+  GradedSolution,
+  MockTest,
+} from '../types/platform';
 
 export interface SavedVaultQuestion {
   id: string;
@@ -22,9 +29,14 @@ export interface SavedVaultQuestion {
 
 export interface ExamSessionDraft {
   testId: string;
+  testTitle?: string;
+  totalQuestions?: number;
   mode: ExamMode;
+  hallStyle?: ExamHallStyle;
   currentIndex: number;
   answers: Record<string, number>;
+  confidenceTags?: Record<string, ConfidenceTag>;
+  visitedIds?: string[];
   markedIds: string[];
   bookmarkedIds: string[];
   eliminated: Record<string, number[]>;
@@ -380,7 +392,7 @@ export function listActiveExamDrafts(uid: string | null | undefined): ExamSessio
           continue;
         }
         const answeredCount = Object.keys(parsed.answers || {}).length;
-        if (answeredCount > 0 || (parsed.elapsedSeconds || 0) >= 8) {
+        if (answeredCount > 0 || (parsed.elapsedSeconds || 0) >= 3) {
           results.push(parsed);
         }
       } catch {
@@ -405,3 +417,67 @@ export function clearExamDraft(
     // Ignore
   }
 }
+
+export function clearAllExamDraftsForTest(
+  uid: string | null | undefined,
+  testId: string
+): void {
+  clearExamDraft(uid, testId, 'timed');
+  clearExamDraft(uid, testId, 'practice');
+}
+
+const SUBMITTED_SESSIONS_KEY = 'sv_submitted_attempt_sessions_v1';
+const LAST_RESULT_CACHE_KEY = 'sv_last_graded_result_v1';
+
+export function markAttemptSessionLocked(sessionKey: string, attemptId: string): void {
+  if (typeof window === 'undefined' || !sessionKey) return;
+  try {
+    const raw = window.sessionStorage.getItem(SUBMITTED_SESSIONS_KEY);
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[sessionKey] = attemptId;
+    window.sessionStorage.setItem(SUBMITTED_SESSIONS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getLockedAttemptIdForSession(sessionKey: string | undefined): string | null {
+  if (typeof window === 'undefined' || !sessionKey) return null;
+  try {
+    const raw = window.sessionStorage.getItem(SUBMITTED_SESSIONS_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, string>;
+    return map[sessionKey] || null;
+  } catch {
+    return null;
+  }
+}
+
+export function cacheSubmittedResultSnapshot(
+  attemptKey: string,
+  snapshot: { test: MockTest; result: GradedResult }
+): void {
+  if (typeof window === 'undefined' || !attemptKey) return;
+  try {
+    window.sessionStorage.setItem(
+      `${LAST_RESULT_CACHE_KEY}_${attemptKey}`,
+      JSON.stringify(snapshot)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadSubmittedResultSnapshot(
+  attemptKey: string
+): { test: MockTest; result: GradedResult } | null {
+  if (typeof window === 'undefined' || !attemptKey) return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${LAST_RESULT_CACHE_KEY}_${attemptKey}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as { test: MockTest; result: GradedResult };
+  } catch {
+    return null;
+  }
+}
+

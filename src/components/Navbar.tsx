@@ -7,7 +7,10 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  Moon,
+  Settings,
   ShieldCheck,
+  Sun,
   Ticket,
   User as UserIcon,
   Wallet,
@@ -40,6 +43,8 @@ interface NavbarProps {
   onSignOut: () => void;
   canInstallApp?: boolean;
   onInstallApp?: () => void;
+  effectiveTheme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
 }
 
 export function Navbar({
@@ -57,6 +62,8 @@ export function Navbar({
   onSignOut,
   canInstallApp,
   onInstallApp,
+  effectiveTheme = 'light',
+  onToggleTheme,
 }: NavbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -106,6 +113,7 @@ export function Navbar({
   }
 
   const showAnnouncement =
+    Boolean(user) &&
     siteSettings.showAnnouncement &&
     siteSettings.announcementText.trim().length > 0 &&
     !bannerDismissed &&
@@ -114,7 +122,7 @@ export function Navbar({
 
   return (
     <div className="sticky top-0 z-30">
-      {/* Slim Database-Driven Top Announcement Bar */}
+      {/* Slim Database-Driven Top Announcement Bar (signed-in users only) */}
       {showAnnouncement && (
         <div className="bg-[#0F172A] text-slate-100 text-xs">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-4">
@@ -135,22 +143,24 @@ export function Navbar({
       )}
 
       {/* Strict 3-Zone Top Bar */}
-      <header className="bg-white/95 backdrop-blur-sm border-b border-amber-200/70">
+      <header className="bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm border-b border-amber-200/70 dark:border-slate-800 transition-colors">
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-6">
-          {/* Zone 1: Mobile Drawer Button + Single-line Wordmark */}
+          {/* Zone 1: Mobile Drawer Button (signed-in only) + Single-line Wordmark */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenMobileMenu}
-              aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-1 text-slate-700 hover:text-slate-950 hover:bg-amber-50 rounded-lg cursor-pointer"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
+            {user && (
+              <button
+                type="button"
+                onClick={onOpenMobileMenu}
+                aria-label="Open navigation menu"
+                className="lg:hidden p-2 -ml-1 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-amber-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate({ view: 'home' })}
-              className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-slate-950 hover:text-amber-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-slate-950 dark:text-white hover:text-amber-700 dark:hover:text-[#FACC15] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span className="w-7 h-7 rounded-lg bg-[#FACC15] text-[#0F172A] font-display font-extrabold text-sm inline-flex items-center justify-center shadow-xs">
                 SV
@@ -159,37 +169,57 @@ export function Navbar({
             </button>
           </div>
 
-          {/* Zone 2: Clean Single-Line Navigation Links */}
-          <nav className="flex items-center gap-4 sm:gap-6 text-sm font-medium text-slate-600 overflow-x-auto">
-            {navItems.map((item) => {
-              const isActive =
-                route.view === item.id ||
-                (item.id === 'home' && (route.view === 'exam' || route.view === 'analysis' || route.view === 'blitz'));
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onNavigate(item.target)}
-                  className={`relative py-5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isActive ? 'text-slate-950 font-bold' : 'text-slate-600 hover:text-slate-950'
-                  }`}
-                >
-                  {item.label}
-                  {isActive && (
-                    <motion.span
-                      layoutId="nav-underline"
-                      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                      className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-[#EAB308]"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+          {/* Zone 2: Navigation Links (shown only after signing in) */}
+          {user && (
+            <nav className="flex items-center gap-4 sm:gap-6 text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto">
+              {navItems.map((item) => {
+                const isActive =
+                  route.view === item.id ||
+                  (item.id === 'home' &&
+                    (route.view === 'exam' || route.view === 'analysis' || route.view === 'blitz'));
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onNavigate(item.target)}
+                    className={`relative py-5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'text-slate-950 dark:text-white font-bold'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                    {isActive && (
+                      <motion.span
+                        layoutId="nav-underline"
+                        transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                        className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-[#EAB308]"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
 
-          {/* Zone 3: Optional Install App Button + Single Account / Auth Action */}
-          <div className="flex items-center gap-2.5 shrink-0" ref={menuRef}>
-            {canInstallApp && onInstallApp && (
+          {/* Zone 3: Theme Toggle (signed-in) + Optional Install App Button + Single Account / Auth Action */}
+          <div className="flex items-center gap-2 shrink-0" ref={menuRef}>
+            {user && onToggleTheme && (
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label={effectiveTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                title={effectiveTheme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+                className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-[#FACC15] hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {effectiveTheme === 'dark' ? (
+                  <Sun className="w-4 h-4" />
+                ) : (
+                  <Moon className="w-4 h-4" />
+                )}
+              </button>
+            )}
+            {user && canInstallApp && onInstallApp && (
               <button
                 type="button"
                 onClick={onInstallApp}
@@ -200,7 +230,7 @@ export function Navbar({
               </button>
             )}
             {authLoading ? (
-              <div className="h-9 w-32 rounded-xl bg-amber-50 animate-pulse" />
+              <div className="h-9 w-32 rounded-xl bg-amber-50 dark:bg-slate-800 animate-pulse" />
             ) : !user ? (
               <button
                 type="button"
@@ -215,7 +245,7 @@ export function Navbar({
                   type="button"
                   onClick={() => setMenuOpen((prev) => !prev)}
                   aria-expanded={menuOpen}
-                  className="inline-flex items-center gap-2.5 px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-900 bg-[#FFFBEB] hover:bg-[#FEF9C3] border border-amber-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2.5 px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 bg-[#FFFBEB] dark:bg-slate-900 hover:bg-[#FEF9C3] dark:hover:bg-slate-800 border border-amber-200 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {user.photoURL ? (
                     <img
@@ -225,7 +255,7 @@ export function Navbar({
                       className="w-6 h-6 rounded-full object-cover shrink-0"
                     />
                   ) : (
-                    <span className="w-6 h-6 rounded-full bg-[#0F172A] text-[#FACC15] text-xs font-bold flex items-center justify-center shrink-0">
+                    <span className="w-6 h-6 rounded-full bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] text-xs font-bold flex items-center justify-center shrink-0">
                       {firstName.charAt(0).toUpperCase()}
                     </span>
                   )}
@@ -235,21 +265,21 @@ export function Navbar({
                       <span aria-hidden="true" className="text-amber-300 hidden sm:inline">
                         ·
                       </span>
-                      <span className="hidden sm:inline font-mono text-xs tabular-nums text-[#059669] font-bold">
+                      <span className="hidden sm:inline font-mono text-xs tabular-nums text-[#059669] dark:text-emerald-400 font-bold">
                         {daysLeft}d left
                       </span>
                     </>
                   )}
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                 </button>
 
                 {menuOpen && (
-                  <div className="absolute right-0 mt-2 w-72 bg-white border border-amber-200 rounded-xl shadow-xl p-4 z-50">
-                    <div className="pb-3 border-b border-slate-100">
-                      <p className="text-sm font-bold text-slate-950 truncate">
+                  <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 rounded-xl shadow-xl p-4 z-50">
+                    <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
+                      <p className="text-sm font-bold text-slate-950 dark:text-white truncate">
                         {profile?.displayName || user.displayName || 'Learner'}
                       </p>
-                      <p className="text-xs text-slate-500 truncate mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                         {profile?.email || user.email || profile?.phone || user.phoneNumber || ''}
                       </p>
                     </div>
@@ -314,10 +344,21 @@ export function Navbar({
                           setMenuOpen(false);
                           onNavigate({ view: 'profile' });
                         }}
-                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-bold text-[#0F172A] hover:bg-[#FEFCE8] rounded-lg transition-colors cursor-pointer"
+                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-bold text-[#0F172A] dark:text-slate-100 hover:bg-[#FEFCE8] dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
                       >
-                        <UserIcon className="w-3.5 h-3.5 text-amber-600" />
-                        My Profile &amp; Preferences
+                        <UserIcon className="w-3.5 h-3.5 text-amber-600 dark:text-[#FACC15]" />
+                        My Profile
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onNavigate({ view: 'settings' });
+                        }}
+                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-bold text-[#0F172A] dark:text-slate-100 hover:bg-[#FEFCE8] dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Settings className="w-3.5 h-3.5 text-amber-600 dark:text-[#FACC15]" />
+                        Settings (Theme &amp; Paper Hall)
                       </button>
                       <button
                         type="button"

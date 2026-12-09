@@ -198,7 +198,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'siteTitle', 'domain', 'heroHeadline', 'heroSubtitle', 'announcementText',
           'showAnnouncement', 'freeTrialLimit', 'maintenanceMode',
-          'dailyQuizTestId', 'dailyQuizTitle',
+          'dailyQuizEnabled', 'dailyQuizTestId', 'dailyQuizTitle', 'dailyQuizSubtitle',
           'chatbotEnabled', 'chatbotWelcome', 'supportPhone', 'supportEmail', 'supportHours', 'chatbotFaqs',
           'referralEnabled', 'referralReferrerRewardInr', 'referralFriendRewardInr', 'referralShareMessage',
           'gamificationEnabled', 'trackMoverStyle', 'trackTitle',
@@ -217,8 +217,10 @@ service cloud.firestore {
         data.showAnnouncement is bool &&
         data.freeTrialLimit is int && data.freeTrialLimit >= 0 && data.freeTrialLimit <= 50 &&
         data.maintenanceMode is bool &&
+        (!('dailyQuizEnabled' in data) || data.dailyQuizEnabled is bool) &&
         (!('dailyQuizTestId' in data) || (data.dailyQuizTestId is string && data.dailyQuizTestId.size() <= 128)) &&
         (!('dailyQuizTitle' in data) || (data.dailyQuizTitle is string && data.dailyQuizTitle.size() <= 120)) &&
+        (!('dailyQuizSubtitle' in data) || (data.dailyQuizSubtitle is string && data.dailyQuizSubtitle.size() <= 180)) &&
         (!('chatbotEnabled' in data) || data.chatbotEnabled is bool) &&
         (!('chatbotWelcome' in data) || (data.chatbotWelcome is string && data.chatbotWelcome.size() <= 300)) &&
         (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 40)) &&
@@ -427,7 +429,7 @@ service cloud.firestore {
           'referralCode', 'walletEarnedInr', 'walletSpentInr',
           'pointsRedeemed', 'pointsCashEarnedInr',
           'xp', 'level', 'currentStreakDays', 'longestStreakDays', 'lastActiveDate',
-          'streakShields', 'badges', 'dailyQuestProgress', 'lastSessionState',
+          'streakShields', 'badges', 'dailyQuestProgress', 'dailyDoubtUsage', 'lastSessionState',
           'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid == userId && isValidId(data.uid) &&
@@ -458,6 +460,13 @@ service cloud.firestore {
         (!('streakShields' in data) || (data.streakShields is int && data.streakShields >= 0 && data.streakShields <= 10)) &&
         (!('badges' in data) || (data.badges is list && data.badges.size() <= 30)) &&
         (!('dailyQuestProgress' in data) || (data.dailyQuestProgress is map && data.dailyQuestProgress.keys().hasOnly(['date', 'solved', 'target']))) &&
+        (!('dailyDoubtUsage' in data) || (
+          data.dailyDoubtUsage is map &&
+          data.dailyDoubtUsage.keys().hasAll(['date', 'count']) &&
+          data.dailyDoubtUsage.keys().hasOnly(['date', 'count']) &&
+          data.dailyDoubtUsage.date is string && data.dailyDoubtUsage.date.size() == 10 &&
+          data.dailyDoubtUsage.count is int && data.dailyDoubtUsage.count >= 0 && data.dailyDoubtUsage.count <= 500
+        )) &&
         (!('lastSessionState' in data) || (data.lastSessionState is map && data.lastSessionState.keys().hasOnly(['lastVisitedRoute', 'activeExamId', 'inProgressAttemptId', 'activeTestTitle', 'lastActiveAt']))) &&
         data.activePassPlanId is string && data.activePassPlanId.size() <= 128 &&
         data.activePassName is string && data.activePassName.size() <= 100 &&
@@ -675,6 +684,45 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidUpscTreeNode(data, nodeId) {
+      return data.keys().hasAll([
+          'id', 'nodeType', 'parentId', 'title', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'nodeType', 'parentId', 'title', 'shortCode', 'description',
+          'categoryType', 'sectionTag', 'testStage', 'isLiveWindow', 'defaultMarking',
+          'durationMinutes', 'totalMarks', 'marksPerCorrect', 'negativeMarks', 'isFree',
+          'isPublished', 'sortOrder', 'questions', 'mainsPrompts', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == nodeId && isValidId(data.id) &&
+        data.nodeType in ['board', 'exam', 'sub_exam', 'category', 'test'] &&
+        data.parentId is string && (data.parentId == '' || isValidId(data.parentId)) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        (!('shortCode' in data) || (data.shortCode is string && data.shortCode.size() <= 24)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 400)) &&
+        (!('categoryType' in data) || data.categoryType in ['full', 'sectional', 'pyp']) &&
+        (!('sectionTag' in data) || (data.sectionTag is string && data.sectionTag.size() <= 80)) &&
+        (!('testStage' in data) || data.testStage in ['prelims_mcq', 'mains_qcab']) &&
+        (!('isLiveWindow' in data) || data.isLiveWindow is bool) &&
+        (!('defaultMarking' in data) || (
+          data.defaultMarking is map &&
+          data.defaultMarking.keys().hasOnly(['positive', 'negative']) &&
+          data.defaultMarking.positive is number && data.defaultMarking.positive >= 0.25 && data.defaultMarking.positive <= 20 &&
+          data.defaultMarking.negative is number && data.defaultMarking.negative >= 0 && data.defaultMarking.negative <= 10
+        )) &&
+        (!('durationMinutes' in data) || (data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 360)) &&
+        (!('totalMarks' in data) || (data.totalMarks is number && data.totalMarks >= 0 && data.totalMarks <= 2000)) &&
+        (!('marksPerCorrect' in data) || (data.marksPerCorrect is number && data.marksPerCorrect >= 0.25 && data.marksPerCorrect <= 20)) &&
+        (!('negativeMarks' in data) || (data.negativeMarks is number && data.negativeMarks >= 0 && data.negativeMarks <= 10)) &&
+        (!('isFree' in data) || data.isFree is bool) &&
+        (!('isPublished' in data) || data.isPublished is bool) &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        (!('questions' in data) || (data.questions is list && data.questions.size() <= 150)) &&
+        (!('mainsPrompts' in data) || (data.mainsPrompts is list && data.mainsPrompts.size() <= 50)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidTestAttempt(data, attemptId) {
       return data.keys().hasAll([
           'id', 'userId', 'testId', 'examId', 'testTitle', 'examName', 'mode',
@@ -684,7 +732,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'userId', 'testId', 'examId', 'testTitle', 'examName', 'mode',
           'score', 'maxScore', 'correctCount', 'incorrectCount', 'skippedCount',
-          'accuracyPct', 'percentile', 'durationSeconds', 'status', 'completedAt'
+          'accuracyPct', 'percentile', 'durationSeconds', 'status', 'completedAt',
+          'paperHallMode', 'confidenceTags', 'perQuestionSeconds', 'duelEnabled', 'challengerName'
         ]) &&
         data.id is string && data.id == attemptId && isValidId(data.id) &&
         data.userId is string && data.userId == request.auth.uid && isValidId(data.userId) &&
@@ -701,8 +750,45 @@ service cloud.firestore {
         data.accuracyPct is number && data.accuracyPct >= 0 && data.accuracyPct <= 100 &&
         data.percentile is number && data.percentile >= 0 && data.percentile <= 100 &&
         data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 28800 &&
-        data.status == 'completed' &&
+        data.status in ['submitted', 'completed'] &&
+        (!('paperHallMode' in data) || data.paperHallMode in ['cbt', 'paper_prelims', 'paper_mains']) &&
+        (!('confidenceTags' in data) || (data.confidenceTags is map && data.confidenceTags.size() <= 150)) &&
+        (!('perQuestionSeconds' in data) || (data.perQuestionSeconds is map && data.perQuestionSeconds.size() <= 150)) &&
+        (!('duelEnabled' in data) || data.duelEnabled is bool) &&
+        (!('challengerName' in data) || (data.challengerName is string && data.challengerName.size() >= 1 && data.challengerName.size() <= 80)) &&
         data.completedAt is timestamp;
+    }
+
+    function isValidErrorNotebookEntry(data, questionId) {
+      return data.keys().hasAll([
+          'id', 'questionId', 'examTag', 'topic', 'testTitle', 'prompt',
+          'options', 'correctIndex', 'explanation', 'confidenceTag',
+          'wrongCount', 'lastOutcome', 'mastered', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'questionId', 'examTag', 'topic', 'testTitle', 'prompt',
+          'statements', 'options', 'correctIndex', 'explanation', 'shortcutTip',
+          'confidenceTag', 'wrongCount', 'lastOutcome', 'mastered', 'doubtNotes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == questionId && isValidId(data.id) &&
+        data.questionId is string && data.questionId.size() >= 1 && data.questionId.size() <= 128 &&
+        data.examTag is string && data.examTag.size() >= 1 && data.examTag.size() <= 40 &&
+        data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 100 &&
+        data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 160 &&
+        data.prompt is string && data.prompt.size() >= 2 && data.prompt.size() <= 2000 &&
+        (!('statements' in data) || (data.statements is list && data.statements.size() <= 5)) &&
+        data.options is list && data.options.size() == 4 &&
+        data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3 &&
+        data.explanation is string && data.explanation.size() <= 2000 &&
+        (!('shortcutTip' in data) || (data.shortcutTip is string && data.shortcutTip.size() <= 500)) &&
+        data.confidenceTag in ['sure', 'fifty_fifty', 'guess', 'untagged'] &&
+        data.wrongCount is int && data.wrongCount >= 1 && data.wrongCount <= 1000 &&
+        data.lastOutcome in ['incorrect', 'guess_correct', 'skipped'] &&
+        data.mastered is bool &&
+        (!('doubtNotes' in data) || (data.doubtNotes is string && data.doubtNotes.size() <= 2000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidTestScore(data, scoreId) {
@@ -993,7 +1079,7 @@ service cloud.firestore {
               'state', 'city', 'targetExam', 'qualification', 'registrationCompleted',
               'referralCode', 'xp', 'level', 'currentStreakDays', 'longestStreakDays',
               'lastActiveDate', 'streakShields', 'badges', 'dailyQuestProgress',
-              'lastSessionState', 'updatedAt'
+              'dailyDoubtUsage', 'lastSessionState', 'updatedAt'
             ])
           ) ||
           // Action 2: Activate Pass Atomically Linked to /passes/{passId} & Active /pass_plans/{planId} (enforcing verified wallet balance & course scope)
@@ -1123,6 +1209,29 @@ service cloud.firestore {
         );
 
       allow delete: if isVerifiedSignedIn() && isValidId(userId) && hasAdminPerm('manage_users');
+
+      // Subcollection: /users/{userId}/errorNotebook/{questionId} (Owner-Only Auto Error Notebook)
+      match /errorNotebook/{questionId} {
+        allow get, list: if isVerifiedSignedIn() && request.auth.uid == userId && isValidId(userId);
+        allow create: if isVerifiedSignedIn() &&
+          request.auth.uid == userId &&
+          isValidId(userId) &&
+          isValidId(questionId) &&
+          isValidErrorNotebookEntry(incoming(), questionId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedSignedIn() &&
+          request.auth.uid == userId &&
+          isValidId(userId) &&
+          isValidId(questionId) &&
+          isValidErrorNotebookEntry(incoming(), questionId) &&
+          incoming().id == existing().id &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerifiedSignedIn() &&
+          request.auth.uid == userId &&
+          isValidId(userId) &&
+          isValidId(questionId);
+      }
     }
 
     // =========================================================================
@@ -1345,14 +1454,24 @@ service cloud.firestore {
             incoming().ancestorPath.size() == 0
           ) ||
           // Any Owner (Founder or Co-Owner) can appoint unlimited Co-Owners (level 0) or Level 3/2/1 Admins (levels 1-3)
+          // directly under themselves or beneath any existing higher-level manager node in the organization tree
           (
             isOwner() &&
             memberEmail != 'prajwal.gkvk@gmail.com' &&
             memberEmail != callerEmail() &&
             incoming().level >= 0 &&
             incoming().level <= 3 &&
-            incoming().parentEmail == callerEmail() &&
-            callerEmail() in incoming().ancestorPath &&
+            (
+              (
+                incoming().parentEmail == callerEmail() &&
+                callerEmail() in incoming().ancestorPath
+              ) ||
+              (
+                exists(/databases/$(database)/documents/admin_hierarchy/$(incoming().parentEmail)) &&
+                incoming().parentEmail in incoming().ancestorPath &&
+                incoming().level > get(/databases/$(database)/documents/admin_hierarchy/$(incoming().parentEmail)).data.level
+              )
+            ) &&
             (incoming().level != 3 || !('manage_team' in incoming().permissions))
           ) ||
           // Delegated Level 3 Admin (level 1) or Level 2 Admin (level 2) with manage_team can appoint lower-tier admins ONLY with strict subset permissions
@@ -1465,8 +1584,17 @@ service cloud.firestore {
     // Collection: /attempts/{attemptId} (Immutable User Attempts)
     // =========================================================================
     match /attempts/{attemptId} {
-      allow get: if isVerifiedSignedIn() && isValidId(attemptId) && (
-        existing().userId == request.auth.uid || hasAdminPerm('manage_users') || hasAdminPerm('view_overview')
+      // Single-document get permits duel-enabled attempts (zero PII) for shareable /duel/:attemptId challenges;
+      // collection list remains strictly restricted to the attempt owner or authorized admins.
+      allow get: if isValidId(attemptId) && (
+        existing().duelEnabled == true ||
+        (
+          isVerifiedSignedIn() && (
+            existing().userId == request.auth.uid ||
+            hasAdminPerm('manage_users') ||
+            hasAdminPerm('view_overview')
+          )
+        )
       );
       allow list: if isVerifiedSignedIn() && (
         existing().userId == request.auth.uid || hasAdminPerm('manage_users') || hasAdminPerm('view_overview')
@@ -1478,7 +1606,10 @@ service cloud.firestore {
         isValidTestAttempt(incoming(), attemptId) &&
         incoming().completedAt == request.time &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        exists(/databases/$(database)/documents/tests/$(incoming().testId));
+        (
+          exists(/databases/$(database)/documents/tests/$(incoming().testId)) ||
+          exists(/databases/$(database)/documents/upscTree/$(incoming().testId))
+        );
 
       allow update, delete: if false;
     }
@@ -1494,8 +1625,42 @@ service cloud.firestore {
         isValidId(scoreId) &&
         isValidTestScore(incoming(), scoreId) &&
         incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/tests/$(incoming().testId));
+        (
+          exists(/databases/$(database)/documents/tests/$(incoming().testId)) ||
+          exists(/databases/$(database)/documents/upscTree/$(incoming().testId))
+        );
       allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: /upscTree/{nodeId} (Dedicated 4-Level UPSC Exam Tree)
+    // =========================================================================
+    match /upscTree/{nodeId} {
+      allow get: if isValidId(nodeId) && (
+        !('isPublished' in existing()) || existing().isPublished == true || isAdmin()
+      );
+      allow list: if !('isPublished' in existing()) || existing().isPublished == true || isAdmin();
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(nodeId) &&
+        (hasAdminPerm('manage_curriculum') || hasAdminPerm('manage_questions')) &&
+        isValidUpscTreeNode(incoming(), nodeId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(nodeId) &&
+        (hasAdminPerm('manage_curriculum') || hasAdminPerm('manage_questions')) &&
+        isValidUpscTreeNode(incoming(), nodeId) &&
+        incoming().id == existing().id &&
+        incoming().nodeType == existing().nodeType &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isVerifiedSignedIn() &&
+        isValidId(nodeId) &&
+        nodeId != 'upsc_board' &&
+        (hasAdminPerm('manage_curriculum') || hasAdminPerm('manage_questions'));
     }
 
     // =========================================================================

@@ -332,8 +332,10 @@ export interface SiteSettings {
   showAnnouncement: boolean;
   freeTrialLimit: number;
   maintenanceMode: boolean;
+  dailyQuizEnabled?: boolean;
   dailyQuizTestId?: string;
   dailyQuizTitle?: string;
+  dailyQuizSubtitle?: string;
   chatbotEnabled?: boolean;
   chatbotWelcome?: string;
   supportPhone?: string;
@@ -476,6 +478,9 @@ export interface MockTest {
   freePreviewCount?: number; // 0 = full lock unless isFreeSample; N > 0 = first N questions free, rest locked until payment
   isDailyDose?: boolean;
   isPublished: boolean;
+  testStage?: 'prelims_mcq' | 'mains_qcab';
+  mainsPrompts?: MainsPromptItem[];
+  isLiveWindow?: boolean;
   allowSectionSwitching?: boolean; // false = IBPS/SBI strict sectional lock, true = UPSC/SSC free switching
   xpReward?: number;
   expectedCutoff?: number;
@@ -522,6 +527,50 @@ export interface SanitizedQuestion {
   pyqTag?: string;
 }
 
+export type UpscNodeType = 'board' | 'exam' | 'sub_exam' | 'category' | 'test';
+export type UpscCategoryType = 'full' | 'sectional' | 'pyp';
+
+export interface UpscTreeQuestion {
+  id: string;
+  topic: string;
+  questionType?: QuestionType;
+  statements?: string[];
+  prompt: string;
+  options: [string, string, string, string];
+  correctIndex: number;
+  explanation: string;
+  shortcutTip?: string;
+  pyqTag?: string;
+  difficulty?: 'easy' | 'moderate' | 'hard';
+  conceptTitle?: string;
+  sourceReference?: string;
+}
+
+export interface UpscTreeNode {
+  id: string;
+  nodeType: UpscNodeType;
+  parentId: string; // '' for Level 1 root ('upsc_board')
+  title: string;
+  shortCode?: string;
+  description?: string;
+  categoryType?: UpscCategoryType;
+  sectionTag?: string;
+  testStage?: 'prelims_mcq' | 'mains_qcab';
+  isLiveWindow?: boolean;
+  defaultMarking?: { positive: number; negative: number };
+  durationMinutes?: number;
+  totalMarks?: number;
+  marksPerCorrect?: number;
+  negativeMarks?: number;
+  isFree?: boolean;
+  isPublished?: boolean;
+  sortOrder: number;
+  questions?: UpscTreeQuestion[];
+  mainsPrompts?: MainsPromptItem[];
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export interface UserLastSessionState {
   lastVisitedRoute: string;
   activeExamId?: string;
@@ -562,6 +611,7 @@ export interface UserProfile {
   streakShields?: number;
   badges?: string[];
   dailyQuestProgress?: { date: string; solved: number; target: number };
+  dailyDoubtUsage?: { date: string; count: number };
   lastSessionState?: UserLastSessionState;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -590,6 +640,82 @@ export interface PassPurchase {
   validUntil?: Timestamp;
 }
 
+export type ConfidenceTag = 'sure' | 'fifty_fifty' | 'guess';
+
+export type ExamHallStyle = 'cbt' | 'paper_prelims' | 'paper_mains';
+
+export interface MainsPromptItem {
+  id: string;
+  number: number;
+  paper: string;
+  marks: 10 | 15 | 20 | 125;
+  suggestedWords: number;
+  suggestedMinutes: number;
+  directiveKeyword: string;
+  prompt: string;
+  modelApproach: string[];
+  conceptTitle?: string;
+  sourceReference?: string;
+}
+
+export interface MistakeTwinQuestion {
+  topic: string;
+  questionType?: QuestionType;
+  statements?: string[];
+  prompt: string;
+  options: [string, string, string, string];
+  correctIndex: number;
+  explanation: string;
+  trapNote: string;
+}
+
+export interface ErrorNotebookEntry {
+  id: string;
+  questionId: string;
+  examTag: string;
+  topic: string;
+  testTitle: string;
+  prompt: string;
+  statements?: string[];
+  options: [string, string, string, string];
+  correctIndex: number;
+  explanation: string;
+  shortcutTip?: string;
+  confidenceTag?: ConfidenceTag | 'untagged';
+  wrongCount: number;
+  lastOutcome: 'incorrect' | 'guess_correct' | 'skipped';
+  mastered?: boolean;
+  doubtNotes?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface DoubtDrawerQuestionContext {
+  questionId: string;
+  examTag: string;
+  testTitle: string;
+  subjectTag: string;
+  conceptTitle?: string;
+  questionStem: string;
+  statements?: string[];
+  options: [string, string, string, string];
+  correctIndex: number;
+  userSelectedOption?: number | null;
+  confidenceTag?: ConfidenceTag | 'untagged';
+  explanation?: string;
+  shortcutTip?: string;
+}
+
+export interface ConfidenceBucketStats {
+  tag: ConfidenceTag | 'untagged';
+  label: string;
+  attempted: number;
+  correct: number;
+  incorrect: number;
+  accuracyPct: number;
+  netMarks: number;
+}
+
 export interface TestAttempt {
   id: string;
   userId: string;
@@ -606,7 +732,12 @@ export interface TestAttempt {
   accuracyPct: number;
   percentile: number;
   durationSeconds: number;
-  status: 'completed';
+  status: 'submitted' | 'completed';
+  paperHallMode?: ExamHallStyle;
+  confidenceTags?: Record<string, ConfidenceTag>;
+  perQuestionSeconds?: Record<string, number>;
+  duelEnabled?: boolean;
+  challengerName?: string;
   completedAt?: Timestamp;
 }
 
@@ -633,6 +764,7 @@ export interface TimeTrapItem {
   topic: string;
   timeSpentSeconds: number;
   outcome: 'incorrect' | 'skipped';
+  marksLost?: number;
 }
 
 export interface GradedSolution {
@@ -649,8 +781,10 @@ export interface GradedSolution {
   shortcutTip?: string;
   difficulty?: 1 | 2 | 3;
   pyqTag?: string;
+  conceptTitle?: string;
   outcome: 'correct' | 'incorrect' | 'skipped';
   timeSpentSeconds: number;
+  confidenceTag?: ConfidenceTag;
 }
 
 export interface SectionBreakdownItem {
@@ -675,6 +809,7 @@ export interface BehavioralQuadrants {
 }
 
 export interface GradedResult {
+  attemptId?: string;
   score: number;
   maxScore: number;
   positiveMarks: number;
@@ -696,6 +831,11 @@ export interface GradedResult {
   avgTimeIncorrect: number;
   tabSwitches: number;
   timeTraps: TimeTrapItem[];
+  timeSinkTraps?: TimeTrapItem[];
+  disciplinedScore?: number;
+  negativeLeakage?: number;
+  guessWrongCount?: number;
+  confidenceStats?: ConfidenceBucketStats[];
   rank: number;
   totalCandidates: number;
   percentile: number;
@@ -757,11 +897,13 @@ export type AppRoute =
   | { view: 'planner' }
   | { view: 'workspace' }
   | { view: 'profile' }
+  | { view: 'settings' }
+  | { view: 'duel'; attemptId: string }
   | { view: 'legal'; section?: LegalSectionId }
   | { view: 'admin' }
-  | { view: 'runner'; testId: string; mode: ExamMode; focusWrongOnly?: boolean }
+  | { view: 'runner'; testId: string; mode: ExamMode; focusWrongOnly?: boolean; hallStyle?: ExamHallStyle; sessionKey?: string }
   | { view: 'blitz'; testId: string; customQuestions?: TestQuestion[]; customTitle?: string }
-  | { view: 'analysis'; testId: string };
+  | { view: 'analysis'; testId: string; attemptId?: string };
 
 export function hasActivePass(profile: UserProfile | null): boolean {
   if (!profile || !profile.validUntil) return false;

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
@@ -23,6 +24,14 @@
     --sv-gold: #D97706;
   }
 
+  .dark {
+    --sv-canvas: #0B1120;
+    --sv-surface: #0F172A;
+    --sv-surface-soft: #1E293B;
+    --sv-ink: #F8FAFC;
+    --sv-ink-muted: #94A3B8;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: var(--sv-canvas);
@@ -31,6 +40,13 @@
       radial-gradient(720px circle at 10% -4%, rgba(250, 204, 21, 0.14), transparent 62%),
       radial-gradient(560px circle at 92% 4%, rgba(234, 179, 8, 0.08), transparent 58%);
     background-attachment: fixed;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .dark body {
+    background-image:
+      radial-gradient(720px circle at 10% -4%, rgba(250, 204, 21, 0.07), transparent 62%),
+      radial-gradient(560px circle at 92% 4%, rgba(234, 179, 8, 0.05), transparent 58%);
   }
 
   h1, h2, h3, h4 {
@@ -48,14 +64,29 @@
   box-shadow: 0 2px 14px -4px rgba(15, 23, 42, 0.05);
 }
 
+.dark .sv-card {
+  background-color: #0F172A;
+  border-color: rgba(30, 41, 59, 0.95);
+  box-shadow: 0 2px 14px -4px rgba(0, 0, 0, 0.35);
+}
+
 .sv-card-warm {
   background-color: #ffffff;
   border: 1px solid #FDE68A;
   box-shadow: 0 4px 18px -6px rgba(234, 179, 8, 0.14);
 }
 
+.dark .sv-card-warm {
+  background-color: #0F172A;
+  border-color: rgba(250, 204, 21, 0.3);
+}
+
 .sv-hero-wash {
   background: linear-gradient(135deg, #FFFFFF 0%, #FFFBEB 55%, #FEF9C3 100%);
+}
+
+.dark .sv-hero-wash {
+  background: linear-gradient(135deg, #0F172A 0%, #111827 60%, #1E293B 100%);
 }
 
 .sv-btn-yellow {

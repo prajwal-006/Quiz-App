@@ -13,16 +13,20 @@ import {
 } from 'lucide-react';
 import {
   PERMISSION_POLICIES,
+  getAllSavedPermissionChoices,
   queryAllPermissionStates,
   requestMicrophonePermission,
   requestNotificationPermission,
+  savePermissionChoice,
   type DevicePermissionKey,
   type PermissionRuntimeState,
+  type SavedPermissionChoice,
 } from '../lib/permissionsManager';
 
 interface PermissionsPreferencesModalProps {
   open: boolean;
   voiceInputEnabled: boolean;
+  userId?: string | null;
   onClose: () => void;
 }
 
@@ -32,42 +36,43 @@ const STATUS_META: Record<
 > = {
   granted: {
     label: 'Allowed',
-    badgeCls: 'bg-teal-50 text-[#0F766E] border-teal-200',
+    badgeCls: 'text-emerald-700 dark:text-emerald-400',
   },
   prompt: {
-    label: 'Ask When Used',
-    badgeCls: 'bg-indigo-50 text-[#4338CA] border-indigo-200',
+    label: 'Ask Only When Used',
+    badgeCls: 'text-amber-700 dark:text-[#FACC15]',
   },
   denied: {
     label: 'Blocked in Browser',
-    badgeCls: 'bg-red-50 text-[#DC2626] border-red-200',
+    badgeCls: 'text-rose-600 dark:text-rose-400',
   },
   on_demand: {
     label: 'On-Demand Only',
-    badgeCls: 'bg-slate-100 text-slate-700 border-slate-200',
+    badgeCls: 'text-slate-600 dark:text-slate-400',
   },
   unsupported: {
     label: 'Unavailable',
-    badgeCls: 'bg-slate-100 text-slate-500 border-slate-200',
+    badgeCls: 'text-slate-400',
   },
 };
 
 function PermissionIcon({ permKey }: { permKey: DevicePermissionKey }) {
   switch (permKey) {
     case 'microphone':
-      return <Mic className="w-4 h-4 text-[#4F46E5]" />;
+      return <Mic className="w-4 h-4 text-[#0F172A] dark:text-[#FACC15]" />;
     case 'notifications':
-      return <Bell className="w-4 h-4 text-[#D97706]" />;
+      return <Bell className="w-4 h-4 text-[#CA8A04] dark:text-[#FACC15]" />;
     case 'fullscreen':
-      return <Maximize2 className="w-4 h-4 text-[#0D9488]" />;
+      return <Maximize2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />;
     case 'clipboard':
-      return <ClipboardCopy className="w-4 h-4 text-slate-600" />;
+      return <ClipboardCopy className="w-4 h-4 text-slate-600 dark:text-slate-300" />;
   }
 }
 
 export function PermissionsPreferencesModal({
   open,
   voiceInputEnabled,
+  userId,
   onClose,
 }: PermissionsPreferencesModalProps) {
   const [states, setStates] = useState<Record<DevicePermissionKey, PermissionRuntimeState>>({
@@ -76,13 +81,17 @@ export function PermissionsPreferencesModal({
     fullscreen: 'on_demand',
     clipboard: 'on_demand',
   });
+  const [savedChoices, setSavedChoices] = useState<
+    Record<DevicePermissionKey, SavedPermissionChoice>
+  >(() => getAllSavedPermissionChoices(userId));
   const [busyKey, setBusyKey] = useState<DevicePermissionKey | null>(null);
   const [helperMsg, setHelperMsg] = useState<string | null>(null);
 
   const refreshStates = useCallback(async () => {
     const next = await queryAllPermissionStates();
     setStates(next);
-  }, []);
+    setSavedChoices(getAllSavedPermissionChoices(userId));
+  }, [userId]);
 
   useEffect(() => {
     if (!open) return;
@@ -97,20 +106,22 @@ export function PermissionsPreferencesModal({
     setHelperMsg(null);
     try {
       if (key === 'microphone') {
-        const res = await requestMicrophonePermission();
+        const res = await requestMicrophonePermission(userId);
         setStates((prev) => ({ ...prev, microphone: res }));
+        setSavedChoices(getAllSavedPermissionChoices(userId));
         if (res === 'granted') {
-          setHelperMsg('Microphone is ready. You can use voice-to-text inside Support Chat.');
+          setHelperMsg('Microphone allowed and remembered for future visits.');
         } else if (res === 'denied') {
           setHelperMsg(
             'Microphone is blocked by your browser. Click the site settings/lock icon in your address bar and switch Microphone to Allow.'
           );
         }
       } else if (key === 'notifications') {
-        const res = await requestNotificationPermission();
+        const res = await requestNotificationPermission(userId);
         setStates((prev) => ({ ...prev, notifications: res }));
+        setSavedChoices(getAllSavedPermissionChoices(userId));
         if (res === 'granted') {
-          setHelperMsg('Study reminders enabled. You can turn them off anytime in browser settings.');
+          setHelperMsg('Study reminders enabled and remembered for future visits.');
         } else if (res === 'denied') {
           setHelperMsg(
             'Notifications are blocked in browser settings. Click the lock icon in your address bar to re-enable them.'
@@ -122,6 +133,16 @@ export function PermissionsPreferencesModal({
     }
   };
 
+  const handleSaveChoice = (key: DevicePermissionKey, choice: SavedPermissionChoice) => {
+    savePermissionChoice(key, choice, userId);
+    setSavedChoices(getAllSavedPermissionChoices(userId));
+    if (choice === 'declined') {
+      setHelperMsg('Preference saved — ScoreVault will not ask for this permission again.');
+    } else if (choice === 'ask_when_needed') {
+      setHelperMsg('Reset — ScoreVault will only ask when you directly use this feature.');
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto"
@@ -129,17 +150,17 @@ export function PermissionsPreferencesModal({
       aria-modal="true"
       aria-label="Device Permissions Center"
     >
-      <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden my-auto">
+      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden my-auto">
         {/* Header */}
-        <div className="px-6 py-4 bg-[#161E35] text-white flex items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-[#0F172A] text-white flex items-center justify-between gap-3 border-b border-slate-800">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#4F46E5] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#FACC15] text-[#0F172A] flex items-center justify-center shrink-0">
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-base font-bold">Device Permissions Center</h2>
               <p className="text-xs text-slate-300 mt-0.5">
-                Clear control over when ScoreVault asks for browser &amp; device permissions
+                Your choices are remembered automatically — never asked on website entry
               </p>
             </div>
           </div>
@@ -156,20 +177,22 @@ export function PermissionsPreferencesModal({
         {/* Body */}
         <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
           {/* Zero-Nag Policy Banner */}
-          <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-4 flex items-start gap-3 text-xs text-slate-700">
-            <CheckCircle2 className="w-4 h-4 text-[#4F46E5] shrink-0 mt-0.5" />
+          <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-[#FEFCE8] dark:bg-amber-950/30 p-4 flex items-start gap-3 text-xs text-slate-700 dark:text-slate-300">
+            <CheckCircle2 className="w-4 h-4 text-[#CA8A04] dark:text-[#FACC15] shrink-0 mt-0.5" />
             <div className="space-y-1">
-              <p className="font-bold text-slate-900">Just-In-Time Permission Policy</p>
+              <p className="font-bold text-[#0F172A] dark:text-white">
+                Zero-Nag Permission Policy
+              </p>
               <p className="leading-relaxed">
-                ScoreVault <strong>never asks</strong> for microphone, notifications, camera, or
-                location when you visit the website. Each permission is requested strictly at the
-                moment you choose to use that feature.
+                ScoreVault <strong>never asks</strong> for permissions when you enter the website.
+                Permissions are requested strictly when you use a feature, and your Allow or Decline
+                decision is remembered permanently.
               </p>
             </div>
           </div>
 
           {helperMsg && (
-            <div className="rounded-xl border border-teal-200 bg-teal-50 p-3.5 text-xs text-teal-950 font-medium">
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3.5 text-xs text-emerald-950 dark:text-emerald-200 font-medium">
               {helperMsg}
             </div>
           )}
@@ -178,33 +201,48 @@ export function PermissionsPreferencesModal({
           <div className="space-y-3">
             {PERMISSION_POLICIES.map((policy) => {
               const runtime = states[policy.key];
+              const saved = savedChoices[policy.key];
               const meta = STATUS_META[runtime];
               const disabledBySite = policy.key === 'microphone' && !voiceInputEnabled;
+              const isRememberedDeclined = saved === 'declined' && runtime !== 'granted';
 
               return (
                 <div
                   key={policy.key}
-                  className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5"
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center shrink-0">
+                      <div className="w-9 h-9 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
                         <PermissionIcon permKey={policy.key} />
                       </div>
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-bold text-slate-900">{policy.title}</h3>
+                          <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">
+                            {policy.title}
+                          </h3>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                            ·
+                          </span>
                           <span
-                            className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                            className={`text-xs font-semibold ${
                               disabledBySite
-                                ? 'bg-slate-100 text-slate-500 border-slate-200'
+                                ? 'text-slate-400'
+                                : isRememberedDeclined
+                                ? 'text-slate-500 dark:text-slate-400'
                                 : meta.badgeCls
                             }`}
                           >
-                            {disabledBySite ? 'Disabled by Site Admin' : meta.label}
+                            {disabledBySite
+                              ? 'Disabled by Site Admin'
+                              : isRememberedDeclined
+                              ? 'Off (Remembered)'
+                              : meta.label}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-600">{policy.purpose}</p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400">
+                          {policy.purpose}
+                        </p>
                       </div>
                     </div>
 
@@ -212,17 +250,36 @@ export function PermissionsPreferencesModal({
                       {(policy.key === 'microphone' || policy.key === 'notifications') &&
                         !disabledBySite &&
                         runtime === 'prompt' && (
-                          <button
-                            type="button"
-                            disabled={busyKey === policy.key}
-                            onClick={() => void handleRequest(policy.key)}
-                            className="px-3 py-1.5 text-xs font-semibold text-white bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 rounded-lg cursor-pointer"
-                          >
-                            {busyKey === policy.key ? 'Asking...' : 'Enable Now'}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyKey === policy.key}
+                              onClick={() => void handleRequest(policy.key)}
+                              className="px-3 py-1.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-lg cursor-pointer whitespace-nowrap"
+                            >
+                              {busyKey === policy.key ? 'Asking...' : 'Allow'}
+                            </button>
+                            {saved !== 'declined' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleSaveChoice(policy.key, 'declined')}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg cursor-pointer whitespace-nowrap"
+                              >
+                                Don&apos;t Ask
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleSaveChoice(policy.key, 'ask_when_needed')}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg cursor-pointer whitespace-nowrap"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </>
                         )}
                       {runtime === 'denied' && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#DC2626]">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                           <Lock className="w-3.5 h-3.5" />
                           Unlock in address bar
                         </span>
@@ -230,13 +287,13 @@ export function PermissionsPreferencesModal({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
                     <p>
-                      <strong className="text-slate-700">When requested:</strong>{' '}
+                      <strong className="text-slate-700 dark:text-slate-300">When requested:</strong>{' '}
                       {policy.whenRequested}
                     </p>
                     <p>
-                      <strong className="text-slate-700">Privacy safeguard:</strong>{' '}
+                      <strong className="text-slate-700 dark:text-slate-300">Privacy safeguard:</strong>{' '}
                       {policy.privacyNote}
                     </p>
                   </div>
@@ -245,16 +302,16 @@ export function PermissionsPreferencesModal({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
-            <span className="inline-flex items-center gap-1.5 text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
               <HelpCircle className="w-3.5 h-3.5" />
-              Changed a setting in Chrome/Edge? Tap Refresh Status.
+              Changed a setting in your browser? Tap Refresh Status.
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => void refreshStates()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Refresh Status
@@ -262,7 +319,7 @@ export function PermissionsPreferencesModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#161E35] hover:bg-slate-800 rounded-lg cursor-pointer"
+                className="px-4 py-1.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-lg cursor-pointer"
               >
                 Done
               </button>

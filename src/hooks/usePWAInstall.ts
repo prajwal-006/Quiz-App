@@ -19,9 +19,9 @@ export function usePWAInstall() {
   const [isIOS, setIsIOS] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(() => {
     try {
-      return window.sessionStorage.getItem(BANNER_DISMISSED_KEY) === '1';
+      return window.localStorage.getItem(BANNER_DISMISSED_KEY) === '1';
     } catch {
-      return false;
+      return true;
     }
   });
   const [iosGuideOpen, setIosGuideOpen] = useState(false);
@@ -82,7 +82,7 @@ export function usePWAInstall() {
   const dismissBanner = useCallback(() => {
     setBannerDismissed(true);
     try {
-      window.sessionStorage.setItem(BANNER_DISMISSED_KEY, '1');
+      window.localStorage.setItem(BANNER_DISMISSED_KEY, '1');
     } catch {
       // ignore storage errors
     }

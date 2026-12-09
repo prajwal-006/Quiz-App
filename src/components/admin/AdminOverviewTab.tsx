@@ -11,7 +11,6 @@ import {
   Globe2,
   Layers,
   MapPin,
-  RotateCcw,
   Sparkles,
   Target,
   Ticket,
@@ -88,9 +87,7 @@ export function AdminOverviewTab({
   siteSettings,
   seeding,
   onSeedDemoData,
-  onResetToBankHierarchy,
 }: AdminOverviewTabProps) {
-  const [confirmReset, setConfirmReset] = useState(false);
   const [trendMetric, setTrendMetric] = useState<TrendMetric>('both');
 
   const gamCfg = useMemo(() => resolveGamificationConfig(siteSettings), [siteSettings]);
@@ -395,58 +392,58 @@ export function AdminOverviewTab({
 
   const kpis = [
     {
-      label: 'Total Learners',
+      label: 'Total Students',
       value: users.length.toLocaleString('en-IN'),
-      sub: `+${analytics.newUsers7d} in last 7d · ${analytics.profileCompletionPct}% profile done`,
+      sub: `+${analytics.newUsers7d} joined this week · ${analytics.profileCompletionPct}% finished profile`,
       icon: Users,
       accent: 'text-[#0F172A] bg-[#FEF9C3] border-[#FDE68A]',
     },
     {
-      label: 'Active Learners (7d)',
+      label: 'Active This Week',
       value: analytics.active7d.toLocaleString('en-IN'),
-      sub: `${analytics.active30d} active in 30d · ${analytics.activationRatePct}% took a test`,
+      sub: `${analytics.active30d} active this month · ${analytics.activationRatePct}% took a test`,
       icon: Activity,
       accent: 'text-emerald-700 bg-emerald-50 border-emerald-200',
     },
     {
-      label: 'Paid Pass Holders',
+      label: 'Pro Pass Members',
       value: analytics.activePassesCount.toLocaleString('en-IN'),
-      sub: `${analytics.conversionPct}% conversion · ${passes.length} receipts`,
+      sub: `${analytics.conversionPct}% of students · ${passes.length} total orders`,
       icon: Ticket,
       accent: 'text-[#0F172A] bg-[#FACC15] border-[#EAB308]',
     },
     {
-      label: 'Total Revenue',
+      label: 'Total Earnings',
       value: `₹${analytics.totalRevenue.toLocaleString('en-IN')}`,
-      sub: `₹${analytics.revenue7d.toLocaleString('en-IN')} last 7d · ARPU ₹${analytics.arpuInr}`,
+      sub: `₹${analytics.revenue7d.toLocaleString('en-IN')} earned this week · ₹${analytics.arpuInr} avg per buyer`,
       icon: Wallet,
       accent: 'text-emerald-700 bg-emerald-50 border-emerald-200',
     },
     {
-      label: 'Test Attempts',
+      label: 'Tests Taken',
       value: attempts.length.toLocaleString('en-IN'),
-      sub: `+${analytics.attempts7d} this week · ${analytics.totalQuestionsSolved.toLocaleString('en-IN')} Qs solved`,
+      sub: `+${analytics.attempts7d} this week · ${analytics.totalQuestionsSolved.toLocaleString('en-IN')} questions answered`,
       icon: Flame,
       accent: 'text-amber-700 bg-amber-50 border-amber-200',
     },
     {
-      label: 'Avg Accuracy & Pass',
+      label: 'Average Accuracy',
       value: `${analytics.avgAccuracyPct}%`,
-      sub: `${analytics.passRatePct}% cleared cutoff · ~${analytics.avgDurationMin}m avg`,
+      sub: `${analytics.passRatePct}% cleared cutoff · ~${analytics.avgDurationMin} mins per test`,
       icon: Target,
       accent: 'text-indigo-700 bg-indigo-50 border-indigo-200',
     },
     {
-      label: 'Points → Cash Pool',
+      label: 'Student Rewards Paid',
       value: `₹${analytics.totalPointsCashPaidInr.toLocaleString('en-IN')}`,
-      sub: `Paid · ₹${analytics.pendingCashLiabilityInr} pending (${gamCfg.pointsPerCashUnit}pts=₹${gamCfg.rupeesPerCashUnit})`,
+      sub: `Paid · ₹${analytics.pendingCashLiabilityInr} pending (${gamCfg.pointsPerCashUnit} pts = ₹${gamCfg.rupeesPerCashUnit})`,
       icon: Banknote,
       accent: 'text-[#0F172A] bg-[#FEF9C3] border-[#FACC15]',
     },
     {
-      label: 'Published Catalog',
+      label: 'Tests on Website',
       value: `${publishedTests} Tests`,
-      sub: `${freeTests} free · ${exams.filter((e) => e.isActive).length} exam nodes · ${subjects.length} subjects`,
+      sub: `${freeTests} free · ${exams.filter((e) => e.isActive).length} exams · ${subjects.length} subjects`,
       icon: Layers,
       accent: 'text-slate-700 bg-slate-100 border-slate-200',
     },
@@ -454,19 +451,15 @@ export function AdminOverviewTab({
 
   return (
     <div className="space-y-6">
-      {/* Header & Quick Catalog Actions */}
+      {/* Header & Quick Setup Action */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-wider text-[#CA8A04] bg-[#FEF9C3] border border-[#FDE68A] px-2.5 py-0.5 rounded-md mb-1">
-            <TrendingUp className="w-3 h-3" />
-            Live Website Performance &amp; Analytics
-          </div>
-          <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tracking-tight">
-            Platform Performance Command Center
+          <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] dark:text-white tracking-tight">
+            Website Summary
           </h2>
-          <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Real-time student engagement, daily usage trends, pass conversion funnels, category
-            demand, and points-to-rupee cash metrics.
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+            A quick view of how many students are active, which tests they take most, and how your
+            Pro Passes are performing.
           </p>
         </div>
 
@@ -475,58 +468,22 @@ export function AdminOverviewTab({
             type="button"
             disabled={seeding}
             onClick={onSeedDemoData}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shadow-xs"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shadow-xs"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            {seeding ? 'Syncing Catalog...' : 'Seed Full 4-Tier Catalog'}
+            {seeding ? 'Setting up sample UPSC...' : 'Load Sample UPSC Setup'}
           </button>
-
-          {confirmReset ? (
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-red-50 border border-red-200 rounded-xl text-xs">
-              <span className="font-semibold text-[#DC2626] whitespace-nowrap">
-                Replace catalog with Bank → SBI → Clerk?
-              </span>
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={() => {
-                  setConfirmReset(false);
-                  onResetToBankHierarchy();
-                }}
-                className="px-2.5 py-1 text-xs font-semibold text-white bg-[#DC2626] rounded-md cursor-pointer"
-              >
-                Confirm
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="px-2 py-1 text-xs text-slate-600 cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={() => setConfirmReset(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-              Reset Default
-            </button>
-          )}
         </div>
       </div>
 
-      {/* 8 Executive Performance KPI Cards */}
+      {/* 8 Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {kpis.map((item) => {
           const Icon = item.icon;
           return (
             <div
               key={item.label}
-              className="bg-white border border-slate-200/90 hover:border-[#FACC15] rounded-2xl p-4 flex flex-col justify-between transition-colors shadow-2xs"
+              className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 hover:border-[#FACC15] rounded-2xl p-4 flex flex-col justify-between transition-colors shadow-2xs"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-500">{item.label}</span>

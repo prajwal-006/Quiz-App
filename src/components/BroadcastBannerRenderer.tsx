@@ -33,7 +33,7 @@ const WELCOME_SEEN_KEY = 'scorevault_welcome_ad_seen_v1';
 
 function loadDismissedSet(): Set<string> {
   try {
-    const raw = sessionStorage.getItem(DISMISS_STORAGE_KEY);
+    const raw = localStorage.getItem(DISMISS_STORAGE_KEY);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw) as string[];
     return new Set(Array.isArray(parsed) ? parsed : []);
@@ -46,7 +46,7 @@ function saveDismissedId(id: string) {
   try {
     const set = loadDismissedSet();
     set.add(id);
-    sessionStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(Array.from(set)));
+    localStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(Array.from(set)));
   } catch {
     // ignore storage quota errors
   }
@@ -132,7 +132,7 @@ export function BroadcastBannerRenderer({
   const welcomeBanner = useMemo(() => {
     const candidate = eligible.find((b) => b.slot === 'welcome_ad');
     if (!candidate) return null;
-    if (candidate.audience === 'new_visitors' && hasSeenWelcomePersistently(candidate.id)) {
+    if (hasSeenWelcomePersistently(candidate.id)) {
       return null;
     }
     return candidate;
@@ -149,7 +149,7 @@ export function BroadcastBannerRenderer({
 
   const dismissBanner = (banner: BroadcastBanner) => {
     saveDismissedId(banner.id);
-    if (banner.slot === 'welcome_ad' && banner.audience === 'new_visitors') {
+    if (banner.slot === 'welcome_ad') {
       markWelcomeSeenPersistently(banner.id);
     }
     setDismissedIds((prev) => new Set(prev).add(banner.id));

@@ -1,0 +1,389 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { auth, db } from './firebase';
+import type {
+  DoubtDrawerQuestionContext,
+  ErrorNotebookEntry,
+  GradedSolution,
+  MistakeTwinQuestion,
+  UserProfile,
+} from '../types/platform';
+
+export const FREE_DAILY_DOUBT_LIMIT = 15;
+
+export type DoubtSolverModelId = 'gemini-2.5-flash' | 'gemini-2.5-pro';
+
+export interface StructuredDoubtBreakdown {
+  coreConcept: string;
+  whyChoiceFailed: string;
+  eliminationShortcut: string;
+  examLinkage: string;
+}
+
+export interface DailyDoubtQuotaStatus {
+  today: string;
+  usedToday: number;
+  limit: number;
+  remaining: number;
+  unlimited: boolean;
+  allowed: boolean;
+}
+
+function getLocalIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function sanitizeDocId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
+  return cleaned || `q_${Date.now()}`;
+}
+
+export function deriveUpscExamTag(examName: string): string {
+  const upper = examName.toUpperCase();
+  if (upper.includes('CAPF')) return 'CAPF';
+  if (upper.includes('CDS')) return 'CDS';
+  if (upper.includes('NDA')) return 'NDA';
+  if (upper.includes('CSE') || upper.includes('CIVIL')) return 'CSE';
+  return 'UPSC';
+}
+
+export function getDailyDoubtStatus(
+  profile: UserProfile | null | undefined,
+  isUnlimited: boolean
+): DailyDoubtQuotaStatus {
+  const today = getLocalIsoDate();
+  const storageKey = `sv_doubt_usage_${today}`;
+  let localCount = 0;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    if (Number.isFinite(parsed) && parsed > 0) localCount = parsed;
+  } catch {
+    // ignore storage errors
+  }
+
+  const remoteCount =
+    profile?.dailyDoubtUsage?.date === today && typeof profile.dailyDoubtUsage.count === 'number'
+      ? Math.max(0, Math.floor(profile.dailyDoubtUsage.count))
+      : 0;
+  const usedToday = Math.max(remoteCount, localCount);
+
+  if (isUnlimited) {
+    return {
+      today,
+      usedToday,
+      limit: FREE_DAILY_DOUBT_LIMIT,
+      remaining: 999,
+      unlimited: true,
+      allowed: true,
+    };
+  }
+
+  const remaining = Math.max(0, FREE_DAILY_DOUBT_LIMIT - usedToday);
+  return {
+    today,
+    usedToday,
+    limit: FREE_DAILY_DOUBT_LIMIT,
+    remaining,
+    unlimited: false,
+    allowed: remaining > 0,
+  };
+}
+
+/**
+ * Records 1 UPSC Doubt Solver session in users/{uid} (and local cache) enforcing
+ * the daily 15-session cap for free users. Follow-up turns 2..4 within the same
+ * session do not consume additional daily sessions.
+ */
+export async function consumeDailyDoubtSession(params: {
+  uid: string;
+  profile: UserProfile | null | undefined;
+  isUnlimited: boolean;
+}): Promise<DailyDoubtQuotaStatus> {
+  const current = getDailyDoubtStatus(params.profile, params.isUnlimited);
+  if (!current.allowed) {
+    return current;
+  }
+
+  const nextCount = Math.min(500, current.usedToday + 1);
+  try {
+    window.localStorage.setItem(`sv_doubt_usage_${current.today}`, String(nextCount));
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', params.uid), {
+      dailyDoubtUsage: { date: current.today, count: nextCount },
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal if profile doc is still initializing; local count still tracks today
+  }
+
+  const remaining = params.isUnlimited ? 999 : Math.max(0, FREE_DAILY_DOUBT_LIMIT - nextCount);
+  return {
+    today: current.today,
+    usedToday: nextCount,
+    limit: FREE_DAILY_DOUBT_LIMIT,
+    remaining,
+    unlimited: params.isUnlimited,
+    allowed: params.isUnlimited || remaining > 0,
+  };
+}
+
+/**
+ * Appends clarified UPSC Doubt Solver notes onto users/{uid}/errorNotebook/{questionId},
+ * creating the entry cleanly if the question wasn't previously in Error Notebook.
+ */
+export async function appendDoubtNoteToErrorNotebook(params: {
+  uid: string;
+  context: DoubtDrawerQuestionContext;
+  noteSummary: string;
+}): Promise<void> {
+  const docId = sanitizeDocId(params.context.questionId);
+  const ref = doc(db, 'users', params.uid, 'errorNotebook', docId);
+  const cleanSummary = params.noteSummary.trim().slice(0, 1400);
+  if (!cleanSummary) return;
+
+  const snap = await getDoc(ref);
+  if (snap.exists()) {
+    const existing = snap.data() as Partial<ErrorNotebookEntry>;
+    const prevNotes = typeof existing.doubtNotes === 'string' ? existing.doubtNotes.trim() : '';
+    const merged = prevNotes
+      ? `${prevNotes}\n---\n${cleanSummary}`.slice(-1950)
+      : cleanSummary.slice(0, 1950);
+
+    await updateDoc(ref, {
+      doubtNotes: merged,
+      updatedAt: serverTimestamp(),
+    });
+    return;
+  }
+
+  const opts = params.context.options.slice(0, 4).map((o) => String(o || 'Option').slice(0, 450));
+  while (opts.length < 4) opts.push('N/A');
+
+  const lastOutcome: ErrorNotebookEntry['lastOutcome'] =
+    params.context.userSelectedOption === null || params.context.userSelectedOption === undefined
+      ? 'skipped'
+      : params.context.userSelectedOption === params.context.correctIndex
+      ? 'guess_correct'
+      : 'incorrect';
+
+  await setDoc(ref, {
+    id: docId,
+    questionId: params.context.questionId.slice(0, 96),
+    examTag: deriveUpscExamTag(params.context.examTag || 'UPSC'),
+    topic: (params.context.subjectTag || 'General Studies').slice(0, 80),
+    testTitle: (params.context.testTitle || 'UPSC Mock Test').slice(0, 140),
+    prompt: params.context.questionStem.slice(0, 1800),
+    ...(Array.isArray(params.context.statements) && params.context.statements.length > 0
+      ? { statements: params.context.statements.slice(0, 5).map((st) => st.slice(0, 350)) }
+      : {}),
+    options: opts,
+    correctIndex: Math.min(3, Math.max(0, params.context.correctIndex)),
+    explanation: (
+      params.context.explanation || 'Review standard UPSC reference notes.'
+    ).slice(0, 1800),
+    ...(params.context.shortcutTip
+      ? { shortcutTip: params.context.shortcutTip.slice(0, 400) }
+      : {}),
+    confidenceTag: params.context.confidenceTag ?? 'untagged',
+    wrongCount: 1,
+    lastOutcome,
+    mastered: false,
+    doubtNotes: cleanSummary.slice(0, 1950),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function fetchDoubtDrawerResponse(params: {
+  mode: 'initial_breakdown' | 'followup';
+  model: DoubtSolverModelId;
+  turnNumber: number;
+  questionContext: DoubtDrawerQuestionContext;
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  userMessage?: string;
+}): Promise<{
+  mode: 'initial_breakdown' | 'followup';
+  modelUsed: string;
+  breakdown?: StructuredDoubtBreakdown;
+  reply?: string;
+}> {
+  const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+  if (!token) {
+    throw new Error('Please sign in to use the UPSC Doubt Solver.');
+  }
+
+  const res = await fetch('/api/ai/doubt-drawer', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(params),
+  });
+
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Could not resolve your doubt right now.');
+  }
+
+  return (await res.json()) as {
+    mode: 'initial_breakdown' | 'followup';
+    modelUsed: string;
+    breakdown?: StructuredDoubtBreakdown;
+    reply?: string;
+  };
+}
+
+/**
+ * Automatically saves every incorrect OR 'Guess'-tagged question into
+ * users/{uid}/errorNotebook/{questionId} for synced revision & re-attempts.
+ */
+export async function saveMistakesToErrorNotebook(params: {
+  uid: string;
+  examName: string;
+  testTitle: string;
+  solutions: GradedSolution[];
+}): Promise<number> {
+  const candidates = params.solutions
+    .filter((s) => s.outcome === 'incorrect' || s.confidenceTag === 'guess')
+    .slice(0, 40);
+
+  if (candidates.length === 0) return 0;
+
+  const examTag = deriveUpscExamTag(params.examName);
+  const batch = writeBatch(db);
+
+  candidates.forEach((sol) => {
+    const docId = sanitizeDocId(sol.id);
+    const ref = doc(db, 'users', params.uid, 'errorNotebook', docId);
+    const lastOutcome: ErrorNotebookEntry['lastOutcome'] =
+      sol.outcome === 'incorrect'
+        ? 'incorrect'
+        : sol.outcome === 'skipped'
+        ? 'skipped'
+        : 'guess_correct';
+
+    batch.set(
+      ref,
+      {
+        id: docId,
+        questionId: sol.id.slice(0, 96),
+        examTag,
+        topic: (sol.topic || 'General Studies').slice(0, 80),
+        testTitle: (params.testTitle || 'UPSC Mock Test').slice(0, 140),
+        prompt: sol.prompt.slice(0, 1800),
+        ...(Array.isArray(sol.statements) && sol.statements.length > 0
+          ? { statements: sol.statements.slice(0, 5).map((st) => st.slice(0, 350)) }
+          : {}),
+        options: sol.options.map((o) => String(o).slice(0, 450)),
+        correctIndex: sol.correctIndex,
+        explanation: (sol.explanation || 'Review standard UPSC reference notes.').slice(0, 1800),
+        ...(sol.shortcutTip ? { shortcutTip: sol.shortcutTip.slice(0, 400) } : {}),
+        confidenceTag: sol.confidenceTag ?? 'untagged',
+        wrongCount: 1,
+        lastOutcome,
+        mastered: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+
+  await batch.commit();
+  return candidates.length;
+}
+
+export function subscribeToErrorNotebook(
+  uid: string,
+  onData: (entries: ErrorNotebookEntry[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'users', uid, 'errorNotebook'),
+    orderBy('updatedAt', 'desc'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        ...(d.data() as ErrorNotebookEntry),
+        id: d.id,
+      }));
+      onData(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export async function setErrorNotebookMastered(
+  uid: string,
+  entryId: string,
+  mastered: boolean
+): Promise<void> {
+  const cleanId = sanitizeDocId(entryId);
+  await updateDoc(doc(db, 'users', uid, 'errorNotebook', cleanId), {
+    mastered,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteErrorNotebookEntry(uid: string, entryId: string): Promise<void> {
+  const cleanId = sanitizeDocId(entryId);
+  await deleteDoc(doc(db, 'users', uid, 'errorNotebook', cleanId));
+}
+
+export async function fetchMistakeTwins(params: {
+  prompt: string;
+  topic: string;
+  explanation?: string;
+  examTag?: string;
+  statements?: string[];
+}): Promise<MistakeTwinQuestion[]> {
+  const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+  if (!token) {
+    throw new Error('Please sign in to generate AI Mistake-Twin questions.');
+  }
+
+  const res = await fetch('/api/ai/mistake-twins', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(params),
+  });
+
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Could not generate Mistake-Twin questions.');
+  }
+
+  const data = (await res.json()) as { twins?: MistakeTwinQuestion[] };
+  return Array.isArray(data.twins) ? data.twins : [];
+}

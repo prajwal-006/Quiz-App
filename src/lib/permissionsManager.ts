@@ -11,6 +11,8 @@ export type PermissionRuntimeState =
   | 'on_demand'
   | 'unsupported';
 
+export type SavedPermissionChoice = 'allowed' | 'declined' | 'ask_when_needed';
+
 export interface PermissionPolicyDescriptor {
   key: DevicePermissionKey;
   title: string;
@@ -24,48 +26,110 @@ export const PERMISSION_POLICIES: PermissionPolicyDescriptor[] = [
     key: 'microphone',
     title: 'Microphone (Voice-to-Text)',
     purpose: 'Speak your course or app questions instead of typing in the Support Chat.',
-    whenRequested: 'Only when you tap the Microphone button inside Support Chat — never on page load.',
-    privacyNote: 'Audio capture stops immediately when you finish speaking or close the chat.',
+    whenRequested: 'Only when you tap the Microphone button inside Support Chat — never on website entry.',
+    privacyNote: 'Your Allow / Decline choice is remembered so you are never asked repeatedly.',
   },
   {
     key: 'notifications',
     title: 'Study Reminders (Notifications)',
     purpose: 'Optional reminders to protect your daily streak and finish scheduled mocks.',
     whenRequested: 'Only if you manually enable reminders here — never requested automatically.',
-    privacyNote: 'Zero promotional spam. You can turn off browser notifications at any time.',
+    privacyNote: 'Zero promotional spam. Your preference is saved across visits.',
   },
   {
     key: 'fullscreen',
     title: 'Distraction-Free Exam Fullscreen',
-    purpose: 'Simulates real IBPS/SBI/UPSC CBT test centers during timed mock exams.',
+    purpose: 'Simulates real UPSC CBT test centers during timed mock exams.',
     whenRequested: 'Only when you click Fullscreen inside an active mock test.',
     privacyNote: 'Press Esc at any moment to exit fullscreen immediately.',
   },
   {
     key: 'clipboard',
     title: 'One-Tap Copy (Clipboard)',
-    purpose: 'Copy your referral link, coupon codes, support phone number, or chat answers.',
+    purpose: 'Copy your referral link, coupon codes, or study explanations.',
     whenRequested: 'Only at the exact moment you press a Copy button.',
     privacyNote: 'ScoreVault never reads your clipboard in the background.',
   },
 ];
 
 const MIC_PREPROMPT_KEY = 'scorevault_mic_preprompt_ack_v1';
+const PERM_CHOICES_PREFIX = 'scorevault_perm_choices_v2:';
 
-export function hasAcknowledgedMicPrePrompt(): boolean {
+function readChoiceMap(storageKey: string): Partial<Record<DevicePermissionKey, SavedPermissionChoice>> {
   try {
-    return window.localStorage.getItem(MIC_PREPROMPT_KEY) === '1';
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<Record<DevicePermissionKey, SavedPermissionChoice>>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
-    return false;
+    return {};
   }
 }
 
-export function markMicPrePromptAcknowledged(): void {
+export function getSavedPermissionChoice(
+  key: DevicePermissionKey,
+  uid?: string | null
+): SavedPermissionChoice {
   try {
-    window.localStorage.setItem(MIC_PREPROMPT_KEY, '1');
+    if (uid) {
+      const userMap = readChoiceMap(`${PERM_CHOICES_PREFIX}${uid}`);
+      if (userMap[key]) return userMap[key]!;
+    }
+    const guestMap = readChoiceMap(`${PERM_CHOICES_PREFIX}guest`);
+    if (guestMap[key]) return guestMap[key]!;
+    if (key === 'microphone' && window.localStorage.getItem(MIC_PREPROMPT_KEY) === '1') {
+      return 'allowed';
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'ask_when_needed';
+}
+
+export function savePermissionChoice(
+  key: DevicePermissionKey,
+  choice: SavedPermissionChoice,
+  uid?: string | null
+): void {
+  try {
+    const targetKeys = uid
+      ? [`${PERM_CHOICES_PREFIX}${uid}`, `${PERM_CHOICES_PREFIX}guest`]
+      : [`${PERM_CHOICES_PREFIX}guest`];
+    for (const storageKey of targetKeys) {
+      const current = readChoiceMap(storageKey);
+      current[key] = choice;
+      window.localStorage.setItem(storageKey, JSON.stringify(current));
+    }
+    if (key === 'microphone') {
+      if (choice === 'allowed') {
+        window.localStorage.setItem(MIC_PREPROMPT_KEY, '1');
+      } else {
+        window.localStorage.removeItem(MIC_PREPROMPT_KEY);
+      }
+    }
   } catch {
     // Ignore storage errors in private browsing
   }
+}
+
+export function getAllSavedPermissionChoices(
+  uid?: string | null
+): Record<DevicePermissionKey, SavedPermissionChoice> {
+  return {
+    microphone: getSavedPermissionChoice('microphone', uid),
+    notifications: getSavedPermissionChoice('notifications', uid),
+    fullscreen: getSavedPermissionChoice('fullscreen', uid),
+    clipboard: getSavedPermissionChoice('clipboard', uid),
+  };
+}
+
+export function hasAcknowledgedMicPrePrompt(uid?: string | null): boolean {
+  const saved = getSavedPermissionChoice('microphone', uid);
+  return saved === 'allowed';
+}
+
+export function markMicPrePromptAcknowledged(uid?: string | null): void {
+  savePermissionChoice('microphone', 'allowed', uid);
 }
 
 export async function queryMicrophoneState(): Promise<PermissionRuntimeState> {
@@ -114,7 +178,9 @@ export async function queryAllPermissionStates(): Promise<
   };
 }
 
-export async function requestMicrophonePermission(): Promise<PermissionRuntimeState> {
+export async function requestMicrophonePermission(
+  uid?: string | null
+): Promise<PermissionRuntimeState> {
   if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     return 'unsupported';
   }
@@ -122,25 +188,34 @@ export async function requestMicrophonePermission(): Promise<PermissionRuntimeSt
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     // Release stream immediately after permission verification
     stream.getTracks().forEach((t) => t.stop());
-    markMicPrePromptAcknowledged();
+    savePermissionChoice('microphone', 'allowed', uid);
     return 'granted';
   } catch (err) {
     const name = err instanceof Error ? err.name : '';
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      savePermissionChoice('microphone', 'declined', uid);
       return 'denied';
     }
     return 'prompt';
   }
 }
 
-export async function requestNotificationPermission(): Promise<PermissionRuntimeState> {
+export async function requestNotificationPermission(
+  uid?: string | null
+): Promise<PermissionRuntimeState> {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') {
     return 'unsupported';
   }
   try {
     const res = await Notification.requestPermission();
-    if (res === 'granted') return 'granted';
-    if (res === 'denied') return 'denied';
+    if (res === 'granted') {
+      savePermissionChoice('notifications', 'allowed', uid);
+      return 'granted';
+    }
+    if (res === 'denied') {
+      savePermissionChoice('notifications', 'declined', uid);
+      return 'denied';
+    }
     return 'prompt';
   } catch {
     return 'prompt';

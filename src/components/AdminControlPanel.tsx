@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Crown,
-  FileQuestion,
   Gift,
   GitBranch,
   Layers,
@@ -41,6 +40,7 @@ import {
   Subject,
   TestAttempt,
   TestComment,
+  UpscTreeNode,
   UserProfile,
 } from '../types/platform';
 import { AdminAiArchitectTab } from './admin/AdminAiArchitectTab';
@@ -57,10 +57,12 @@ import { AdminPassPlansTab } from './admin/AdminPassPlansTab';
 import { AdminQuestionBankTab } from './admin/AdminQuestionBankTab';
 import { AdminQuestionFactoryTab } from './admin/AdminQuestionFactoryTab';
 import { AdminReferralsTab } from './admin/AdminReferralsTab';
+import { AdminUpscTreeTab } from './admin/AdminUpscTreeTab';
 import { AdminUsersTab } from './admin/AdminUsersTab';
 
 type AdminTabId =
   | 'overview'
+  | 'upsc_tree'
   | 'ai_architect'
   | 'curriculum'
   | 'questions'
@@ -80,7 +82,6 @@ type AdminWorkspaceId =
   | 'overview'
   | 'catalog'
   | 'monetization'
-  | 'engagement'
   | 'people'
   | 'settings';
 
@@ -103,12 +104,14 @@ interface AdminControlPanelProps {
   exams: Exam[];
   subjects: Subject[];
   tests: MockTest[];
+  upscNodes: UpscTreeNode[];
   users: UserProfile[];
   passes: PassPurchase[];
   attempts: TestAttempt[];
   seeding: boolean;
   onExitAdmin: () => void;
   onSeedDemoData: () => void;
+  onSeedUpscTree: () => void;
   onResetToBankHierarchy: () => void;
 }
 
@@ -116,6 +119,7 @@ interface SubTabDef {
   id: AdminTabId;
   label: string;
   shortLabel: string;
+  plainSummary: string;
   icon: typeof LayoutDashboard;
   requiredPerms: AdminPermission[];
   keywords: string;
@@ -132,169 +136,171 @@ interface WorkspaceDef {
 const ADMIN_WORKSPACES: WorkspaceDef[] = [
   {
     id: 'overview',
-    title: 'Overview',
-    subtitle: 'KPIs & quick setup',
+    title: 'Home & Stats',
+    subtitle: 'Students, tests & earnings',
     icon: LayoutDashboard,
     tabs: [
       {
         id: 'overview',
-        label: 'Overview & KPIs',
-        shortLabel: 'Overview',
+        label: 'Website Summary',
+        shortLabel: 'Summary',
+        plainSummary:
+          'See how many students joined, how many tests were completed, and your total pass earnings.',
         icon: LayoutDashboard,
         requiredPerms: ['view_overview'],
-        keywords: 'dashboard metrics stats revenue kpis seed reset',
+        keywords: 'dashboard metrics stats revenue summary home',
       },
     ],
   },
   {
     id: 'catalog',
-    title: 'Catalog & Tests',
-    subtitle: 'AI Architect, exams & bank',
+    title: 'Exams & Tests',
+    subtitle: 'Add, edit & change order',
     icon: Layers,
     tabs: [
       {
+        id: 'upsc_tree',
+        label: 'Exam Tree & Order',
+        shortLabel: 'Exam Tree & Order',
+        plainSummary:
+          'Add exams, sub-exams, horizontal section tabs, and tests — and use arrows to change their exact order on the website.',
+        icon: Layers,
+        requiredPerms: ['manage_curriculum', 'manage_questions'],
+        keywords: 'upsc exams sub exams sections tabs tests reorder position order questions tree',
+      },
+      {
         id: 'ai_architect',
-        label: 'AI Exam Architect & Review',
-        shortLabel: 'AI Architect',
+        label: 'AI Test Builder',
+        shortLabel: 'AI Test Builder',
+        plainSummary:
+          'Describe the test you want in plain words and let AI draft questions you can review and publish.',
         icon: Sparkles,
         requiredPerms: ['manage_curriculum', 'manage_questions'],
-        keywords: 'ai architect blueprint draft review quality gate clone regenerate gemini',
-      },
-      {
-        id: 'curriculum',
-        label: 'Exam Tree & Presets',
-        shortLabel: 'Exam Tree',
-        icon: Layers,
-        requiredPerms: ['manage_curriculum'],
-        keywords: 'exams subjects topics tests sbi clerk bank upsc ssc capf presets catalog',
-      },
-      {
-        id: 'questions',
-        label: 'Questions & Free Limits',
-        shortLabel: 'Question Bank',
-        icon: FileQuestion,
-        requiredPerms: ['manage_questions'],
-        keywords: 'question bank free limit locked questions mcq explanations',
-      },
-      {
-        id: 'ai_factory',
-        label: 'Bulk Question Factory',
-        shortLabel: 'Bulk Factory',
-        icon: Sparkles,
-        requiredPerms: ['manage_questions'],
-        keywords: 'auto generate bulk ai gemini factory trends',
+        keywords: 'ai builder draft create generate questions gemini',
       },
     ],
   },
   {
     id: 'monetization',
-    title: 'Monetization',
-    subtitle: 'Plans, coupons & referrals',
+    title: 'Pricing & Offers',
+    subtitle: 'Passes, discounts & invites',
     icon: Ticket,
     tabs: [
       {
         id: 'plans',
-        label: 'Pass Plans & Pricing',
+        label: 'Pass Plans & Prices',
         shortLabel: 'Pass Plans',
+        plainSummary:
+          'Control Pro Pass pricing, validity days, and benefits shown on the checkout page.',
         icon: Ticket,
         requiredPerms: ['manage_plans'],
-        keywords: 'pricing subscription pass checkout plans',
+        keywords: 'pricing subscription pass checkout plans price',
       },
       {
         id: 'coupons',
-        label: 'Coupon Codes',
-        shortLabel: 'Coupon Codes',
+        label: 'Discount Codes',
+        shortLabel: 'Discount Codes',
+        plainSummary:
+          'Create promo codes students can enter to get a discount on Pro Pass purchases.',
         icon: Tag,
         requiredPerms: ['manage_coupons'],
-        keywords: 'promo discount voucher coupon',
+        keywords: 'promo discount voucher coupon code offer',
       },
       {
         id: 'referrals',
-        label: 'Refer & Earn',
-        shortLabel: 'Refer & Earn',
+        label: 'Invite Rewards',
+        shortLabel: 'Invite Rewards',
+        plainSummary:
+          'Choose how much wallet bonus students earn when they invite friends to join.',
         icon: Gift,
         requiredPerms: ['manage_referrals'],
-        keywords: 'referral invite reward wallet bonus',
-      },
-    ],
-  },
-  {
-    id: 'engagement',
-    title: 'Engagement',
-    subtitle: 'Banners, doubts & chat',
-    icon: Megaphone,
-    tabs: [
-      {
-        id: 'banners',
-        label: 'Banners, Alerts & Ads',
-        shortLabel: 'Banners & Ads',
-        icon: Megaphone,
-        requiredPerms: ['manage_banners'],
-        keywords: 'announcement urgent ticker popup ad broadcast',
-      },
-      {
-        id: 'comments',
-        label: 'Comments & Doubts',
-        shortLabel: 'Comments & Doubts',
-        icon: MessageCircle,
-        requiredPerms: ['manage_curriculum', 'manage_questions', 'manage_users'],
-        keywords: 'student discussions replies moderation doubts',
-      },
-      {
-        id: 'chatbot',
-        label: 'Chatbot & Support',
-        shortLabel: 'Chatbot & Support',
-        icon: MessageSquare,
-        requiredPerms: ['manage_chatbot'],
-        keywords: 'support bot quick queries voice help',
+        keywords: 'referral invite reward wallet bonus friend',
       },
     ],
   },
   {
     id: 'people',
-    title: 'Users & Access',
-    subtitle: 'Learners, team & audit',
+    title: 'Students & Team',
+    subtitle: 'Accounts, passes & admins',
     icon: Users,
     tabs: [
       {
         id: 'users',
-        label: 'Learners & Passes',
-        shortLabel: 'Learners & Passes',
+        label: 'Students & Passes',
+        shortLabel: 'Students & Passes',
+        plainSummary:
+          'Search any student account, check their test history, or manually grant or remove a Pro Pass.',
         icon: Users,
         requiredPerms: ['manage_users'],
-        keywords: 'students accounts grant pass revoke phone email',
+        keywords: 'students learners accounts grant pass revoke phone email',
       },
       {
         id: 'hierarchy',
-        label: 'Admin Hierarchy & Audit',
-        shortLabel: 'Hierarchy & Audit',
+        label: 'Admin Team Tree',
+        shortLabel: 'Admin Team Tree',
+        plainSummary:
+          'Add sub-admins in an organization tree and choose exactly which parts of this panel each person can access.',
         icon: GitBranch,
         requiredPerms: ['manage_team'],
-        keywords: 'sub admin permissions tree roles audit logs team',
+        keywords: 'sub admin permissions tree roles audit logs team hierarchy',
       },
     ],
   },
   {
     id: 'settings',
-    title: 'Site Settings',
-    subtitle: 'Gamification, branding & perms',
+    title: 'Website Controls',
+    subtitle: 'Look, notices, chat & points',
     icon: Palette,
     tabs: [
       {
-        id: 'gamification',
-        label: 'Journey Track & Gamification',
-        shortLabel: 'Journey Track',
-        icon: Trophy,
-        requiredPerms: ['manage_gamification'],
-        keywords: 'gamification track level points cruiser rocket mover stages',
-      },
-      {
         id: 'appearance',
-        label: 'Site, Daily Dose & Permissions',
-        shortLabel: 'Site & Permissions',
+        label: 'Site Look & Features',
+        shortLabel: 'Site & Features',
+        plainSummary:
+          'Control the First Page Daily Quiz, website name, top notice bar, and student permission switches.',
         icon: Palette,
         requiredPerms: ['manage_appearance'],
-        keywords: 'hero tagline branding daily dose appearance permissions microphone',
+        keywords: 'hero tagline branding daily quiz daily dose first page appearance permissions settings',
+      },
+      {
+        id: 'banners',
+        label: 'Notices & Banners',
+        shortLabel: 'Notices & Banners',
+        plainSummary:
+          'Show announcements, sale alerts, or important updates on the student website.',
+        icon: Megaphone,
+        requiredPerms: ['manage_banners'],
+        keywords: 'announcement urgent ticker popup ad broadcast banner notice',
+      },
+      {
+        id: 'comments',
+        label: 'Student Doubts',
+        shortLabel: 'Student Doubts',
+        plainSummary:
+          'Read student comments posted on tests and send clear answers directly from here.',
+        icon: MessageCircle,
+        requiredPerms: ['manage_curriculum', 'manage_questions', 'manage_users'],
+        keywords: 'student discussions replies moderation doubts comments',
+      },
+      {
+        id: 'chatbot',
+        label: 'Support Chat',
+        shortLabel: 'Support Chat',
+        plainSummary:
+          'Edit the quick-help answers and welcome message inside the website support widget.',
+        icon: MessageSquare,
+        requiredPerms: ['manage_chatbot'],
+        keywords: 'support bot quick queries help chat',
+      },
+      {
+        id: 'gamification',
+        label: 'Points & Rewards',
+        shortLabel: 'Points & Rewards',
+        plainSummary:
+          'Set how many points students earn per test and control points-to-cash reward rules.',
+        icon: Trophy,
+        requiredPerms: ['manage_gamification'],
+        keywords: 'gamification track level points rewards cash',
       },
     ],
   },
@@ -313,12 +319,14 @@ export function AdminControlPanel({
   exams,
   subjects,
   tests,
+  upscNodes,
   users,
   passes,
   attempts,
   seeding,
   onExitAdmin,
   onSeedDemoData,
+  onSeedUpscTree,
   onResetToBankHierarchy,
 }: AdminControlPanelProps) {
   const permSet = useMemo(() => new Set(adminAccess.permissions), [adminAccess.permissions]);
@@ -407,14 +415,20 @@ export function AdminControlPanel({
     [comments]
   );
 
+  const upscTestsCount = useMemo(
+    () => upscNodes.filter((n) => n.nodeType === 'test').length,
+    [upscNodes]
+  );
+
   const publishedTestsCount = useMemo(
-    () => tests.filter((t) => t.isPublished).length,
-    [tests]
+    () => upscTestsCount || tests.filter((t) => t.isPublished).length,
+    [upscTestsCount, tests]
   );
 
   // Clean tabular badge counts per sub-tab and per workspace
   const tabCountMap: Partial<Record<AdminTabId, number>> = useMemo(
     () => ({
+      upsc_tree: upscTestsCount,
       curriculum: tests.length,
       comments: unrepliedCommentsCount || comments.length,
       banners: banners.filter((b) => b.isActive).length,
@@ -425,6 +439,7 @@ export function AdminControlPanel({
       hierarchy: hierarchyMembers.length,
     }),
     [
+      upscTestsCount,
       tests.length,
       unrepliedCommentsCount,
       comments.length,
@@ -440,14 +455,17 @@ export function AdminControlPanel({
   const workspaceCountMap: Partial<Record<AdminWorkspaceId, { value: number; alert?: boolean }>> =
     useMemo(
       () => ({
-        catalog: { value: tests.length },
-        monetization: { value: passPlans.filter((p) => p.isActive).length + coupons.filter((c) => c.isActive).length },
-        engagement: unrepliedCommentsCount > 0
-          ? { value: unrepliedCommentsCount, alert: true }
-          : { value: banners.filter((b) => b.isActive).length },
+        catalog: { value: upscTestsCount },
+        monetization: {
+          value: passPlans.filter((p) => p.isActive).length + coupons.filter((c) => c.isActive).length,
+        },
         people: { value: users.length },
+        settings:
+          unrepliedCommentsCount > 0
+            ? { value: unrepliedCommentsCount, alert: true }
+            : { value: banners.filter((b) => b.isActive).length },
       }),
-      [tests.length, passPlans, coupons, unrepliedCommentsCount, banners, users.length]
+      [upscTestsCount, passPlans, coupons, unrepliedCommentsCount, banners, users.length]
     );
 
   const notify = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
@@ -460,21 +478,22 @@ export function AdminControlPanel({
 
   const handleOpenQuestionBankForTest = (testId: string) => {
     if (!adminAccess.isRootOwner && !permSet.has('manage_questions')) {
-      notify('You do not have Question Bank permission assigned.', 'error');
+      notify('You do not have permission to edit questions.', 'error');
       return;
     }
     setFocusedTestId(testId);
-    selectTab('questions');
+    setActiveTab('questions');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
-    <div className="w-full min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row items-stretch bg-[#FFFDF7]">
-      {/* FIXED / VIEWPORT-LOCKED DESKTOP ADMIN RAIL — 6 TIDY WORKSPACES */}
+    <div className="w-full min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row items-stretch bg-[#FFFDF7] dark:bg-slate-950">
+      {/* FIXED / VIEWPORT-LOCKED DESKTOP ADMIN RAIL — 5 PLAIN-ENGLISH WORKSPACES */}
       <aside
         className="hidden lg:flex lg:flex-col w-68 shrink-0 bg-[#0F172A] text-slate-200 border-r border-slate-800 sticky top-16 h-[calc(100vh-4rem)] z-20"
-        aria-label="Fixed admin console navigation"
+        aria-label="Admin navigation"
       >
-        {/* Role & Authority Identity Block (Visible ONLY to Owners & Admin Tiers) */}
+        {/* Role & Authority Identity Block */}
         {(() => {
           const tierMeta = getGovernanceTierMeta(
             adminAccess.isRootOwner ? 0 : adminAccess.level,
@@ -485,13 +504,13 @@ export function AdminControlPanel({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-2 text-xs font-bold text-white tracking-tight">
                   {adminAccess.isRootOwner || adminAccess.level === 0 ? (
-                    <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                    <Crown className="w-4 h-4 text-[#FACC15] shrink-0" />
                   ) : (
-                    <ShieldCheck className="w-4 h-4 text-indigo-300 shrink-0" />
+                    <ShieldCheck className="w-4 h-4 text-[#FACC15] shrink-0" />
                   )}
                   {tierMeta.shortBadge}
                 </span>
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white/10 text-indigo-200 truncate max-w-[110px]">
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white/10 text-[#FACC15] truncate max-w-[110px]">
                   {tierMeta.tierLabel}
                 </span>
               </div>
@@ -501,49 +520,44 @@ export function AdminControlPanel({
                   {adminAccess.roleTitle || tierMeta.uniqueName}
                 </p>
                 <p className="text-[11px] font-mono text-slate-400 truncate">{adminAccess.email}</p>
-                {!adminAccess.isRootOwner && adminAccess.parentEmail && (
-                  <p className="text-[11px] text-slate-400 truncate">
-                    Reports to: {adminAccess.parentEmail}
-                  </p>
-                )}
               </div>
 
-          {/* Instant Tool Finder */}
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={navSearch}
-              onChange={(e) => setNavSearch(e.target.value)}
-              placeholder="Jump to tool..."
-              className="w-full pl-8 pr-8 py-1.5 text-xs bg-white/8 text-white placeholder:text-slate-400 border border-white/10 rounded-lg focus:outline-none focus:border-indigo-400"
-            />
-            {navSearch && (
-              <button
-                type="button"
-                onClick={() => setNavSearch('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+              {/* Instant Tool Finder */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={navSearch}
+                  onChange={(e) => setNavSearch(e.target.value)}
+                  placeholder="Find any admin control..."
+                  className="w-full pl-8 pr-8 py-1.5 text-xs bg-white/8 text-white placeholder:text-slate-400 border border-white/10 rounded-lg focus:outline-none focus:border-[#FACC15]"
+                />
+                {navSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setNavSearch('')}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
           );
         })()}
 
-        {/* Clean 6-Workspace Navigation (or Instant Search Results) */}
+        {/* Clean 5-Workspace Navigation (or Instant Search Results) */}
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5">
           {navSearch.trim() ? (
             searchMatches.length === 0 ? (
               <p className="px-3 py-5 text-xs text-slate-400 text-center">
-                No tools match &ldquo;{navSearch}&rdquo;
+                No controls match &ldquo;{navSearch}&rdquo;
               </p>
             ) : (
               <div className="space-y-1">
                 <p className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400">
-                  Matching tools ({searchMatches.length})
+                  Matching controls ({searchMatches.length})
                 </p>
                 {searchMatches.map((item) => {
                   const Icon = item.icon;
@@ -558,14 +572,24 @@ export function AdminControlPanel({
                       }}
                       className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#4F46E5] text-white'
+                          ? 'bg-[#FACC15] text-[#0F172A]'
                           : 'text-slate-200 hover:bg-white/8 hover:text-white'
                       }`}
                     >
-                      <Icon className="w-4 h-4 shrink-0 text-indigo-300" />
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          active ? 'text-[#0F172A]' : 'text-[#FACC15]'
+                        }`}
+                      />
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold truncate">{item.label}</p>
-                        <p className="text-[10px] text-slate-400 truncate">{item.workspaceTitle}</p>
+                        <p className="text-xs font-bold truncate">{item.label}</p>
+                        <p
+                          className={`text-[10px] truncate ${
+                            active ? 'text-[#0F172A]/75' : 'text-slate-400'
+                          }`}
+                        >
+                          {item.workspaceTitle}
+                        </p>
                       </div>
                     </button>
                   );
@@ -614,9 +638,9 @@ export function AdminControlPanel({
                     <span
                       className={`font-mono text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-md shrink-0 ${
                         isSelected
-                          ? 'bg-white/20 text-white'
+                          ? 'bg-[#0F172A]/15 text-[#0F172A]'
                           : badge.alert
-                          ? 'bg-amber-400/20 text-amber-300'
+                          ? 'bg-[#FACC15]/20 text-[#FACC15]'
                           : 'bg-white/8 text-slate-300'
                       }`}
                     >
@@ -629,7 +653,7 @@ export function AdminControlPanel({
           )}
         </nav>
 
-        {/* Bottom Sticky Return to Learner Website Button */}
+        {/* Bottom Sticky Return to Student Website Button */}
         <div className="p-3 border-t border-white/10 shrink-0">
           <button
             type="button"
@@ -637,46 +661,40 @@ export function AdminControlPanel({
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold text-slate-200 hover:text-white bg-white/8 hover:bg-white/14 rounded-xl transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Return to Learner Website
+            Back to Student Website
           </button>
         </div>
       </aside>
 
       {/* STICKY MOBILE / TABLET ADMIN BAR */}
-      <div className="lg:hidden sticky top-16 z-20 w-full bg-[#161E35] text-white border-b border-slate-800">
+      <div className="lg:hidden sticky top-16 z-20 w-full bg-[#0F172A] text-white border-b border-slate-800">
         <div className="px-4 py-2.5 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-indigo-300 truncate">
-              {
-                getGovernanceTierMeta(
-                  adminAccess.isRootOwner ? 0 : adminAccess.level,
-                  Boolean(adminAccess.isPrimaryFounder)
-                ).shortBadge
-              }{' '}
-              · {adminAccess.roleTitle || 'Administrator'}
-            </p>
-            <p className="text-xs font-semibold text-white truncate">
+            <p className="text-[11px] font-semibold text-[#FACC15] truncate">
               {activeWorkspace?.title}
               {activeSubTab && activeWorkspace && activeWorkspace.tabs.length > 1
-                ? ` / ${activeSubTab.shortLabel}`
+                ? ` · ${activeSubTab.shortLabel}`
                 : ''}
             </p>
+            {activeSubTab?.plainSummary && (
+              <p className="text-[11px] text-slate-300 truncate">{activeSubTab.plainSummary}</p>
+            )}
           </div>
           <select
             value={activeWorkspace?.id || 'overview'}
             onChange={(e) => selectWorkspace(e.target.value as AdminWorkspaceId)}
-            aria-label="Switch admin workspace"
-            className="px-3 py-1.5 text-xs font-semibold bg-white/10 text-white border border-white/15 rounded-lg shrink-0"
+            aria-label="Switch admin section"
+            className="px-3 py-1.5 text-xs font-bold bg-white/10 text-white border border-white/15 rounded-lg shrink-0"
           >
             {allowedWorkspaces.map((ws) => (
-              <option key={ws.id} value={ws.id} className="bg-[#161E35] text-white">
+              <option key={ws.id} value={ws.id} className="bg-[#0F172A] text-white">
                 {ws.title}
               </option>
             ))}
           </select>
         </div>
 
-        {/* Mobile Segmented Sub-Tab Strip when current workspace has multiple tools */}
+        {/* Mobile Segmented Sub-Tab Strip */}
         {activeWorkspace && activeWorkspace.tabs.length > 1 && (
           <div className="px-4 pb-2.5 flex items-center gap-1.5 overflow-x-auto">
             {activeWorkspace.tabs.map((tab) => {
@@ -687,9 +705,9 @@ export function AdminControlPanel({
                   key={tab.id}
                   type="button"
                   onClick={() => selectTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#4F46E5] text-white'
+                      ? 'bg-[#FACC15] text-[#0F172A]'
                       : 'bg-white/8 text-slate-300 hover:bg-white/14'
                   }`}
                 >
@@ -702,32 +720,45 @@ export function AdminControlPanel({
         )}
       </div>
 
-      {/* MAIN ADMIN CONTENT CANVAS WITH STICKY WORKSPACE HEADER & SEGMENTED SUB-TABS */}
+      {/* MAIN ADMIN CONTENT CANVAS WITH PLAIN-ENGLISH GUIDE & SUB-TABS */}
       <main className="flex-1 min-w-0 flex flex-col">
-        <div className="hidden lg:block bg-white/95 backdrop-blur-sm border-b border-slate-200/80 sticky top-16 z-10">
-          {/* Top Breadcrumb & Live Glance Row */}
-          <div className="flex items-center justify-between gap-6 px-8 py-3">
-            <div className="flex items-center gap-2 text-xs min-w-0">
-              <span className="font-semibold text-slate-400">Admin Console</span>
-              <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-              <span className="font-semibold text-slate-700">{activeWorkspace?.title}</span>
-              {activeSubTab && activeWorkspace && activeWorkspace.tabs.length > 1 && (
-                <>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-                  <span className="font-bold text-[#4F46E5] truncate">{activeSubTab.label}</span>
-                </>
+        <div className="hidden lg:block bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200/80 dark:border-slate-800 sticky top-16 z-10">
+          {/* Top Breadcrumb, Plain-English Summary & Live Counts */}
+          <div className="flex items-start justify-between gap-6 px-8 py-3.5">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="font-semibold text-slate-400">Admin Panel</span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                <span className="font-bold text-[#0F172A] dark:text-white">
+                  {activeWorkspace?.title}
+                </span>
+                {activeSubTab && activeWorkspace && activeWorkspace.tabs.length > 1 && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                    <span className="font-bold text-amber-700 dark:text-[#FACC15] truncate">
+                      {activeSubTab.label}
+                    </span>
+                  </>
+                )}
+              </div>
+              {activeSubTab?.plainSummary && (
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {activeSubTab.plainSummary}
+                </p>
               )}
             </div>
 
-            <div className="flex items-center gap-4 text-xs text-slate-500 font-mono tabular-nums shrink-0">
+            <div className="flex items-center gap-4 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums shrink-0 pt-0.5">
               <span>
-                Tests: <strong className="text-slate-900">{publishedTestsCount}</strong>
+                Live Tests:{' '}
+                <strong className="text-[#0F172A] dark:text-white">{publishedTestsCount}</strong>
               </span>
-              <span aria-hidden="true" className="text-slate-300">
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                 ·
               </span>
               <span>
-                Learners: <strong className="text-slate-900">{users.length}</strong>
+                Students:{' '}
+                <strong className="text-[#0F172A] dark:text-white">{users.length}</strong>
               </span>
               {unrepliedCommentsCount > 0 &&
                 (adminAccess.isRootOwner ||
@@ -735,15 +766,16 @@ export function AdminControlPanel({
                   permSet.has('manage_questions') ||
                   permSet.has('manage_users')) && (
                   <>
-                    <span aria-hidden="true" className="text-slate-300">
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                       ·
                     </span>
                     <button
                       type="button"
                       onClick={() => selectTab('comments')}
-                      className="text-[#D97706] hover:underline font-sans font-semibold cursor-pointer"
+                      className="text-amber-700 dark:text-[#FACC15] hover:underline font-sans font-bold cursor-pointer"
                     >
-                      {unrepliedCommentsCount} Unreplied Doubt{unrepliedCommentsCount === 1 ? '' : 's'}
+                      {unrepliedCommentsCount} Unanswered Doubt
+                      {unrepliedCommentsCount === 1 ? '' : 's'}
                     </button>
                   </>
                 )}
@@ -752,11 +784,11 @@ export function AdminControlPanel({
 
           {/* Sticky Segmented Sub-Tab Bar (only for multi-tool workspaces) */}
           {activeWorkspace && activeWorkspace.tabs.length > 1 && (
-            <div className="px-8 pb-3 flex items-center gap-2">
+            <div className="px-8 pb-3 flex items-center gap-2 overflow-x-auto">
               <div
-                className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/70"
+                className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700"
                 role="tablist"
-                aria-label={`${activeWorkspace.title} tools`}
+                aria-label={`${activeWorkspace.title} controls`}
               >
                 {activeWorkspace.tabs.map((tab) => {
                   const Icon = tab.icon;
@@ -769,10 +801,10 @@ export function AdminControlPanel({
                       role="tab"
                       aria-selected={active}
                       onClick={() => selectTab(tab.id)}
-                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                         active
-                          ? 'bg-[#0F172A] text-[#FACC15] shadow-xs'
-                          : 'text-slate-600 hover:text-[#0F172A]'
+                          ? 'bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -781,10 +813,10 @@ export function AdminControlPanel({
                         <span
                           className={`font-mono text-[11px] tabular-nums px-1.5 py-0.2 rounded ${
                             active
-                              ? 'bg-white/15 text-[#FACC15]'
+                              ? 'bg-white/15 dark:bg-[#0F172A]/15 text-[#FACC15] dark:text-[#0F172A]'
                               : tab.id === 'comments' && unrepliedCommentsCount > 0
-                              ? 'bg-amber-50 text-[#D97706] font-bold'
-                              : 'bg-slate-200/70 text-slate-600'
+                              ? 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-[#FACC15] font-bold'
+                              : 'bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                           }`}
                         >
                           {count}
@@ -818,8 +850,17 @@ export function AdminControlPanel({
                   attempts={attempts}
                   siteSettings={siteSettings}
                   seeding={seeding}
-                  onSeedDemoData={onSeedDemoData}
-                  onResetToBankHierarchy={onResetToBankHierarchy}
+                  onSeedDemoData={onSeedUpscTree}
+                  onResetToBankHierarchy={onSeedDemoData}
+                />
+              )}
+
+              {activeTab === 'upsc_tree' && (
+                <AdminUpscTreeTab
+                  nodes={upscNodes}
+                  seeding={seeding}
+                  onSeedUpscTree={onSeedUpscTree}
+                  onNotify={notify}
                 />
               )}
 
@@ -927,7 +968,12 @@ export function AdminControlPanel({
               )}
 
               {activeTab === 'appearance' && (
-                <AdminAppearanceTab siteSettings={siteSettings} tests={tests} onNotify={notify} />
+                <AdminAppearanceTab
+                  siteSettings={siteSettings}
+                  tests={tests}
+                  upscNodes={upscNodes}
+                  onNotify={notify}
+                />
               )}
             </motion.div>
           </AnimatePresence>

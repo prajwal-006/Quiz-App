@@ -1,0 +1,94 @@
+export type ThemePreference = 'light' | 'dark' | 'system';
+export type PaperSurfacePreference = 'paper' | 'charcoal';
+export type FontScalePreference = 'sm' | 'md' | 'lg';
+
+export interface UserPreferences {
+  theme: ThemePreference;
+  defaultPaperHallMode: boolean;
+  paperSurface: PaperSurfacePreference;
+  fontScale: FontScalePreference;
+  showBookletSeal: boolean;
+  omrDisciplineWarning: boolean;
+  autoAdvance: boolean;
+  reducedMotion: boolean;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  theme: 'light',
+  defaultPaperHallMode: false,
+  paperSurface: 'paper',
+  fontScale: 'md',
+  showBookletSeal: true,
+  omrDisciplineWarning: true,
+  autoAdvance: false,
+  reducedMotion: false,
+};
+
+const STORAGE_KEY = 'scorevault_user_prefs_v1';
+
+export function loadUserPreferences(): UserPreferences {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_USER_PREFERENCES };
+    const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+    return {
+      theme:
+        parsed.theme === 'dark' || parsed.theme === 'light' || parsed.theme === 'system'
+          ? parsed.theme
+          : DEFAULT_USER_PREFERENCES.theme,
+      defaultPaperHallMode: Boolean(parsed.defaultPaperHallMode),
+      paperSurface:
+        parsed.paperSurface === 'charcoal' || parsed.paperSurface === 'paper'
+          ? parsed.paperSurface
+          : DEFAULT_USER_PREFERENCES.paperSurface,
+      fontScale:
+        parsed.fontScale === 'sm' || parsed.fontScale === 'md' || parsed.fontScale === 'lg'
+          ? parsed.fontScale
+          : DEFAULT_USER_PREFERENCES.fontScale,
+      showBookletSeal:
+        typeof parsed.showBookletSeal === 'boolean'
+          ? parsed.showBookletSeal
+          : DEFAULT_USER_PREFERENCES.showBookletSeal,
+      omrDisciplineWarning:
+        typeof parsed.omrDisciplineWarning === 'boolean'
+          ? parsed.omrDisciplineWarning
+          : DEFAULT_USER_PREFERENCES.omrDisciplineWarning,
+      autoAdvance: Boolean(parsed.autoAdvance),
+      reducedMotion: Boolean(parsed.reducedMotion),
+    };
+  } catch {
+    return { ...DEFAULT_USER_PREFERENCES };
+  }
+}
+
+export function saveUserPreferences(prefs: UserPreferences): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore private-mode storage quota errors
+  }
+}
+
+export function resolveEffectiveTheme(theme: ThemePreference): 'light' | 'dark' {
+  if (theme === 'dark') return 'dark';
+  if (theme === 'light') return 'light';
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return 'light';
+}
+
+export function applyThemeToDocument(theme: ThemePreference): 'light' | 'dark' {
+  const effective = resolveEffectiveTheme(theme);
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    if (effective === 'dark') {
+      root.classList.add('dark');
+      root.style.colorScheme = 'dark';
+    } else {
+      root.classList.remove('dark');
+      root.style.colorScheme = 'light';
+    }
+  }
+  return effective;
+}

@@ -594,8 +594,8 @@ export function subscribeToPassPlans(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const q = includeInactive
-    ? collection(db, 'pass_plans')
-    : query(collection(db, 'pass_plans'), where('isActive', '==', true));
+    ? query(collection(db, 'pass_plans'), limit(50))
+    : query(collection(db, 'pass_plans'), where('isActive', '==', true), limit(50));
 
   return onSnapshot(
     q,
@@ -621,8 +621,8 @@ export function subscribeToExams(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const q = includeInactive
-    ? collection(db, 'exams')
-    : query(collection(db, 'exams'), where('isActive', '==', true));
+    ? query(collection(db, 'exams'), limit(100))
+    : query(collection(db, 'exams'), where('isActive', '==', true), limit(100));
 
   return onSnapshot(
     q,
@@ -646,7 +646,7 @@ export function subscribeToSubjects(
   onData: (subjects: Subject[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'subjects'), where('sortOrder', '>=', 0));
+  const q = query(collection(db, 'subjects'), where('sortOrder', '>=', 0), limit(200));
   return onSnapshot(
     q,
     (snap) => {
@@ -671,8 +671,8 @@ export function subscribeToTests(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const q = includeUnpublished
-    ? collection(db, 'tests')
-    : query(collection(db, 'tests'), where('isPublished', '==', true));
+    ? query(collection(db, 'tests'), limit(300))
+    : query(collection(db, 'tests'), where('isPublished', '==', true), limit(300));
 
   return onSnapshot(
     q,
@@ -695,7 +695,7 @@ export function subscribeToTests(
 export function subscribeToPublicTestAttemptCounts(
   onData: (counts: Record<string, number>) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'test_scores'), where('isPublicBenchmark', '==', true));
+  const q = query(collection(db, 'test_scores'), where('isPublicBenchmark', '==', true), limit(500));
   return onSnapshot(
     q,
     (snap) => {
@@ -783,7 +783,7 @@ export function subscribeToUserAttempts(
   onData: (attempts: TestAttempt[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'attempts'), where('userId', '==', uid));
+  const q = query(collection(db, 'attempts'), where('userId', '==', uid), limit(200));
   return onSnapshot(
     q,
     (snap) => {
@@ -807,7 +807,7 @@ export function subscribeToUserPasses(
   onData: (passes: PassPurchase[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'passes'), where('userId', '==', uid));
+  const q = query(collection(db, 'passes'), where('userId', '==', uid), limit(50));
   return onSnapshot(
     q,
     (snap) => {
@@ -834,7 +834,7 @@ export function subscribeToAllUsersAdmin(
   onError?: (err: Error) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, 'users'),
+    query(collection(db, 'users'), limit(500)),
     (snap) => {
       const list = snap.docs
         .map((d) => d.data() as UserProfile)
@@ -856,7 +856,7 @@ export function subscribeToAllPassesAdmin(
   onError?: (err: Error) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, 'passes'),
+    query(collection(db, 'passes'), limit(500)),
     (snap) => {
       const list = snap.docs
         .map((d) => d.data() as PassPurchase)
@@ -878,7 +878,7 @@ export function subscribeToAllAttemptsAdmin(
   onError?: (err: Error) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, 'attempts'),
+    query(collection(db, 'attempts'), limit(500)),
     (snap) => {
       const list = snap.docs
         .map((d) => d.data() as TestAttempt)
@@ -1199,6 +1199,7 @@ export async function gradeExamOnServer(params: {
   answers: Record<string, number>;
   durationSeconds: number;
   questionTimes?: Record<string, number>;
+  confidenceTags?: Record<string, 'sure' | 'fifty_fifty' | 'guess'>;
   tabSwitches?: number;
   fallbackQuestions: TestQuestion[];
 }): Promise<GradedResult> {
@@ -1213,6 +1214,7 @@ export async function gradeExamOnServer(params: {
       answers: params.answers,
       durationSeconds: params.durationSeconds,
       questionTimes: params.questionTimes ?? {},
+      confidenceTags: params.confidenceTags ?? {},
       tabSwitches: params.tabSwitches ?? 0,
       peerScores,
       fallbackConfig: {
@@ -1255,12 +1257,44 @@ export async function saveTestAttemptAndScore(params: {
   examName: string;
   mode: ExamMode;
   result: GradedResult;
+  confidenceTags?: Record<string, 'sure' | 'fifty_fifty' | 'guess'>;
+  perQuestionSeconds?: Record<string, number>;
+  paperHallMode?: 'cbt' | 'paper_prelims' | 'paper_mains';
+  challengerName?: string;
   includeInLeaderboard?: boolean;
-}): Promise<void> {
+}): Promise<string> {
   const attemptId = makeUniqueId('att');
   const scoreId = makeUniqueId('scr');
   const shouldPublishLeaderboardScore =
     params.includeInLeaderboard !== false && params.result.rewardsEligible !== false;
+
+  const cleanConfidence: Record<string, 'sure' | 'fifty_fifty' | 'guess'> = {};
+  if (params.confidenceTags) {
+    Object.entries(params.confidenceTags)
+      .slice(0, 150)
+      .forEach(([k, v]) => {
+        if (v === 'sure' || v === 'fifty_fifty' || v === 'guess') {
+          cleanConfidence[k.slice(0, 64)] = v;
+        }
+      });
+  }
+
+  const cleanTimes: Record<string, number> = {};
+  if (params.perQuestionSeconds) {
+    Object.entries(params.perQuestionSeconds)
+      .slice(0, 150)
+      .forEach(([k, v]) => {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+          cleanTimes[k.slice(0, 64)] = Math.min(7200, Math.floor(v));
+        }
+      });
+  }
+
+  const safeChallengerName = (params.challengerName || 'UPSC Aspirant')
+    .replace(/[^a-zA-Z0-9 ._-]/g, '')
+    .trim()
+    .slice(0, 60) || 'UPSC Aspirant';
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'attempts', attemptId), {
@@ -1279,7 +1313,12 @@ export async function saveTestAttemptAndScore(params: {
       accuracyPct: params.result.accuracyPct,
       percentile: params.result.percentile,
       durationSeconds: params.result.durationSeconds,
-      status: 'completed',
+      status: 'submitted',
+      paperHallMode: params.paperHallMode ?? 'cbt',
+      confidenceTags: cleanConfidence,
+      perQuestionSeconds: cleanTimes,
+      duelEnabled: true,
+      challengerName: safeChallengerName,
       completedAt: serverTimestamp(),
     });
 
@@ -1296,8 +1335,24 @@ export async function saveTestAttemptAndScore(params: {
     }
 
     await batch.commit();
+    return attemptId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `attempts/${attemptId}`);
+    return attemptId;
+  }
+}
+
+export async function fetchDuelAttempt(attemptId: string): Promise<TestAttempt | null> {
+  const cleanId = attemptId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!cleanId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'attempts', cleanId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as TestAttempt;
+    if (!data.duelEnabled) return null;
+    return { ...data, id: snap.id };
+  } catch {
+    return null;
   }
 }
 
@@ -1548,10 +1603,17 @@ export async function saveSiteSettings(settings: Omit<SiteSettings, 'updatedAt'>
       showAnnouncement: Boolean(settings.showAnnouncement),
       freeTrialLimit: Math.max(0, Math.min(50, Math.floor(settings.freeTrialLimit))),
       maintenanceMode: Boolean(settings.maintenanceMode),
+      dailyQuizEnabled: settings.dailyQuizEnabled !== false,
       dailyQuizTestId: (settings.dailyQuizTestId || '').trim().slice(0, 128),
-      dailyQuizTitle: (settings.dailyQuizTitle || 'Daily 10-Min Free Banking Dose')
+      dailyQuizTitle: (settings.dailyQuizTitle || "Take Today's Daily Quiz")
         .trim()
         .slice(0, 120),
+      dailyQuizSubtitle: (
+        settings.dailyQuizSubtitle ||
+        '5 quick exam-grade questions to keep your daily preparation sharp.'
+      )
+        .trim()
+        .slice(0, 180),
       chatbotEnabled: settings.chatbotEnabled !== false,
       chatbotWelcome: '',
       supportPhone: (settings.supportPhone ?? DEFAULT_SITE_SETTINGS.supportPhone ?? '')
@@ -2757,8 +2819,8 @@ export function subscribeToCoupons(
   onData: (coupons: CouponCode[]) => void
 ): Unsubscribe {
   const ref = includeInactive
-    ? collection(db, 'coupons')
-    : query(collection(db, 'coupons'), where('isActive', '==', true));
+    ? query(collection(db, 'coupons'), limit(100))
+    : query(collection(db, 'coupons'), where('isActive', '==', true), limit(100));
 
   return onSnapshot(
     ref,
@@ -3114,7 +3176,7 @@ export function subscribeToUserReferrals(
     });
   };
 
-  const qReferred = query(collection(db, 'referrals'), where('referrerUid', '==', uid));
+  const qReferred = query(collection(db, 'referrals'), where('referrerUid', '==', uid), limit(200));
   const unsubReferred = onSnapshot(
     qReferred,
     (snap) => {
@@ -3151,7 +3213,7 @@ export function subscribeToAllReferralsAdmin(
   onData: (referrals: ReferralRecord[]) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, 'referrals'),
+    query(collection(db, 'referrals'), limit(500)),
     (snap) => {
       const list = snap.docs
         .map((d) => d.data() as ReferralRecord)
@@ -3177,7 +3239,7 @@ export interface PublicBenchmarkScore {
 export function subscribeToPublicLeaderboardScores(
   onData: (scores: PublicBenchmarkScore[]) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'test_scores'), where('isPublicBenchmark', '==', true));
+  const q = query(collection(db, 'test_scores'), where('isPublicBenchmark', '==', true), limit(500));
   return onSnapshot(
     q,
     (snap) => {
@@ -3305,6 +3367,7 @@ export async function upsertAdminHierarchyMember(params: {
   permissions: AdminPermission[];
   isActive: boolean;
   existingMember?: AdminHierarchyMember | null;
+  parentMember?: AdminHierarchyMember | null;
 }): Promise<void> {
   const targetEmail = params.email.trim().toLowerCase();
   if (!targetEmail || !targetEmail.includes('@')) {
@@ -3357,13 +3420,35 @@ export async function upsertAdminHierarchyMember(params: {
     throw new Error('Select at least one permission to delegate.');
   }
 
+  const customParent =
+    !isUpdate &&
+    params.actor.isRootOwner &&
+    params.parentMember &&
+    params.parentMember.email.toLowerCase() !== params.actor.email.toLowerCase() &&
+    desiredLevel > params.parentMember.level
+      ? params.parentMember
+      : null;
+
   const parentEmail = isUpdate
     ? params.existingMember!.parentEmail
+    : customParent
+    ? customParent.email.toLowerCase()
     : params.actor.email.toLowerCase();
+
   const ancestorPath = isUpdate
     ? params.existingMember!.ancestorPath
+    : customParent
+    ? Array.from(
+        new Set([
+          ...(customParent.ancestorPath || []).map((e) => e.toLowerCase()),
+          customParent.email.toLowerCase(),
+        ])
+      ).slice(0, 10)
     : Array.from(
-        new Set([...(params.actor.ancestorPath || []), params.actor.email.toLowerCase()])
+        new Set([
+          ...(params.actor.ancestorPath || []).map((e) => e.toLowerCase()),
+          params.actor.email.toLowerCase(),
+        ])
       ).slice(0, 10);
 
   const defaultTitle =

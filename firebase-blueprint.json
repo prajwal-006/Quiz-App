@@ -13,8 +13,10 @@
         "showAnnouncement": { "type": "boolean" },
         "freeTrialLimit": { "type": "number" },
         "maintenanceMode": { "type": "boolean" },
+        "dailyQuizEnabled": { "type": "boolean" },
         "dailyQuizTestId": { "type": "string", "maxLength": 128 },
         "dailyQuizTitle": { "type": "string", "maxLength": 120 },
+        "dailyQuizSubtitle": { "type": "string", "maxLength": 180 },
         "chatbotEnabled": { "type": "boolean" },
         "chatbotWelcome": { "type": "string", "maxLength": 300 },
         "supportPhone": { "type": "string", "maxLength": 40 },
@@ -266,6 +268,7 @@
         "streakShields": { "type": "number" },
         "badges": { "type": "array" },
         "dailyQuestProgress": { "type": "object" },
+        "dailyDoubtUsage": { "type": "object", "description": "Daily UPSC Doubt Solver session counter ({ date: YYYY-MM-DD, count: number })." },
         "lastSessionState": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -345,7 +348,12 @@
         "accuracyPct": { "type": "number" },
         "percentile": { "type": "number" },
         "durationSeconds": { "type": "number" },
-        "status": { "type": "string", "enum": ["completed"] },
+        "status": { "type": "string", "enum": ["submitted", "completed"] },
+        "paperHallMode": { "type": "string", "enum": ["cbt", "paper_prelims", "paper_mains"] },
+        "confidenceTags": { "type": "object", "description": "Optional map of questionId -> sure | fifty_fifty | guess." },
+        "perQuestionSeconds": { "type": "object", "description": "Optional map of questionId -> seconds spent." },
+        "duelEnabled": { "type": "boolean" },
+        "challengerName": { "type": "string", "maxLength": 80 },
         "completedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -518,9 +526,69 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "scopeType", "scopeId", "scopeTitle", "authorUid", "authorName", "category", "body", "helpfulCount", "isPinned", "facultyReply", "createdAt", "updatedAt"]
+    },
+    "UpscTreeNode": {
+      "title": "UpscTreeNode",
+      "description": "Hierarchical exam catalog node (board -> exam -> nested sub_exam -> category -> test with embedded MCQs).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nodeType": { "type": "string", "enum": ["board", "exam", "sub_exam", "category", "test"] },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "shortCode": { "type": "string", "maxLength": 24 },
+        "description": { "type": "string", "maxLength": 400 },
+        "categoryType": { "type": "string", "enum": ["full", "sectional", "pyp"] },
+        "sectionTag": { "type": "string", "maxLength": 80 },
+        "testStage": { "type": "string", "enum": ["prelims_mcq", "mains_qcab"] },
+        "isLiveWindow": { "type": "boolean" },
+        "defaultMarking": { "type": "object" },
+        "durationMinutes": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "marksPerCorrect": { "type": "number" },
+        "negativeMarks": { "type": "number" },
+        "isFree": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "questions": { "type": "array", "description": "Up to 150 UPSC MCQ objects embedded on Level-4 test nodes." },
+        "mainsPrompts": { "type": "array", "description": "Up to 50 UPSC Mains QCAB descriptive prompt objects embedded on Mains test nodes." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nodeType", "parentId", "title", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "ErrorNotebookEntry": {
+      "title": "ErrorNotebookEntry",
+      "description": "Auto-captured wrong or Guess-tagged UPSC question stored privately under users/{userId}/errorNotebook/{questionId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "examTag": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "prompt": { "type": "string", "minLength": 2, "maxLength": 2000 },
+        "statements": { "type": "array", "description": "Optional up to 5 statement lines." },
+        "options": { "type": "array", "description": "Exactly 4 answer option strings." },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 2000 },
+        "shortcutTip": { "type": "string", "maxLength": 500 },
+        "confidenceTag": { "type": "string", "enum": ["sure", "fifty_fifty", "guess", "untagged"] },
+        "wrongCount": { "type": "number" },
+        "lastOutcome": { "type": "string", "enum": ["incorrect", "guess_correct", "skipped"] },
+        "mastered": { "type": "boolean" },
+        "doubtNotes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "questionId", "examTag", "topic", "testTitle", "prompt", "options", "correctIndex", "explanation", "confidenceTag", "wrongCount", "lastOutcome", "mastered", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/upscTree/{nodeId}": {
+      "schema": { "$ref": "#/entities/UpscTreeNode" },
+      "description": "Dedicated 4-level UPSC catalog tree (board -> exam -> category -> test); published nodes publicly readable, writable by authorized curriculum/question admins."
+    },
     "/site_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SiteSettings" },
       "description": "Publicly readable site settings (global document); writable only by authorized admins."
@@ -564,6 +632,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private learner profile, active pass validUntil timestamp, and atomic referral wallet ledger."
+    },
+    "/users/{userId}/errorNotebook/{questionId}": {
+      "schema": { "$ref": "#/entities/ErrorNotebookEntry" },
+      "description": "Owner-only auto-captured UPSC Error Notebook storing incorrect and Guess-tagged questions for targeted revision."
     },
     "/passes/{passId}": {
       "schema": { "$ref": "#/entities/PassPurchase" },

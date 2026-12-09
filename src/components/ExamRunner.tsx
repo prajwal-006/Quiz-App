@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -10,6 +10,7 @@ import {
   Eraser,
   Expand,
   FastForward,
+  FileDown,
   FileText,
   Flag,
   HelpCircle,
@@ -24,6 +25,7 @@ import {
   PenTool,
   Play,
   Send,
+  ShieldAlert,
   Shrink,
   Strikethrough,
   Sun,
@@ -38,9 +40,19 @@ import {
   saveExamDraft,
   saveQuestionIssueReport,
 } from '../lib/studyVault';
-import type { ExamMode, MockTest, SanitizedQuestion } from '../types/platform';
+import type { UserPreferences } from '../lib/userPreferences';
+import type {
+  ConfidenceTag,
+  ExamHallStyle,
+  ExamMode,
+  MockTest,
+  SanitizedQuestion,
+} from '../types/platform';
 import { ExamCalculator } from './ExamCalculator';
 import { ExamScratchpad } from './ExamScratchpad';
+
+const MainsQcabRunner = lazy(() => import('./paper/MainsQcabRunner'));
+const PrintablePaperModal = lazy(() => import('./paper/PrintablePaperModal'));
 
 export interface ExamSubmissionPayload {
   answers: Record<string, number>;
@@ -48,6 +60,8 @@ export interface ExamSubmissionPayload {
   questionTimes: Record<string, number>;
   bookmarkedIds: string[];
   tabSwitches: number;
+  confidenceTags: Record<string, ConfidenceTag>;
+  paperHallMode: ExamHallStyle;
 }
 
 interface ExamRunnerProps {
@@ -55,6 +69,8 @@ interface ExamRunnerProps {
   test: MockTest;
   examName: string;
   mode: ExamMode;
+  initialHallStyle?: ExamHallStyle;
+  userPrefs?: UserPreferences;
   questions: SanitizedQuestion[];
   totalTestQuestions?: number;
   isPreviewLocked?: boolean;
@@ -86,6 +102,8 @@ export function ExamRunner({
   test,
   examName,
   mode,
+  initialHallStyle,
+  userPrefs,
   questions,
   totalTestQuestions,
   isPreviewLocked = false,
@@ -98,20 +116,36 @@ export function ExamRunner({
   const totalLimitSeconds = Math.max(60, test.durationMinutes * 60);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [confidenceTags, setConfidenceTags] = useState<Record<string, ConfidenceTag>>({});
   const [visitedIds, setVisitedIds] = useState<Set<string>>(new Set());
   const [markedIds, setMarkedIds] = useState<Set<string>>(new Set());
   const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(new Set());
   const [eliminated, setEliminated] = useState<Record<string, number[]>>({});
   const [questionTimes, setQuestionTimes] = useState<Record<string, number>>({});
 
+  // UPSC Paper Hall Mode & Authentic Prelims/Mains Controls
+  const resolvedInitialHall: ExamHallStyle =
+    test.testStage === 'mains_qcab'
+      ? 'paper_mains'
+      : initialHallStyle ?? (userPrefs?.defaultPaperHallMode ? 'paper_prelims' : 'cbt');
+  const [hallStyle, setHallStyle] = useState<ExamHallStyle>(resolvedInitialHall);
+  const [sealOpen, setSealOpen] = useState<boolean>(
+    resolvedInitialHall === 'paper_prelims' && (userPrefs?.showBookletSeal ?? true)
+  );
+  const [sealCountdown, setSealCountdown] = useState<number>(15);
+  const [omrWarningMsg, setOmrWarningMsg] = useState<string | null>(null);
+  const [printableOmrOpen, setPrintableOmrOpen] = useState(false);
+
   // Modern exam-hall controls
   const [focusMode, setFocusMode] = useState(false);
-  const [nightExamMode, setNightExamMode] = useState(false);
-  const [fontScale, setFontScale] = useState<FontScale>('md');
+  const [nightExamMode, setNightExamMode] = useState(
+    userPrefs?.paperSurface === 'charcoal' || userPrefs?.theme === 'dark'
+  );
+  const [fontScale, setFontScale] = useState<FontScale>(userPrefs?.fontScale ?? 'md');
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [paperViewOpen, setPaperViewOpen] = useState(false);
-  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState(Boolean(userPrefs?.autoAdvance));
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [reportReason, setReportReason] = useState('Wrong Answer Key / Option');
@@ -202,33 +236,106 @@ export function ExamRunner({
   const autoSubmittedRef = useRef(false);
   const draftLoadedRef = useRef(false);
 
-  // Refs for stable submission from timers without resetting interval every second
+  // Refs for stable submission & autosave without resetting intervals every second
   const latestRef = useRef({
     answers,
     elapsedSeconds,
+    secondsLeft,
+    currentIndex,
     questionTimes,
+    markedIds,
+    visitedIds,
     bookmarkedIds,
+    eliminated,
     tabSwitches,
+    confidenceTags,
+    hallStyle,
   });
-  latestRef.current = { answers, elapsedSeconds, questionTimes, bookmarkedIds, tabSwitches };
+  latestRef.current = {
+    answers,
+    elapsedSeconds,
+    secondsLeft,
+    currentIndex,
+    questionTimes,
+    markedIds,
+    visitedIds,
+    bookmarkedIds,
+    eliminated,
+    tabSwitches,
+    confidenceTags,
+    hallStyle,
+  };
+
+  const persistCurrentDraft = useCallback(() => {
+    if (questions.length === 0 || submitting || autoSubmittedRef.current) return;
+    const snap = latestRef.current;
+    saveExamDraft(userId, {
+      testId: test.id,
+      testTitle: test.title,
+      totalQuestions: questions.length,
+      mode,
+      hallStyle: snap.hallStyle,
+      currentIndex: snap.currentIndex,
+      answers: snap.answers,
+      confidenceTags: snap.confidenceTags,
+      visitedIds: Array.from(snap.visitedIds),
+      markedIds: Array.from(snap.markedIds),
+      bookmarkedIds: Array.from(snap.bookmarkedIds),
+      eliminated: snap.eliminated,
+      questionTimes: snap.questionTimes,
+      elapsedSeconds: snap.elapsedSeconds,
+      secondsLeft: snap.secondsLeft,
+      tabSwitches: snap.tabSwitches,
+      updatedAt: Date.now(),
+    });
+  }, [questions.length, submitting, userId, test.id, test.title, mode]);
+
+  const handlePauseAndExit = useCallback(() => {
+    if (test.isLiveWindow) return;
+    persistCurrentDraft();
+    onExit();
+  }, [test.isLiveWindow, persistCurrentDraft, onExit]);
+
+  // Optional 15-second Booklet Seal cover countdown
+  useEffect(() => {
+    if (!sealOpen || loading || hallStyle !== 'paper_prelims') return;
+    const id = window.setInterval(() => {
+      setSealCountdown((prev) => {
+        if (prev <= 1) {
+          setSealOpen(false);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sealOpen, loading, hallStyle]);
 
   const currentQuestion = questions[currentIndex];
 
-  // Auto-recover saved session draft if user accidentally reloaded mid-test
+  // Auto-recover saved session draft if user paused or reloaded mid-test
   useEffect(() => {
     if (loading || questions.length === 0 || draftLoadedRef.current) return;
     draftLoadedRef.current = true;
     const saved = loadExamDraft(userId, test.id, mode);
-    if (saved && saved.elapsedSeconds > 2) {
+    if (saved && (saved.elapsedSeconds >= 2 || Object.keys(saved.answers || {}).length > 0)) {
       setCurrentIndex(Math.min(saved.currentIndex, Math.max(0, questions.length - 1)));
       setAnswers(saved.answers || {});
+      if (saved.confidenceTags) setConfidenceTags(saved.confidenceTags);
+      if (Array.isArray(saved.visitedIds) && saved.visitedIds.length > 0) {
+        setVisitedIds(new Set(saved.visitedIds));
+      }
       setMarkedIds(new Set(saved.markedIds || []));
       setBookmarkedIds(new Set(saved.bookmarkedIds || []));
       setEliminated(saved.eliminated || {});
       setQuestionTimes(saved.questionTimes || {});
       setElapsedSeconds(saved.elapsedSeconds || 0);
-      if (mode === 'timed' && saved.secondsLeft > 10) {
+      if (mode === 'timed' && saved.secondsLeft > 5) {
         setSecondsLeft(Math.min(totalLimitSeconds, saved.secondsLeft));
+      }
+      if (saved.hallStyle) {
+        setHallStyle(saved.hallStyle);
+        setSealOpen(false);
       }
       setTabSwitches(saved.tabSwitches || 0);
       setRestoredDraftBanner(true);
@@ -236,27 +343,19 @@ export function ExamRunner({
     }
   }, [loading, questions.length, userId, test.id, mode, totalLimitSeconds]);
 
-  // Periodically auto-save draft (every 4 seconds)
+  // Periodically auto-save draft every 10 seconds + on page hide/unload
   useEffect(() => {
     if (loading || questions.length === 0 || submitting) return;
     const id = window.setInterval(() => {
-      saveExamDraft(userId, {
-        testId: test.id,
-        mode,
-        currentIndex,
-        answers: latestRef.current.answers,
-        markedIds: Array.from(markedIds),
-        bookmarkedIds: Array.from(latestRef.current.bookmarkedIds),
-        eliminated,
-        questionTimes: latestRef.current.questionTimes,
-        elapsedSeconds: latestRef.current.elapsedSeconds,
-        secondsLeft,
-        tabSwitches: latestRef.current.tabSwitches,
-        updatedAt: Date.now(),
-      });
-    }, 4000);
-    return () => window.clearInterval(id);
-  }, [loading, questions.length, submitting, userId, test.id, mode, currentIndex, markedIds, eliminated, secondsLeft]);
+      persistCurrentDraft();
+    }, 10000);
+    const onBeforeUnload = () => persistCurrentDraft();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [loading, questions.length, submitting, persistCurrentDraft]);
 
   // Mark visited questions
   useEffect(() => {
@@ -292,6 +391,8 @@ export function ExamRunner({
       questionTimes: latestRef.current.questionTimes,
       bookmarkedIds: Array.from(latestRef.current.bookmarkedIds),
       tabSwitches: latestRef.current.tabSwitches,
+      confidenceTags: latestRef.current.confidenceTags,
+      paperHallMode: latestRef.current.hallStyle,
     });
   }, [onSubmit, submitting, userId, test.id, mode]);
 
@@ -308,7 +409,7 @@ export function ExamRunner({
 
   // Master 1-second clock + per-question stopwatch + per-section countdown with strict auto-advance
   useEffect(() => {
-    if (loading || questions.length === 0 || submitting || paused) return;
+    if (loading || questions.length === 0 || submitting || paused || sealOpen || hallStyle === 'paper_mains') return;
     const currentQ = questions[currentIndex];
     const currentQId = currentQ?.id;
     const matchedTimerKey =
@@ -441,16 +542,30 @@ export function ExamRunner({
   );
 
   const selectOption = useCallback(
-    (optIndex: number) => {
-      if (!currentQuestion || paused) return;
+    (optIndex: number, targetQuestionId?: string) => {
+      const qId = targetQuestionId ?? currentQuestion?.id;
+      if (!qId || paused) return;
+      // OMR Discipline Warning in Prelims Paper Hall mode when modifying an already-darkened bubble
+      const previousAns = answers[qId];
+      if (
+        hallStyle === 'paper_prelims' &&
+        (userPrefs?.omrDisciplineWarning ?? true) &&
+        previousAns !== undefined &&
+        previousAns !== optIndex
+      ) {
+        setOmrWarningMsg(
+          `OMR Discipline Alert: Changed (${OPTION_LETTERS[previousAns]}) → (${OPTION_LETTERS[optIndex]}). In real UPSC Prelims, inked OMR bubbles cannot be erased.`
+        );
+        window.setTimeout(() => setOmrWarningMsg(null), 4500);
+      }
       // If user picks an eliminated option, un-eliminate it cleanly
       setEliminated((prev) => {
-        const list = prev[currentQuestion.id];
+        const list = prev[qId];
         if (!list || !list.includes(optIndex)) return prev;
-        return { ...prev, [currentQuestion.id]: list.filter((i) => i !== optIndex) };
+        return { ...prev, [qId]: list.filter((i) => i !== optIndex) };
       });
-      setAnswers((prev) => ({ ...prev, [currentQuestion.id]: optIndex }));
-      if (autoAdvance) {
+      setAnswers((prev) => ({ ...prev, [qId]: optIndex }));
+      if (autoAdvance && (!targetQuestionId || targetQuestionId === currentQuestion?.id)) {
         const nextIdx = getAdjacentIndex(currentIndex, 1);
         if (nextIdx !== null) {
           window.setTimeout(() => {
@@ -459,7 +574,31 @@ export function ExamRunner({
         }
       }
     },
-    [currentQuestion, paused, autoAdvance, currentIndex, getAdjacentIndex]
+    [
+      currentQuestion,
+      paused,
+      answers,
+      hallStyle,
+      userPrefs?.omrDisciplineWarning,
+      autoAdvance,
+      currentIndex,
+      getAdjacentIndex,
+    ]
+  );
+
+  const toggleConfidenceTag = useCallback(
+    (tag: ConfidenceTag) => {
+      if (!currentQuestion || paused) return;
+      setConfidenceTags((prev) => {
+        if (prev[currentQuestion.id] === tag) {
+          const next = { ...prev };
+          delete next[currentQuestion.id];
+          return next;
+        }
+        return { ...prev, [currentQuestion.id]: tag };
+      });
+    },
+    [currentQuestion, paused]
   );
 
   const toggleEliminateOption = useCallback(
@@ -484,12 +623,28 @@ export function ExamRunner({
 
   const clearResponse = useCallback(() => {
     if (!currentQuestion) return;
+    if (
+      hallStyle === 'paper_prelims' &&
+      (userPrefs?.omrDisciplineWarning ?? true) &&
+      answers[currentQuestion.id] !== undefined
+    ) {
+      setOmrWarningMsg(
+        'OMR Discipline Note: Cleared bubble digitally. On real paper OMR, double-marking invalidates the response.'
+      );
+      window.setTimeout(() => setOmrWarningMsg(null), 4000);
+    }
     setAnswers((prev) => {
       const next = { ...prev };
       delete next[currentQuestion.id];
       return next;
     });
-  }, [currentQuestion]);
+    setConfidenceTags((prev) => {
+      if (!prev[currentQuestion.id]) return prev;
+      const next = { ...prev };
+      delete next[currentQuestion.id];
+      return next;
+    });
+  }, [currentQuestion, hallStyle, userPrefs?.omrDisciplineWarning, answers]);
 
   const saveAndNext = useCallback(() => {
     if (!currentQuestion) return;
@@ -545,16 +700,19 @@ export function ExamRunner({
         setReportModalOpen(false);
       } else if (['1', '2', '3', '4'].includes(e.key)) {
         selectOption(Number(e.key) - 1);
+      } else if (['a', 'b', 'c', 'd'].includes(e.key.toLowerCase()) && !e.ctrlKey && !e.metaKey) {
+        const idx = ['a', 'b', 'c', 'd'].indexOf(e.key.toLowerCase());
+        if (idx >= 0) selectOption(idx);
       } else if (e.key.toLowerCase() === 's' || e.key.toLowerCase() === 'n') {
         e.preventDefault();
         saveAndNext();
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
         markForReviewAndNext();
-      } else if (e.key.toLowerCase() === 'c') {
+      } else if (e.key.toLowerCase() === 'x' || e.key === 'Delete') {
         e.preventDefault();
         clearResponse();
-      } else if (e.key.toLowerCase() === 'b') {
+      } else if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
         toggleBookmark();
       } else if (e.key.toLowerCase() === 'f') {
@@ -591,11 +749,37 @@ export function ExamRunner({
     getAdjacentIndex,
   ]);
 
+  // Lazy-loaded UPSC Mains QCAB Mode view
+  if (hallStyle === 'paper_mains') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#FAF8F5] dark:bg-[#0B1120] flex items-center justify-center p-6">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-[#0F172A] dark:text-white">
+              <Loader2 className="w-5 h-5 animate-spin text-[#EAB308]" />
+              Loading UPSC Mains QCAB Booklet...
+            </div>
+          </div>
+        }
+      >
+        <MainsQcabRunner
+          paperTitle={test.title}
+          prompts={test.mainsPrompts}
+          initialPaperSurface={nightExamMode ? 'charcoal' : 'paper'}
+          onSwitchToPrelims={
+            questions.length > 0 ? () => setHallStyle('paper_prelims') : undefined
+          }
+          onExit={onExit}
+        />
+      </Suspense>
+    );
+  }
+
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-8 flex items-center gap-3 text-sm font-medium text-slate-700">
-          <Loader2 className="w-5 h-5 text-[#1D4ED8] animate-spin" />
+      <div className="min-h-screen bg-[#FAF8F5] dark:bg-[#0B1120] flex items-center justify-center p-6">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 flex items-center gap-3 text-sm font-medium text-slate-700 dark:text-slate-200">
+          <Loader2 className="w-5 h-5 text-[#EAB308] animate-spin" />
           Preparing exam paper securely...
         </div>
       </div>
@@ -604,16 +788,16 @@ export function ExamRunner({
 
   if (questions.length === 0 || !currentQuestion) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
-          <h2 className="text-lg font-bold text-slate-900">No questions available</h2>
-          <p className="text-sm text-slate-600">
+      <div className="min-h-screen bg-[#FAF8F5] dark:bg-[#0B1120] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-4">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white">No questions available</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
             This test does not contain any published questions yet.
           </p>
           <button
             type="button"
             onClick={onExit}
-            className="px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] rounded-lg cursor-pointer"
+            className="px-4 py-2 text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-lg cursor-pointer"
           >
             Return to Dashboard
           </button>
@@ -622,9 +806,133 @@ export function ExamRunner({
     );
   }
 
+  const isPrelimsPaper = hallStyle === 'paper_prelims';
+  const isCsatPaper = /csat|paper\s*ii|paper\s*2|aptitude/i.test(
+    `${test.title} ${test.sectionLabel}`
+  );
+  const paperCodeLabel = isCsatPaper ? 'CSAT · SERIES B' : 'GS PAPER I · SERIES A';
+  const maxPaperMarks = Number((effectiveTotalQuestions * test.positiveMarks).toFixed(2));
+
+  // Optional 15-second UPSC Prelims Booklet Seal & Instructions Cover Card
+  if (isPrelimsPaper && sealOpen) {
+    return (
+      <div
+        className={`min-h-screen flex items-center justify-center p-4 sm:p-6 ${
+          nightExamMode ? 'bg-[#0B1120] text-slate-100' : 'bg-[#FAF8F5] text-[#0F172A]'
+        }`}
+      >
+        <div
+          className={`max-w-2xl w-full rounded-2xl border-2 p-6 sm:p-9 shadow-xl space-y-6 ${
+            nightExamMode
+              ? 'bg-[#0F172A] border-[#FACC15]/70'
+              : 'bg-white border-[#0F172A]'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-current/20 pb-4">
+            <div>
+              <p className="font-mono text-xs font-extrabold uppercase tracking-[0.16em] text-amber-700 dark:text-[#FACC15]">
+                TEST BOOKLET SEAL · DO NOT OPEN UNTIL READY
+              </p>
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold mt-1">
+                {test.title}
+              </h1>
+            </div>
+            <span className="px-3 py-1.5 rounded-lg bg-[#0F172A] text-[#FACC15] dark:bg-[#FACC15] dark:text-[#0F172A] font-mono text-xs font-extrabold">
+              {paperCodeLabel}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 text-center font-mono">
+            <div
+              className={`rounded-xl border p-3.5 ${
+                nightExamMode ? 'bg-slate-950 border-slate-800' : 'bg-[#FAF8F5] border-slate-200'
+              }`}
+            >
+              <p className="text-[11px] opacity-70">Maximum Marks</p>
+              <p className="text-lg font-extrabold mt-0.5 tabular-nums">{maxPaperMarks}</p>
+            </div>
+            <div
+              className={`rounded-xl border p-3.5 ${
+                nightExamMode ? 'bg-slate-950 border-slate-800' : 'bg-[#FAF8F5] border-slate-200'
+              }`}
+            >
+              <p className="text-[11px] opacity-70">Time Allowed</p>
+              <p className="text-lg font-extrabold mt-0.5 tabular-nums">
+                {test.durationMinutes} Mins
+              </p>
+            </div>
+            <div
+              className={`rounded-xl border p-3.5 ${
+                nightExamMode ? 'bg-slate-950 border-slate-800' : 'bg-[#FAF8F5] border-slate-200'
+              }`}
+            >
+              <p className="text-[11px] opacity-70">Negative Marking</p>
+              <p className="text-lg font-extrabold mt-0.5 text-red-600 dark:text-red-400 tabular-nums">
+                -{test.negativeMarks || (isCsatPaper ? 0.83 : 0.66)}
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={`rounded-xl border p-4 text-xs leading-relaxed space-y-2 ${
+              nightExamMode
+                ? 'bg-slate-950/70 border-slate-800 text-slate-300'
+                : 'bg-[#FEFCE8] border-amber-300/80 text-slate-800'
+            }`}
+          >
+            <p className="font-bold uppercase tracking-wider text-[11px] text-amber-800 dark:text-[#FACC15]">
+              Official UPSC Prelims Marking &amp; OMR Discipline Rules
+            </p>
+            <ul className="list-disc pl-4 space-y-1">
+              <li>
+                <strong>1/3rd Penalty for Wrong Answers:</strong>{' '}
+                {isCsatPaper
+                  ? 'CSAT deducts -0.83 marks (+2.50 correct) for every wrong response.'
+                  : 'GS Paper I deducts -0.66 marks (+2.00 correct) for every wrong response.'}
+              </li>
+              <li>
+                <strong>Digital OMR Discipline:</strong> Darken bubbles carefully on the OMR strip;
+                modifying an already-marked bubble triggers an exam-hall discipline alert.
+              </li>
+              <li>
+                <strong>Confidence Tagging:</strong> Tag answers as <em>100% Sure</em>,{' '}
+                <em>50:50 Logic</em>, or <em>Guess</em> to calculate your Negative-Mark Leakage
+                after submission.
+              </li>
+            </ul>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <span className="font-mono text-xs opacity-75 tabular-nums">
+              Seal opens automatically in <strong>{sealCountdown}s</strong>
+            </span>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onExit}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => setSealOpen(false)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#0F172A] text-sm font-extrabold cursor-pointer shadow-xs"
+              >
+                Break Seal &amp; Begin Paper
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const answeredCount = Object.keys(answers).length;
   const progressPct = questions.length > 0 ? (answeredCount / questions.length) * 100 : 0;
   const selectedForCurrent = answers[currentQuestion.id];
+  const confidenceForCurrent = confidenceTags[currentQuestion.id];
   const eliminatedForCurrent = eliminated[currentQuestion.id] ?? [];
   const isCurrentBookmarked = bookmarkedIds.has(currentQuestion.id);
   const currentQSeconds = questionTimes[currentQuestion.id] ?? 0;
@@ -632,13 +940,21 @@ export function ExamRunner({
   const nextQuestionIdx = getAdjacentIndex(currentIndex, 1);
   const hasPassagePane = Boolean(currentQuestion.passageOrSetData?.trim());
 
-  // Theme tokens for Night Exam Mode vs Warm Yellow & Charcoal CBT Mode
+  // Theme tokens for Night Exam Mode vs Paper Hall Off-White (#FAF8F5) vs Standard CBT
   const dark = nightExamMode;
-  const pageBg = dark ? 'bg-slate-950 text-slate-100' : 'bg-[#FFFDF7] text-[#0F172A]';
-  const surfaceBg = dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200';
+  const pageBg = dark
+    ? 'bg-[#0B1120] text-slate-100'
+    : isPrelimsPaper
+    ? 'bg-[#FAF8F5] text-[#0F172A]'
+    : 'bg-[#FFFDF7] text-[#0F172A]';
+  const surfaceBg = dark
+    ? 'bg-[#0F172A] border-slate-800'
+    : isPrelimsPaper
+    ? 'bg-[#FFFEFA] border-slate-300'
+    : 'bg-white border-slate-200';
   const mutedText = dark ? 'text-slate-400' : 'text-slate-500';
   const headingText = dark ? 'text-slate-100' : 'text-[#0F172A]';
-  const dividerCls = dark ? 'border-slate-800' : 'border-slate-100';
+  const dividerCls = dark ? 'border-slate-800' : 'border-slate-200/80';
   const toolBtnCls = dark
     ? 'text-slate-300 hover:bg-slate-800 border-slate-700'
     : 'text-slate-700 hover:bg-amber-50/70 border-slate-200';
@@ -829,13 +1145,18 @@ export function ExamRunner({
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={onExit}
-              className={`p-2 rounded-lg cursor-pointer shrink-0 ${
-                dark ? 'text-slate-400 hover:text-white hover:bg-slate-800' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-              aria-label="Exit test"
+              onClick={handlePauseAndExit}
+              disabled={Boolean(test.isLiveWindow)}
+              title={
+                test.isLiveWindow
+                  ? 'Pause is disabled during Sunday Live Mock Window'
+                  : 'Save progress, pause timer, and exit to resume later'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 ${toolBtnCls}`}
+              aria-label="Pause and exit test"
             >
-              <ArrowLeft className="w-4 h-4" />
+              <Pause className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Pause &amp; Exit</span>
             </button>
             <div className="min-w-0">
               <p className={`text-xs truncate ${mutedText}`}>{examName}</p>
@@ -952,6 +1273,66 @@ export function ExamRunner({
               <FastForward className="w-4 h-4" />
             </button>
 
+            {/* Paper Hall Mode Toggle (CBT | Prelims Paper | Mains QCAB) */}
+            <div
+              className={`inline-flex items-center rounded-lg border overflow-hidden ${
+                dark ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-slate-50'
+              }`}
+              role="group"
+              aria-label="Paper Hall Mode toggle"
+            >
+              {(
+                [
+                  { id: 'cbt' as ExamHallStyle, label: 'CBT' },
+                  { id: 'paper_prelims' as ExamHallStyle, label: 'Paper' },
+                  { id: 'paper_mains' as ExamHallStyle, label: 'QCAB' },
+                ]
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setHallStyle(item.id);
+                    if (item.id === 'paper_prelims') {
+                      setSealOpen(false);
+                    }
+                  }}
+                  title={
+                    item.id === 'cbt'
+                      ? 'Standard Digital CBT View'
+                      : item.id === 'paper_prelims'
+                      ? 'UPSC Prelims Paper Booklet + Digital OMR'
+                      : 'UPSC Mains QCAB Answer Writing Mode'
+                  }
+                  className={`px-2 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                    hallStyle === item.id
+                      ? 'bg-[#0F172A] text-[#FACC15] dark:bg-[#FACC15] dark:text-[#0F172A]'
+                      : dark
+                      ? 'text-slate-300 hover:bg-slate-700'
+                      : 'text-slate-600 hover:bg-slate-200/70'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            {isPrelimsPaper && (
+              <button
+                type="button"
+                onClick={() => setPrintableOmrOpen(true)}
+                title="Download Printable UPSC OMR Sheet"
+                className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                  dark
+                    ? 'border-[#FACC15]/40 bg-amber-500/15 text-[#FACC15] hover:bg-amber-500/25'
+                    : 'border-amber-300 bg-[#FEF9C3] text-[#0F172A] hover:bg-[#FACC15]'
+                }`}
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>OMR</span>
+              </button>
+            )}
+
             {/* Explicit A- / A / A+ Text Zoom Controls */}
             <div
               className={`inline-flex items-center rounded-lg border overflow-hidden ${
@@ -989,20 +1370,24 @@ export function ExamRunner({
             <button
               type="button"
               onClick={() => setNightExamMode((p) => !p)}
-              title={dark ? 'Switch to Light Mode' : 'Switch to Dark Eye-Care Mode'}
+              title={dark ? 'Switch to Warm Paper Sheet' : 'Switch to Dark Charcoal Mode'}
               className={`inline-flex p-2 rounded-lg border transition-colors cursor-pointer ${toolBtnCls}`}
-              aria-label="Toggle dark eye-care mode"
+              aria-label="Toggle paper dark mode"
             >
               {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
 
-            {/* Browser Fullscreen Toggle */}
+            {/* Browser Fullscreen Exam Lock Toggle */}
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
-              title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen Exam Mode'}
-              className={`hidden xl:inline-flex p-2 rounded-lg border transition-colors cursor-pointer ${toolBtnCls}`}
-              aria-label="Toggle fullscreen"
+              title={isFullscreen ? 'Exit Full-Screen Exam Lock' : 'Enable Full-Screen Exam Lock'}
+              className={`hidden md:inline-flex p-2 rounded-lg border transition-colors cursor-pointer ${
+                isFullscreen
+                  ? 'bg-[#0F172A] text-[#FACC15] border-[#0F172A] dark:bg-[#FACC15] dark:text-[#0F172A]'
+                  : toolBtnCls
+              }`}
+              aria-label="Toggle full-screen exam lock"
             >
               {isFullscreen ? <Shrink className="w-4 h-4" /> : <Expand className="w-4 h-4" />}
             </button>
@@ -1105,7 +1490,28 @@ export function ExamRunner({
       {/* Auto-Save Recovery Notice */}
       {restoredDraftBanner && (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-[#0F172A] text-center font-medium">
-          Recovered your saved in-progress answers and timer automatically.
+          Resumed from your saved question, answers, and remaining timer.
+        </div>
+      )}
+
+      {/* Tab-Switch Focus Integrity Warning Banner */}
+      {mode === 'timed' && tabSwitches > 0 && (
+        <div
+          role="alert"
+          className={`border-b px-4 py-2 text-xs font-semibold flex flex-wrap items-center justify-center gap-2 ${
+            tabSwitches >= 3
+              ? 'bg-red-50 dark:bg-red-950/60 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+              : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          <span className="font-mono tabular-nums font-bold">
+            Tab switch detected: {tabSwitches}/3
+          </span>
+          <span className="font-normal">
+            {tabSwitches >= 3
+              ? 'Multiple window exits recorded in this exam session.'
+              : 'Stay in full-screen exam mode to simulate real UPSC hall discipline.'}
+          </span>
         </div>
       )}
 
@@ -1488,6 +1894,50 @@ export function ExamRunner({
                         );
                       })}
                     </div>
+
+                    {/* Real-Exam OMR Discipline Inline Alert */}
+                    {omrWarningMsg && (
+                      <div className="flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-200">
+                        <ShieldAlert className="w-4 h-4 text-[#D97706] dark:text-[#FACC15] shrink-0 mt-0.5" />
+                        <span>{omrWarningMsg}</span>
+                      </div>
+                    )}
+
+                    {/* Clean 3-Level In-Test Confidence Selector (Single Compact Row) */}
+                    <div
+                      className={`pt-2 flex flex-wrap items-center justify-between gap-2.5 border-t ${dividerCls}`}
+                    >
+                      <span className={`text-[11px] font-bold uppercase tracking-wider ${mutedText}`}>
+                        Confidence Tag
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Confidence tag">
+                        {(
+                          [
+                            { id: 'sure' as ConfidenceTag, label: '100% Sure', activeCls: 'bg-emerald-600 text-white border-emerald-600' },
+                            { id: 'fifty_fifty' as ConfidenceTag, label: '50:50 Logic', activeCls: 'bg-[#FACC15] text-[#0F172A] border-[#0F172A]' },
+                            { id: 'guess' as ConfidenceTag, label: 'Guess', activeCls: 'bg-red-600 text-white border-red-600' },
+                          ]
+                        ).map((c) => {
+                          const isActive = confidenceForCurrent === c.id;
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => toggleConfidenceTag(c.id)}
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                                isActive
+                                  ? c.activeCls
+                                  : dark
+                                  ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-400'
+                              }`}
+                            >
+                              {c.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </motion.div>
               </AnimatePresence>
@@ -1582,16 +2032,97 @@ export function ExamRunner({
             </div>
           </div>
 
-          {/* Right-Side Question Palette (Desktop) */}
+          {/* Right-Side Question Palette or Digital OMR Bubble Strip (Desktop) */}
           {!focusMode && (
-            <aside className={`hidden lg:block lg:col-span-4 border rounded-xl p-6 sticky top-24 ${surfaceBg}`}>
-              <div className="flex items-center justify-between mb-4">
-                <h3 className={`text-sm font-bold ${headingText}`}>Question Palette</h3>
-                <span className={`font-mono text-xs tabular-nums ${mutedText}`}>
-                  {answeredCount}/{questions.length} answered
-                </span>
-              </div>
-              {renderPaletteBody()}
+            <aside className={`hidden lg:block lg:col-span-4 border rounded-xl p-5 sticky top-24 ${surfaceBg}`}>
+              {isPrelimsPaper ? (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-current/10">
+                    <div>
+                      <h3 className={`text-sm font-extrabold tracking-tight ${headingText}`}>
+                        Digital OMR Bubble Strip
+                      </h3>
+                      <p className={`text-[11px] font-mono ${mutedText}`}>{paperCodeLabel}</p>
+                    </div>
+                    <span className={`font-mono text-xs font-bold tabular-nums ${headingText}`}>
+                      {answeredCount}/{questions.length}
+                    </span>
+                  </div>
+
+                  <div className="max-h-[52vh] overflow-y-auto pr-1 space-y-1.5">
+                    {questions.map((q, idx) => {
+                      const markedOpt = answers[q.id];
+                      const isCur = idx === currentIndex;
+                      return (
+                        <div
+                          key={q.id}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border transition-colors ${
+                            isCur
+                              ? dark
+                                ? 'border-[#FACC15] bg-amber-500/10'
+                                : 'border-[#0F172A] bg-[#FEF9C3]/70'
+                              : dark
+                              ? 'border-slate-800/80 bg-slate-950/40'
+                              : 'border-slate-200/70 bg-white'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setCurrentIndex(idx)}
+                            className={`font-mono text-xs font-bold tabular-nums w-8 text-left cursor-pointer ${headingText}`}
+                          >
+                            {String(idx + 1).padStart(2, '0')}
+                          </button>
+                          <div className="flex items-center gap-2">
+                            {OPTION_LETTERS.map((ltr, optIdx) => {
+                              const filled = markedOpt === optIdx;
+                              return (
+                                <button
+                                  key={ltr}
+                                  type="button"
+                                  onClick={() => {
+                                    setCurrentIndex(idx);
+                                    selectOption(optIdx, q.id);
+                                  }}
+                                  aria-label={`Q${idx + 1} option ${ltr}`}
+                                  className={`w-6 h-6 rounded-full border-2 text-[10px] font-mono font-extrabold flex items-center justify-center transition-all cursor-pointer ${
+                                    filled
+                                      ? 'bg-[#0F172A] border-[#0F172A] text-[#FACC15] dark:bg-[#FACC15] dark:border-[#FACC15] dark:text-[#0F172A] scale-105'
+                                      : dark
+                                      ? 'border-slate-600 text-slate-400 hover:border-[#FACC15]'
+                                      : 'border-slate-400 text-slate-600 hover:border-[#0F172A]'
+                                  }`}
+                                >
+                                  {ltr}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setPrintableOmrOpen(true)}
+                    className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 dark:bg-[#FACC15] dark:hover:bg-[#EAB308] text-[#FACC15] dark:text-[#0F172A] text-xs font-extrabold transition-colors cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    Download Printable OMR Sheet
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between mb-4">
+                    <h3 className={`text-sm font-bold ${headingText}`}>Question Palette</h3>
+                    <span className={`font-mono text-xs tabular-nums ${mutedText}`}>
+                      {answeredCount}/{questions.length} answered
+                    </span>
+                  </div>
+                  {renderPaletteBody()}
+                </>
+              )}
             </aside>
           )}
         </div>
@@ -1943,12 +2474,12 @@ export function ExamRunner({
             </div>
             <div className="divide-y divide-slate-200/50 text-xs space-y-2">
               {[
-                ['1, 2, 3, 4', 'Select option A, B, C, or D'],
+                ['1–4 or A–D', 'Select option A, B, C, or D'],
                 ['Right-Click Option', 'Strike-through / eliminate distractor'],
                 ['S / N', 'Save response & move to next question'],
                 ['M', 'Mark for review & move to next question'],
-                ['C', 'Clear selected response'],
-                ['B', 'Bookmark current question for revision'],
+                ['X / Delete', 'Clear selected response'],
+                ['K', 'Bookmark current question for revision'],
                 ['R', 'Open/close Digital Rough Sheet scratchpad'],
                 ['P', 'Open Full Question Paper overview'],
                 ['F', 'Toggle Focus Mode (hide/show palette)'],
@@ -1970,51 +2501,82 @@ export function ExamRunner({
         </div>
       )}
 
-      {/* Submit Confirmation Modal */}
+      {/* Submit Confirmation Modal (Standard 5-Metric EdTech Summary + Irreversible Lock Notice) */}
       {confirmOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
         >
-          <div className={`max-w-md w-full border rounded-xl shadow-xl p-6 space-y-5 ${surfaceBg}`}>
+          <div className={`max-w-lg w-full border rounded-2xl shadow-xl p-6 space-y-5 ${surfaceBg}`}>
             <div>
-              <h2 className={`text-xl font-bold ${headingText}`}>Submit this mock test?</h2>
-              <p className={`text-sm mt-1 ${mutedText}`}>
-                Responses and per-question timing will be graded immediately on the server.
+              <h2 className={`text-xl font-extrabold ${headingText}`}>Submit Final Test Attempt?</h2>
+              <p className={`text-xs sm:text-sm mt-1 ${mutedText}`}>
+                Final submission is permanent and locks this attempt immediately. Your Performance
+                Autopsy and solutions will open right away.
               </p>
             </div>
 
             <div
-              className={`grid grid-cols-3 gap-3 border rounded-lg p-4 text-center text-xs ${
+              className={`grid grid-cols-2 sm:grid-cols-5 gap-2.5 border rounded-xl p-3.5 text-center text-xs ${
                 dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
               }`}
             >
-              <div>
-                <p className={mutedText}>Answered</p>
-                <p className="font-mono text-lg font-bold text-[#059669] tabular-nums mt-0.5">
+              <div className="p-1.5">
+                <p className={`text-[10px] font-semibold uppercase tracking-wide ${mutedText}`}>
+                  Total Qs
+                </p>
+                <p className={`font-mono text-lg font-extrabold tabular-nums mt-0.5 ${headingText}`}>
+                  {questions.length}
+                </p>
+              </div>
+              <div className="p-1.5">
+                <p className={`text-[10px] font-semibold uppercase tracking-wide ${mutedText}`}>
+                  Answered
+                </p>
+                <p className="font-mono text-lg font-extrabold text-[#059669] tabular-nums mt-0.5">
                   {answeredCount}
                 </p>
               </div>
-              <div>
-                <p className={mutedText}>Marked</p>
-                <p className="font-mono text-lg font-bold text-[#7C3AED] tabular-nums mt-0.5">
-                  {markedIds.size}
+              <div className="p-1.5">
+                <p className={`text-[10px] font-semibold uppercase tracking-wide ${mutedText}`}>
+                  Not Answered
+                </p>
+                <p className="font-mono text-lg font-extrabold text-[#DC2626] tabular-nums mt-0.5">
+                  {stats.notAnswered}
                 </p>
               </div>
-              <div>
-                <p className={mutedText}>Unanswered</p>
-                <p className={`font-mono text-lg font-bold tabular-nums mt-0.5 ${headingText}`}>
-                  {questions.length - answeredCount}
+              <div className="p-1.5">
+                <p className={`text-[10px] font-semibold uppercase tracking-wide ${mutedText}`}>
+                  Marked
+                </p>
+                <p className="font-mono text-lg font-extrabold text-[#7C3AED] tabular-nums mt-0.5">
+                  {stats.marked + stats.answeredMarked}
+                </p>
+              </div>
+              <div className="p-1.5 col-span-2 sm:col-span-1">
+                <p className={`text-[10px] font-semibold uppercase tracking-wide ${mutedText}`}>
+                  Not Visited
+                </p>
+                <p className={`font-mono text-lg font-extrabold tabular-nums mt-0.5 ${mutedText}`}>
+                  {stats.notVisited}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-3">
+            {stats.answeredMarked > 0 && (
+              <p className={`text-[11px] ${mutedText}`}>
+                Note: <strong className="font-mono">{stats.answeredMarked}</strong> question
+                {stats.answeredMarked === 1 ? ' is' : 's are'} Answered &amp; Marked for Review and{' '}
+                will be counted for evaluation.
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-3 pt-1">
               <button
                 type="button"
                 onClick={() => setConfirmOpen(false)}
-                className={`px-4 py-2 text-sm font-medium cursor-pointer ${mutedText}`}
+                className={`px-4 py-2 text-sm font-semibold cursor-pointer ${mutedText}`}
               >
                 Continue Test
               </button>
@@ -2022,13 +2584,29 @@ export function ExamRunner({
                 type="button"
                 disabled={submitting}
                 onClick={triggerSubmit}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl cursor-pointer shadow-xs"
               >
                 Confirm &amp; Submit
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Lazy-Loaded Printable UPSC Prelims OMR Sheet Modal */}
+      {printableOmrOpen && (
+        <Suspense fallback={null}>
+          <PrintablePaperModal
+            open={printableOmrOpen}
+            variant="omr"
+            paperTitle={test.title}
+            paperCode={paperCodeLabel}
+            questionCount={effectiveTotalQuestions}
+            answers={answers}
+            questionIds={questions.map((q) => q.id)}
+            onClose={() => setPrintableOmrOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -77,6 +77,8 @@ export function clearWorkspaceAccessToken(): void {
   }
 }
 
+const WORKSPACE_CONSENTED_KEY = 'scorevault_workspace_consented_v1';
+
 export async function connectGoogleWorkspace(): Promise<{ accessToken: string; email: string }> {
   const provider = new GoogleAuthProvider();
   provider.addScope('https://www.googleapis.com/auth/calendar.events');
@@ -84,7 +86,17 @@ export async function connectGoogleWorkspace(): Promise<{ accessToken: string; e
   provider.addScope('https://www.googleapis.com/auth/forms.body');
   provider.addScope('https://www.googleapis.com/auth/forms.responses.readonly');
   provider.addScope('https://www.googleapis.com/auth/contacts');
-  provider.setCustomParameters({ prompt: 'consent select_account' });
+  let previouslyConsented = false;
+  try {
+    previouslyConsented = window.localStorage.getItem(WORKSPACE_CONSENTED_KEY) === '1';
+  } catch {
+    previouslyConsented = false;
+  }
+  provider.setCustomParameters(
+    previouslyConsented
+      ? { include_granted_scopes: 'true' }
+      : { include_granted_scopes: 'true', prompt: 'select_account' }
+  );
 
   const result = await signInWithPopup(auth, provider);
   const cred = GoogleAuthProvider.credentialFromResult(result);
@@ -96,6 +108,7 @@ export async function connectGoogleWorkspace(): Promise<{ accessToken: string; e
   try {
     window.sessionStorage.setItem(WORKSPACE_TOKEN_KEY, accessToken);
     if (email) window.sessionStorage.setItem(WORKSPACE_EMAIL_KEY, email);
+    window.localStorage.setItem(WORKSPACE_CONSENTED_KEY, '1');
   } catch {
     // Ignore storage errors
   }

@@ -180,6 +180,13 @@ const MAX_ACTIVE_TEST_STARTS_PER_HOUR = 3;
 
 function consumeHourlyTestStartQuota(uid: string): { allowed: boolean; remaining: number } {
   const now = Date.now();
+  if (userHourlyTestStarts.size > 2000) {
+    for (const [key, timestamps] of userHourlyTestStarts.entries()) {
+      const fresh = timestamps.filter((ts) => now - ts < ONE_HOUR_MS);
+      if (fresh.length === 0) userHourlyTestStarts.delete(key);
+      else userHourlyTestStarts.set(key, fresh);
+    }
+  }
   const recent = (userHourlyTestStarts.get(uid) || []).filter((ts) => now - ts < ONE_HOUR_MS);
   if (recent.length >= MAX_ACTIVE_TEST_STARTS_PER_HOUR) {
     userHourlyTestStarts.set(uid, recent);
@@ -520,6 +527,11 @@ function prunePendingOrders() {
       pendingPaymentOrders.delete(key);
     }
   }
+  for (const [key, value] of verifiedWebhookPayments.entries()) {
+    if (now - value.verifiedAt > 24 * 60 * 60 * 1000) {
+      verifiedWebhookPayments.delete(key);
+    }
+  }
 }
 
 function pruneExpiredSessions() {
@@ -563,6 +575,13 @@ async function generateWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Prom
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
+    next();
+  });
 
   // ---------------------------------------------------------------------------
   // 0. Health Check (Cloud Run readiness / liveness)
@@ -572,6 +591,8 @@ async function startServer() {
       status: 'ok',
       service: 'scorevault',
       domain: 'scorevault.in',
+      razorpayConfigured: isRazorpayConfigured(),
+      aiConfigured: Boolean(getGeminiClient()),
       timestamp: new Date().toISOString(),
     });
   });
@@ -1159,6 +1180,457 @@ Return a JSON array of ${safeCount} questions adhering strictly to the response 
       res.json({ questions: cleaned, model: 'gemini-4-hydrogen' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Question generation failed.';
+      res.status(502).json({ error: `Gemini generation error: ${msg}` });
+    }
+  });
+
+  // 3b. Dedicated UPSC Tree AI Test Generator (Prelims MCQ & Mains QCAB, Gemini 2.5 Flash/Pro + Live 2026 Search Grounding)
+  // ---------------------------------------------------------------------------
+  app.post('/api/admin/upsc-tree/generate-questions', async (req: Request, res: Response) => {
+    const admin = await verifyAdminBearer(req, 'manage_questions');
+    if (!admin) {
+      res.status(403).json({
+        error: 'Verified administrator sign-in with Question Bank permission is required.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'GEMINI_API_KEY is not configured in the server environment. Please add it in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      examTitle?: string;
+      categoryTitle?: string;
+      sectionTag?: string;
+      topic?: string;
+      subjects?: string[];
+      stage?: 'prelims_mcq' | 'mains_qcab';
+      count?: number;
+      startNumber?: number;
+      difficulty?: 'moderate' | 'upsc_prelims' | 'hard' | 'ncert_foundation' | 'balanced' | 'hard_elimination';
+      model?: 'gemini-2.5-flash' | 'gemini-2.5-pro';
+      useLiveSearch?: boolean;
+      excludeConcepts?: string[];
+    };
+
+    const safeExam =
+      typeof body.examTitle === 'string' && body.examTitle.trim()
+        ? body.examTitle.trim().slice(0, 100)
+        : 'UPSC CSE (Civil Services)';
+    const safeCategory =
+      typeof body.categoryTitle === 'string' && body.categoryTitle.trim()
+        ? body.categoryTitle.trim().slice(0, 80)
+        : 'Full-Length Tests';
+    const safeSubjects = Array.isArray(body.subjects)
+      ? body.subjects
+          .filter((s) => typeof s === 'string' && s.trim().length > 0)
+          .map((s) => s.trim().slice(0, 50))
+          .slice(0, 10)
+      : [];
+    const safeSection =
+      typeof body.sectionTag === 'string' && body.sectionTag.trim()
+        ? body.sectionTag.trim().slice(0, 80)
+        : safeSubjects[0] || 'General Studies';
+    const safeTopic =
+      typeof body.topic === 'string' && body.topic.trim()
+        ? body.topic.trim().slice(0, 220)
+        : safeSubjects.length > 0
+        ? safeSubjects.join(', ')
+        : safeSection;
+
+    const stage: 'prelims_mcq' | 'mains_qcab' =
+      body.stage === 'mains_qcab' ? 'mains_qcab' : 'prelims_mcq';
+    const maxBatch = stage === 'mains_qcab' ? 15 : 25;
+    const safeCount = Math.max(1, Math.min(maxBatch, Math.floor(Number(body.count) || 5)));
+    const startNumber = Math.max(1, Math.min(200, Math.floor(Number(body.startNumber) || 1)));
+    const requestedModel =
+      body.model === 'gemini-2.5-pro' ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+    const useLiveSearch = Boolean(body.useLiveSearch);
+    const excludeConcepts = Array.isArray(body.excludeConcepts)
+      ? body.excludeConcepts
+          .filter((c) => typeof c === 'string' && c.trim().length > 0)
+          .map((c) => c.trim().slice(0, 100))
+          .slice(0, 60)
+      : [];
+
+    const difficultyDesc =
+      body.difficulty === 'hard' || body.difficulty === 'hard_elimination'
+        ? 'Hard / High-Elimination UPSC Standard (2024–2026 trend with subtle traps, multi-statement & pair-matching)'
+        : body.difficulty === 'moderate' || body.difficulty === 'ncert_foundation'
+        ? 'NCERT Foundation & Standard Conceptual Clarity (Moderate UPSC level)'
+        : 'Balanced Authentic 2026 UPSC Standard (30% NCERT Foundation, 45% Standard Analytical, 25% Hard Elimination)';
+
+    const extractJsonArray = (raw: string): unknown[] => {
+      const cleaned = raw
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+      try {
+        const direct = JSON.parse(cleaned) as unknown;
+        if (Array.isArray(direct)) return direct;
+        if (direct && typeof direct === 'object') {
+          const rec = direct as Record<string, unknown>;
+          if (Array.isArray(rec.questions)) return rec.questions;
+          if (Array.isArray(rec.prompts)) return rec.prompts;
+          if (Array.isArray(rec.items)) return rec.items;
+        }
+      } catch {
+        // Attempt bracket slice extraction
+      }
+      const firstBracket = cleaned.indexOf('[');
+      const lastBracket = cleaned.lastIndexOf(']');
+      if (firstBracket !== -1 && lastBracket > firstBracket) {
+        const sliced = cleaned.slice(firstBracket, lastBracket + 1);
+        const parsed = JSON.parse(sliced) as unknown;
+        if (Array.isArray(parsed)) return parsed;
+      }
+      throw new Error('Model output did not contain a valid JSON array.');
+    };
+
+    const callModelWithFallback = async (
+      systemInstruction: string,
+      promptText: string,
+      responseSchema: Record<string, unknown>
+    ): Promise<{
+      text: string;
+      usedModel: string;
+      groundingSources: Array<{ title: string; uri: string }>;
+    }> => {
+      const candidateModels =
+        requestedModel === 'gemini-2.5-pro'
+          ? ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-4-hydrogen']
+          : ['gemini-2.5-flash', 'gemini-4-hydrogen'];
+
+      let lastErr: unknown = null;
+
+      for (const modelName of candidateModels) {
+        const attempts: Array<{ withSchema: boolean }> = useLiveSearch
+          ? [{ withSchema: true }, { withSchema: false }]
+          : [{ withSchema: true }];
+
+        for (const attempt of attempts) {
+          try {
+            const config: Record<string, unknown> = {
+              systemInstruction,
+            };
+            if (useLiveSearch) {
+              config.tools = [{ googleSearch: {} }];
+            }
+            if (attempt.withSchema) {
+              config.responseMimeType = 'application/json';
+              config.responseSchema = responseSchema;
+            }
+
+            const finalPrompt = attempt.withSchema
+              ? promptText
+              : `${promptText}\n\nCRITICAL OUTPUT RULE: Respond ONLY with a valid raw JSON array (no markdown fences, no commentary before or after).`;
+
+            const response = await generateWithRetry(() =>
+              ai.models.generateContent({
+                model: modelName,
+                contents: finalPrompt,
+                config,
+              })
+            );
+
+            const chunks =
+              response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+            const groundingSources = chunks
+              .map((ch) => ({
+                title: String(ch.web?.title || '').trim(),
+                uri: String(ch.web?.uri || '').trim(),
+              }))
+              .filter((s) => s.title || s.uri)
+              .slice(0, 12);
+
+            const text = (response.text ?? '').trim();
+            if (text) {
+              return { text, usedModel: modelName, groundingSources };
+            }
+          } catch (err) {
+            lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            // If model not found, break inner attempts and try next model
+            if (/404|not found|not_found|unsupported model/i.test(msg)) {
+              break;
+            }
+            // Otherwise if search+schema rejected, continue to next attempt without schema
+          }
+        }
+      }
+
+      throw lastErr instanceof Error ? lastErr : new Error('Gemini generation failed.');
+    };
+
+    try {
+      if (stage === 'mains_qcab') {
+        const mainsSystemInstruction = `You are a senior UPSC Civil Services Mains paper-setter crafting 100% original Question-cum-Answer Booklet (QCAB) descriptive questions for ScoreVault (scorevault.in).
+Follow authentic 2025–2026 UPSC Mains framing:
+- Use official UPSC directive keywords: "Critically examine", "Discuss", "Elucidate", "Analyze", "Evaluate", "Substantiate", "Comment", "Examine".
+- Assign exact UPSC marks (10 or 15; use 10M with ~150 words / 7 mins, or 15M with ~250 words / 11 mins).
+- Provide a crisp 3–5 bullet "modelApproach" framework citing real Constitutional Articles, Committees, Supreme Court judgments, Schemes, or 2025–2026 developments.
+- Include concise "conceptTitle" and "sourceReference" (e.g., "GS Paper II · PIB / Supreme Court 2026" or "NCERT / Economic Survey 2025–26").`;
+
+        const mainsPrompt = `Generate exactly ${safeCount} authentic UPSC Mains QCAB descriptive questions starting at question number ${startNumber}:
+- UPSC Exam: ${safeExam}
+- Test Track: ${safeCategory}
+- Subjects / Papers: ${safeSubjects.length > 0 ? safeSubjects.join(', ') : safeSection}
+- Specific Topic / Current Affairs Focus: ${safeTopic}
+- Standard / Difficulty: ${difficultyDesc}
+${useLiveSearch ? '- Use live Google Search to incorporate genuine, verified 2025–2026 Indian policy, constitutional, economic, environment, and international relations developments.' : ''}
+${excludeConcepts.length > 0 ? `- DO NOT repeat any of these already-generated themes: ${excludeConcepts.join(' | ')}` : ''}
+
+Return a JSON array of objects with fields: paper, marks (10 or 15), suggestedWords (150 or 250), suggestedMinutes (7 or 11), directiveKeyword, prompt, modelApproach (array of 3-5 concise bullets), conceptTitle, sourceReference.`;
+
+        const mainsSchema = {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              paper: { type: Type.STRING },
+              marks: { type: Type.INTEGER },
+              suggestedWords: { type: Type.INTEGER },
+              suggestedMinutes: { type: Type.INTEGER },
+              directiveKeyword: { type: Type.STRING },
+              prompt: { type: Type.STRING },
+              modelApproach: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              conceptTitle: { type: Type.STRING },
+              sourceReference: { type: Type.STRING },
+            },
+            required: [
+              'paper',
+              'marks',
+              'suggestedWords',
+              'suggestedMinutes',
+              'directiveKeyword',
+              'prompt',
+              'modelApproach',
+            ],
+          },
+        };
+
+        const { text, usedModel, groundingSources } = await callModelWithFallback(
+          mainsSystemInstruction,
+          mainsPrompt,
+          mainsSchema
+        );
+
+        const parsed = extractJsonArray(text) as Array<{
+          paper?: string;
+          marks?: number;
+          suggestedWords?: number;
+          suggestedMinutes?: number;
+          directiveKeyword?: string;
+          prompt?: string;
+          modelApproach?: string[];
+          conceptTitle?: string;
+          sourceReference?: string;
+        }>;
+
+        const cleanedMains = parsed
+          .filter((item) => typeof item?.prompt === 'string' && item.prompt.trim().length >= 12)
+          .slice(0, maxBatch)
+          .map((item, idx) => {
+            const rawMarks = Number(item.marks);
+            const marks: 10 | 15 | 20 | 125 =
+              rawMarks === 125 ? 125 : rawMarks === 20 ? 20 : rawMarks === 15 ? 15 : 10;
+            const defaultSource =
+              groundingSources[idx % Math.max(1, groundingSources.length)]?.title || '';
+            return {
+              id: `mains_${Date.now().toString(36)}_${startNumber + idx}`,
+              number: startNumber + idx,
+              paper: String(item.paper || safeSection || 'GS Paper').trim().slice(0, 90),
+              marks,
+              suggestedWords: Math.max(
+                100,
+                Math.min(1200, Math.floor(Number(item.suggestedWords) || (marks === 15 ? 250 : 150)))
+              ),
+              suggestedMinutes: Math.max(
+                5,
+                Math.min(90, Math.floor(Number(item.suggestedMinutes) || (marks === 15 ? 11 : 7)))
+              ),
+              directiveKeyword: String(item.directiveKeyword || 'Discuss').trim().slice(0, 60),
+              prompt: item.prompt!.trim().slice(0, 1800),
+              modelApproach: (Array.isArray(item.modelApproach) ? item.modelApproach : [])
+                .filter((p) => typeof p === 'string' && p.trim().length > 0)
+                .map((p) => p.trim().slice(0, 360))
+                .slice(0, 6),
+              conceptTitle: String(item.conceptTitle || '').trim().slice(0, 120),
+              sourceReference: String(item.sourceReference || defaultSource)
+                .trim()
+                .slice(0, 180),
+            };
+          });
+
+        if (cleanedMains.length === 0) {
+          res.status(502).json({ error: 'Gemini returned an empty Mains prompt list. Please retry.' });
+          return;
+        }
+
+        res.json({
+          stage: 'mains_qcab',
+          mainsPrompts: cleanedMains,
+          questions: [],
+          model: usedModel,
+          groundingSources,
+        });
+        return;
+      }
+
+      // PRELIMS MCQ STAGE
+      const prelimsSystemInstruction = `You are a senior UPSC Civil Services / CAPF / CDS Prelims paper-setter creating 100% original, factually verified MCQs for ScoreVault (scorevault.in).
+Follow the authentic 2024–2026 UPSC Prelims trend by mixing:
+1. "multi_statement": Numbered statements placed in "statements" array (e.g. ["1. ...", "2. ...", "3. ..."]) with prompt "Consider the following statements regarding ... How many of the statements given above are correct?" and options ["Only one", "Only two", "All three", "None"].
+2. "pair_matching": Numbered pairs placed in "statements" (e.g. ["1. X — Y", "2. A — B", "3. P — Q"]) with options ["Only one pair", "Only two pairs", "All three pairs", "None of the pairs"].
+3. "assertion_reason": Statement-I & Statement-II in "statements" with standard 4 UPSC explanation choices.
+4. "single_mcq": Sharp conceptual UPSC MCQs with empty statements array [].
+
+Strict Quality Rules:
+- Exactly 4 distinct options (A, B, C, D) and one unambiguous correctIndex (0..3) that matches your explanation 100%.
+- Include "difficulty" ("easy" | "moderate" | "hard"), concise "conceptTitle" (3–7 words), "sourceReference" (e.g. "NCERT Class XI Polity / Art. 109" or "PIB / Economic Survey 2025–26"), and a 1-line "shortcutTip" teaching UPSC elimination or examiner trap spotting.
+- Keep every fact rigorously accurate to NCERT, Indian Constitution, RBI, PIB, and official Indian government sources.`;
+
+      const prelimsPrompt = `Generate exactly ${safeCount} authentic UPSC Prelims MCQs (numbered from Q${startNumber} to Q${startNumber + safeCount - 1}):
+- UPSC Exam: ${safeExam}
+- Test Category: ${safeCategory}
+- Subjects to cover proportionally: ${safeSubjects.length > 0 ? safeSubjects.join(', ') : safeSection}
+- Specific Topic / Prompt Focus: ${safeTopic}
+- Difficulty Mix: ${difficultyDesc}
+${useLiveSearch ? '- Use live Google Search to include fresh, verified 2025–2026 Indian & global current affairs, Budget/Economic Survey highlights, Supreme Court rulings, ISRO/S&T missions, and Environment updates.' : ''}
+${excludeConcepts.length > 0 ? `- DO NOT repeat or overlap with these already-generated concepts: ${excludeConcepts.join(' | ')}` : ''}
+
+Return a JSON array adhering strictly to the response schema.`;
+
+      const prelimsSchema = {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            topic: { type: Type.STRING },
+            questionType: {
+              type: Type.STRING,
+              enum: ['single_mcq', 'multi_statement', 'pair_matching', 'assertion_reason'],
+            },
+            statements: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            prompt: { type: Type.STRING },
+            options: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            correctIndex: { type: Type.INTEGER },
+            difficulty: {
+              type: Type.STRING,
+              enum: ['easy', 'moderate', 'hard'],
+            },
+            conceptTitle: { type: Type.STRING },
+            sourceReference: { type: Type.STRING },
+            explanation: { type: Type.STRING },
+            shortcutTip: { type: Type.STRING },
+          },
+          required: ['topic', 'questionType', 'prompt', 'options', 'correctIndex', 'explanation'],
+        },
+      };
+
+      const { text, usedModel, groundingSources } = await callModelWithFallback(
+        prelimsSystemInstruction,
+        prelimsPrompt,
+        prelimsSchema
+      );
+
+      const parsed = extractJsonArray(text) as Array<{
+        topic?: string;
+        questionType?: 'single_mcq' | 'multi_statement' | 'pair_matching' | 'assertion_reason';
+        statements?: string[];
+        prompt?: string;
+        options?: string[];
+        correctIndex?: number;
+        difficulty?: 'easy' | 'moderate' | 'hard';
+        conceptTitle?: string;
+        sourceReference?: string;
+        explanation?: string;
+        shortcutTip?: string;
+      }>;
+
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        res.status(502).json({ error: 'Gemini returned an empty question list. Please try again.' });
+        return;
+      }
+
+      const cleaned = parsed
+        .filter(
+          (item) =>
+            typeof item?.prompt === 'string' &&
+            item.prompt.trim().length >= 5 &&
+            Array.isArray(item.options) &&
+            item.options.length === 4 &&
+            item.options.every((o) => typeof o === 'string' && o.trim().length >= 1)
+        )
+        .slice(0, maxBatch)
+        .map((item, idx) => {
+          const defaultSource =
+            groundingSources[idx % Math.max(1, groundingSources.length)]?.title || '';
+          const diff =
+            item.difficulty === 'easy' || item.difficulty === 'moderate' || item.difficulty === 'hard'
+              ? item.difficulty
+              : 'moderate';
+          return {
+            id: `ai_${Date.now().toString(36)}_${startNumber + idx}`,
+            topic: String(item.topic || safeSection).trim().slice(0, 80),
+            questionType:
+              item.questionType &&
+              ['single_mcq', 'multi_statement', 'pair_matching', 'assertion_reason'].includes(
+                item.questionType
+              )
+                ? item.questionType
+                : 'single_mcq',
+            statements: Array.isArray(item.statements)
+              ? item.statements
+                  .filter((s) => typeof s === 'string' && s.trim().length > 0)
+                  .slice(0, 6)
+                  .map((s) => s.trim().slice(0, 400))
+              : [],
+            prompt: item.prompt!.trim().slice(0, 1950),
+            options: [
+              item.options![0].trim().slice(0, 480),
+              item.options![1].trim().slice(0, 480),
+              item.options![2].trim().slice(0, 480),
+              item.options![3].trim().slice(0, 480),
+            ] as [string, string, string, string],
+            correctIndex: Math.max(0, Math.min(3, Math.floor(Number(item.correctIndex) || 0))),
+            difficulty: diff,
+            conceptTitle: String(item.conceptTitle || '').trim().slice(0, 120),
+            sourceReference: String(item.sourceReference || defaultSource)
+              .trim()
+              .slice(0, 180),
+            explanation: String(item.explanation || 'Review the core UPSC concept for this item.')
+              .trim()
+              .slice(0, 1950),
+            shortcutTip:
+              typeof item.shortcutTip === 'string' ? item.shortcutTip.trim().slice(0, 450) : '',
+          };
+        });
+
+      res.json({
+        stage: 'prelims_mcq',
+        questions: cleaned,
+        mainsPrompts: [],
+        model: usedModel,
+        groundingSources,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'UPSC question generation failed.';
       res.status(502).json({ error: `Gemini generation error: ${msg}` });
     }
   });
@@ -2023,6 +2495,7 @@ ${examsText}`;
         answers,
         durationSeconds,
         questionTimes,
+        confidenceTags,
         tabSwitches,
         peerScores,
         fallbackConfig,
@@ -2031,6 +2504,7 @@ ${examsText}`;
         answers?: Record<string, number>;
         durationSeconds?: number;
         questionTimes?: Record<string, number>;
+        confidenceTags?: Record<string, 'sure' | 'fifty_fifty' | 'guess'>;
         tabSwitches?: number;
         peerScores?: number[];
         fallbackConfig?: {
@@ -2081,6 +2555,7 @@ ${examsText}`;
 
     const answerMap = answers && typeof answers === 'object' ? answers : {};
     const timeMap = questionTimes && typeof questionTimes === 'object' ? questionTimes : {};
+    const confMap = confidenceTags && typeof confidenceTags === 'object' ? confidenceTags : {};
     const safeTotalSeconds = Math.max(0, Math.floor(Number(durationSeconds) || 0));
     const safeTabSwitches = Math.max(0, Math.min(500, Math.floor(Number(tabSwitches) || 0)));
 
@@ -2089,6 +2564,17 @@ ${examsText}`;
     let skippedCount = 0;
     let totalCorrectTime = 0;
     let totalIncorrectTime = 0;
+    let guessWrongCount = 0;
+
+    const confidenceBuckets: Record<
+      'sure' | 'fifty_fifty' | 'guess' | 'untagged',
+      { attempted: number; correct: number; incorrect: number }
+    > = {
+      sure: { attempted: 0, correct: 0, incorrect: 0 },
+      fifty_fifty: { attempted: 0, correct: 0, incorrect: 0 },
+      guess: { attempted: 0, correct: 0, incorrect: 0 },
+      untagged: { attempted: 0, correct: 0, incorrect: 0 },
+    };
 
     const topicAccumulator = new Map<
       string,
@@ -2117,6 +2603,16 @@ ${examsText}`;
       topic: string;
       timeSpentSeconds: number;
       outcome: 'incorrect' | 'skipped';
+      marksLost?: number;
+    }[] = [];
+
+    const timeSinkTraps: {
+      questionNumber: number;
+      questionId: string;
+      topic: string;
+      timeSpentSeconds: number;
+      outcome: 'incorrect';
+      marksLost: number;
     }[] = [];
 
     const detailedSolutions = session.questions.map((q, idx) => {
@@ -2125,6 +2621,11 @@ ${examsText}`;
           ? answerMap[q.id]
           : null;
       const spent = Math.max(0, Math.min(7200, Math.floor(Number(timeMap[q.id]) || 0)));
+      const rawConf = confMap[q.id];
+      const confidenceTag: 'sure' | 'fifty_fifty' | 'guess' | undefined =
+        rawConf === 'sure' || rawConf === 'fifty_fifty' || rawConf === 'guess'
+          ? rawConf
+          : undefined;
 
       let outcome: 'correct' | 'incorrect' | 'skipped' = 'skipped';
       if (selected === null) {
@@ -2135,12 +2636,21 @@ ${examsText}`;
         outcome = 'correct';
         if (spent <= behaviorThresholdSeconds) fastAccurate += 1;
         else slowAccurate += 1;
+        const bucket = confidenceBuckets[confidenceTag ?? 'untagged'];
+        bucket.attempted += 1;
+        bucket.correct += 1;
       } else {
         incorrectCount += 1;
         totalIncorrectTime += spent;
         outcome = 'incorrect';
         if (spent <= behaviorThresholdSeconds) fastWrong += 1;
         else slowWrong += 1;
+        const bucket = confidenceBuckets[confidenceTag ?? 'untagged'];
+        bucket.attempted += 1;
+        bucket.incorrect += 1;
+        if (confidenceTag === 'guess') {
+          guessWrongCount += 1;
+        }
       }
 
       const t = topicAccumulator.get(q.topic) ?? {
@@ -2165,6 +2675,18 @@ ${examsText}`;
           topic: q.topic,
           timeSpentSeconds: spent,
           outcome,
+          marksLost: outcome === 'incorrect' ? Number(session.negativeMarks.toFixed(2)) : 0,
+        });
+      }
+
+      if (outcome === 'incorrect' && spent > 90) {
+        timeSinkTraps.push({
+          questionNumber: idx + 1,
+          questionId: q.id,
+          topic: q.topic,
+          timeSpentSeconds: spent,
+          outcome: 'incorrect',
+          marksLost: Number(session.negativeMarks.toFixed(2)),
         });
       }
 
@@ -2178,6 +2700,7 @@ ${examsText}`;
         explanation: q.explanation,
         outcome,
         timeSpentSeconds: spent,
+        ...(confidenceTag ? { confidenceTag } : {}),
         ...(q.questionType ? { questionType: q.questionType } : {}),
         ...(q.passageOrSetData ? { passageOrSetData: q.passageOrSetData } : {}),
         ...(q.statements ? { statements: q.statements } : {}),
@@ -2191,6 +2714,31 @@ ${examsText}`;
     const rawScore =
       correctCount * session.positiveMarks - incorrectCount * session.negativeMarks;
     const finalScore = Number(rawScore.toFixed(2));
+    const negativeLeakage = Number((guessWrongCount * session.negativeMarks).toFixed(2));
+    const disciplinedScore = Number((finalScore + negativeLeakage).toFixed(2));
+    const confidenceStats = (
+      [
+        { tag: 'sure' as const, label: '100% Sure' },
+        { tag: 'fifty_fifty' as const, label: '50:50 Logic' },
+        { tag: 'guess' as const, label: 'Guess' },
+        { tag: 'untagged' as const, label: 'Untagged' },
+      ]
+    ).map((meta) => {
+      const b = confidenceBuckets[meta.tag];
+      const acc = b.attempted > 0 ? Number(((b.correct / b.attempted) * 100).toFixed(1)) : 0;
+      const net = Number(
+        (b.correct * session.positiveMarks - b.incorrect * session.negativeMarks).toFixed(2)
+      );
+      return {
+        tag: meta.tag,
+        label: meta.label,
+        attempted: b.attempted,
+        correct: b.correct,
+        incorrect: b.incorrect,
+        accuracyPct: acc,
+        netMarks: net,
+      };
+    });
     const attemptedCount = correctCount + incorrectCount;
     const accuracyPct =
       attemptedCount > 0 ? Number(((correctCount / attemptedCount) * 100).toFixed(1)) : 0;
@@ -2361,6 +2909,11 @@ ${examsText}`;
       avgTimeIncorrect,
       tabSwitches: safeTabSwitches,
       timeTraps: timeTraps.sort((a, b) => b.timeSpentSeconds - a.timeSpentSeconds),
+      timeSinkTraps: timeSinkTraps.sort((a, b) => b.timeSpentSeconds - a.timeSpentSeconds),
+      disciplinedScore,
+      negativeLeakage,
+      guessWrongCount,
+      confidenceStats,
       rank,
       totalCandidates,
       percentile,
@@ -2373,6 +2926,433 @@ ${examsText}`;
       weakAreas,
       solutions: detailedSolutions,
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4a-bis. AI "Mistake-Twin" Question Generator (3 Fresh UPSC Concept Twins)
+  // ---------------------------------------------------------------------------
+  app.post('/api/ai/mistake-twins', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to generate AI Mistake-Twin questions.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini AI Mistake-Twin service is not configured (missing GEMINI_API_KEY).',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      prompt?: string;
+      topic?: string;
+      explanation?: string;
+      examTag?: string;
+      statements?: string[];
+    };
+
+    const rawPrompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 1200) : '';
+    const rawTopic =
+      typeof body.topic === 'string' && body.topic.trim()
+        ? body.topic.trim().slice(0, 80)
+        : 'UPSC General Studies';
+    const rawExplanation =
+      typeof body.explanation === 'string' ? body.explanation.trim().slice(0, 1200) : '';
+    const rawExamTag =
+      typeof body.examTag === 'string' && body.examTag.trim()
+        ? body.examTag.trim().slice(0, 40)
+        : 'UPSC CSE Prelims';
+    const rawStatements = Array.isArray(body.statements)
+      ? body.statements
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .slice(0, 5)
+          .map((s) => s.trim().slice(0, 280))
+      : [];
+
+    if (rawPrompt.length < 10) {
+      res.status(400).json({ error: 'A valid source question prompt is required.' });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `You are a senior UPSC CSE Prelims question setter.
+The aspirant missed or guessed on the following question:
+- Exam: ${rawExamTag}
+- Subject/Topic: ${rawTopic}
+- Question: ${rawPrompt}
+${rawStatements.length > 0 ? `- Statements:\n${rawStatements.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}` : ''}
+${rawExplanation ? `- Reference Concept: ${rawExplanation}` : ''}
+
+Generate EXACTLY 3 fresh, original UPSC Prelims-style "Mistake-Twin" MCQs that test the EXACT same underlying concept, constitutional/statutory/scientific nuance, or common examiner trap—WITHOUT copying the source wording.
+Use authentic UPSC patterns (including 2-statement or 3-statement "How many of the statements given above are correct?" or "Which of the statements given above is/are correct?" where fitting).
+Each MCQ must have exactly 4 distinct options, 1 unambiguous correctIndex (0..3), a crisp authoritative explanation, and a short 1-sentence trapNote explaining what trap the examiner set.`,
+        config: {
+          temperature: 0.45,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                topic: { type: Type.STRING },
+                statements: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                prompt: { type: Type.STRING },
+                options: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                correctIndex: { type: Type.INTEGER },
+                explanation: { type: Type.STRING },
+                trapNote: { type: Type.STRING },
+              },
+              required: ['topic', 'prompt', 'options', 'correctIndex', 'explanation', 'trapNote'],
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '[]') as Array<{
+        topic?: string;
+        statements?: string[];
+        prompt?: string;
+        options?: string[];
+        correctIndex?: number;
+        explanation?: string;
+        trapNote?: string;
+      }>;
+
+      const twins = (Array.isArray(parsed) ? parsed : [])
+        .slice(0, 3)
+        .filter(
+          (item) =>
+            typeof item?.prompt === 'string' &&
+            item.prompt.trim().length >= 8 &&
+            Array.isArray(item.options) &&
+            item.options.length === 4 &&
+            typeof item.correctIndex === 'number' &&
+            item.correctIndex >= 0 &&
+            item.correctIndex <= 3
+        )
+        .map((item) => ({
+          topic: (item.topic || rawTopic).slice(0, 80),
+          ...(Array.isArray(item.statements) && item.statements.length > 0
+            ? {
+                questionType: 'multi_statement' as const,
+                statements: item.statements.slice(0, 4).map((s) => String(s).slice(0, 300)),
+              }
+            : { questionType: 'single_mcq' as const }),
+          prompt: String(item.prompt).trim().slice(0, 1200),
+          options: item.options!.map((o) => String(o).trim().slice(0, 320)) as [
+            string,
+            string,
+            string,
+            string,
+          ],
+          correctIndex: Math.floor(item.correctIndex!),
+          explanation: String(item.explanation || '').trim().slice(0, 1200),
+          trapNote: String(item.trapNote || '').trim().slice(0, 280),
+        }));
+
+      if (twins.length === 0) {
+        res.status(502).json({ error: 'Could not generate valid Mistake-Twin questions. Please retry.' });
+        return;
+      }
+
+      res.json({ twins });
+    } catch (err) {
+      console.error('Mistake-Twin generation error:', err);
+      res.status(500).json({ error: 'Failed to generate AI Mistake-Twin questions.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4a-ter. UPSC Doubt Solver Drawer (Turn 1 Structured Breakdown + Turns 2-4 Crisp Follow-Ups)
+  // ---------------------------------------------------------------------------
+  app.post('/api/ai/doubt-drawer', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to use the UPSC Doubt Solver.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini AI Doubt Solver is not configured (missing GEMINI_API_KEY).',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      mode?: 'initial_breakdown' | 'followup';
+      model?: string;
+      turnNumber?: number;
+      userMessage?: string;
+      history?: Array<{ role?: string; text?: string }>;
+      questionContext?: {
+        questionStem?: string;
+        statements?: string[];
+        options?: string[];
+        correctIndex?: number;
+        userSelectedOption?: number | null;
+        confidenceTag?: string;
+        subjectTag?: string;
+        conceptTitle?: string;
+        examTag?: string;
+        explanation?: string;
+      };
+    };
+
+    const mode = body.mode === 'followup' ? 'followup' : 'initial_breakdown';
+    const turnNumber = typeof body.turnNumber === 'number' ? Math.floor(body.turnNumber) : 1;
+    if (turnNumber < 1 || turnNumber > 4) {
+      res.status(400).json({
+        error: 'This doubt session has reached the 4-turn limit. Start a fresh doubt if needed.',
+      });
+      return;
+    }
+
+    const requestedModel =
+      body.model === 'gemini-2.5-pro' ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+
+    const ctx = body.questionContext || {};
+    const questionStem =
+      typeof ctx.questionStem === 'string' ? ctx.questionStem.trim().slice(0, 1400) : '';
+    if (questionStem.length < 5) {
+      res.status(400).json({ error: 'Valid question context is required.' });
+      return;
+    }
+
+    const statements = Array.isArray(ctx.statements)
+      ? ctx.statements
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .slice(0, 5)
+          .map((s) => s.trim().slice(0, 320))
+      : [];
+    const options = Array.isArray(ctx.options)
+      ? ctx.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 320))
+      : [];
+    const correctIndex =
+      typeof ctx.correctIndex === 'number' && ctx.correctIndex >= 0 && ctx.correctIndex <= 3
+        ? Math.floor(ctx.correctIndex)
+        : 0;
+    const userSelectedOption =
+      typeof ctx.userSelectedOption === 'number' &&
+      ctx.userSelectedOption >= 0 &&
+      ctx.userSelectedOption <= 3
+        ? Math.floor(ctx.userSelectedOption)
+        : null;
+    const letters = ['A', 'B', 'C', 'D'];
+    const correctLabel = `${letters[correctIndex] || 'A'}: ${options[correctIndex] || ''}`;
+    const userChoiceLabel =
+      userSelectedOption !== null
+        ? `${letters[userSelectedOption] || ''}: ${options[userSelectedOption] || ''}`
+        : 'Skipped (Unattempted)';
+    const confidenceTag =
+      typeof ctx.confidenceTag === 'string' && ctx.confidenceTag.trim()
+        ? ctx.confidenceTag.trim().slice(0, 24)
+        : 'untagged';
+    const subjectTag =
+      typeof ctx.subjectTag === 'string' && ctx.subjectTag.trim()
+        ? ctx.subjectTag.trim().slice(0, 80)
+        : 'UPSC General Studies';
+    const conceptTitle =
+      typeof ctx.conceptTitle === 'string' && ctx.conceptTitle.trim()
+        ? ctx.conceptTitle.trim().slice(0, 120)
+        : '';
+    const examTag =
+      typeof ctx.examTag === 'string' && ctx.examTag.trim()
+        ? ctx.examTag.trim().slice(0, 40)
+        : 'UPSC CSE';
+    const explanation =
+      typeof ctx.explanation === 'string' ? ctx.explanation.trim().slice(0, 1000) : '';
+
+    const contextBlock = [
+      `Exam: ${examTag} | Subject: ${subjectTag}${conceptTitle ? ` | Concept: ${conceptTitle}` : ''}`,
+      `Question: ${questionStem}`,
+      statements.length > 0
+        ? `Statements:\n${statements.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`
+        : '',
+      options.length > 0
+        ? `Options:\n${options.map((o, i) => `  (${letters[i]}) ${o}`).join('\n')}`
+        : '',
+      `Correct Option: ${correctLabel}`,
+      `Aspirant's Choice: ${userChoiceLabel} (Confidence: ${confidenceTag})`,
+      explanation ? `Reference Solution: ${explanation}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const callModelWithFallback = async <T,>(
+      runner: (modelId: string) => Promise<T>
+    ): Promise<{ result: T; modelUsed: string }> => {
+      try {
+        const result = await runner(requestedModel);
+        return { result, modelUsed: requestedModel };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          msg.includes('404') ||
+          msg.includes('NOT_FOUND') ||
+          msg.toLowerCase().includes('not found')
+        ) {
+          const fallbackModel = 'gemini-4-hydrogen';
+          const result = await runner(fallbackModel);
+          return { result, modelUsed: fallbackModel };
+        }
+        throw err;
+      }
+    };
+
+    try {
+      if (mode === 'initial_breakdown') {
+        const outcomeNote =
+          userSelectedOption === null
+            ? 'The aspirant SKIPPED this question. In whyChoiceFailed, state the key examiner trap that makes students hesitate or mispick distractors.'
+            : userSelectedOption === correctIndex
+            ? 'The aspirant got this RIGHT. In whyChoiceFailed, briefly note the sharpest examiner trap in the distractors to watch out for in future papers.'
+            : `The aspirant chose (${letters[userSelectedOption]}) instead of (${letters[correctIndex]}). In whyChoiceFailed, pinpoint the exact examiner trap (extreme word, swapped pair, static vs current twist, or factual mix-up) that led to that wrong pick.`;
+
+        const { result, modelUsed } = await callModelWithFallback((modelId) =>
+          ai.models.generateContent({
+            model: modelId,
+            contents: `You are a crisp, high-yield UPSC mentor. Break down this question in ULTRA-CRISP, SHORT, exam-ready language.
+STRICT BREVITY RULE: Each of the 4 fields MUST be 1-2 short, punchy sentences (max 32 words per field). Zero fluff, no greetings, no filler.
+
+${contextBlock}
+
+${outcomeNote}
+
+Return JSON with exactly these 4 concise keys:
+- coreConcept: Exact Constitutional Article, Act, NCERT rule, economic/scientific principle, or core fact.
+- whyChoiceFailed: Why the student's pick failed or the key examiner trap in this MCQ.
+- eliminationShortcut: Fastest logical trick to narrow down options even without 100% recall.
+- examLinkage: 1 short line linking this to UPSC Prelims / Mains / CAPF / CDS PYQ trends.`,
+            config: {
+              temperature: 0.25,
+              maxOutputTokens: 450,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  coreConcept: { type: Type.STRING },
+                  whyChoiceFailed: { type: Type.STRING },
+                  eliminationShortcut: { type: Type.STRING },
+                  examLinkage: { type: Type.STRING },
+                },
+                required: [
+                  'coreConcept',
+                  'whyChoiceFailed',
+                  'eliminationShortcut',
+                  'examLinkage',
+                ],
+              },
+            },
+          })
+        );
+
+        const parsed = JSON.parse(result.text || '{}') as {
+          coreConcept?: string;
+          whyChoiceFailed?: string;
+          eliminationShortcut?: string;
+          examLinkage?: string;
+        };
+
+        res.json({
+          mode: 'initial_breakdown',
+          modelUsed,
+          breakdown: {
+            coreConcept: String(
+              parsed.coreConcept || explanation || 'Review the core NCERT/Constitutional provision.'
+            )
+              .trim()
+              .slice(0, 320),
+            whyChoiceFailed: String(
+              parsed.whyChoiceFailed || 'Watch for qualifier words and swapped factual attributes.'
+            )
+              .trim()
+              .slice(0, 320),
+            eliminationShortcut: String(
+              parsed.eliminationShortcut ||
+                'Eliminate absolute/extreme statements first, then verify core pairs.'
+            )
+              .trim()
+              .slice(0, 320),
+            examLinkage: String(
+              parsed.examLinkage || `High-frequency ${examTag} Prelims & CAPF static-dynamic overlap.`
+            )
+              .trim()
+              .slice(0, 260),
+          },
+        });
+        return;
+      }
+
+      // Follow-up mode (Turns 2 to 4)
+      const userMessage =
+        typeof body.userMessage === 'string' ? body.userMessage.trim().slice(0, 400) : '';
+      if (!userMessage) {
+        res.status(400).json({ error: 'Please enter a follow-up question.' });
+        return;
+      }
+
+      const safeHistory = Array.isArray(body.history)
+        ? body.history
+            .slice(-6)
+            .filter(
+              (h) =>
+                (h?.role === 'user' || h?.role === 'assistant') &&
+                typeof h?.text === 'string' &&
+                h.text.trim().length > 0
+            )
+            .map((h) => `${h.role === 'user' ? 'Aspirant' : 'Mentor'}: ${String(h.text).trim().slice(0, 500)}`)
+            .join('\n')
+        : '';
+
+      const { result, modelUsed } = await callModelWithFallback((modelId) =>
+        ai.models.generateContent({
+          model: modelId,
+          contents: `You are a crisp UPSC mentor in a focused doubt thread (Turn ${turnNumber}/4).
+STRICT BREVITY RULE:
+- Answer in CRISP, SHORT, high-yield UPSC format (max 95 words total).
+- Use 2-4 tight bullet points (prefix with "- ") or a short compact comparison. Zero fluff, no greetings, no long paragraphs.
+- If the aspirant asks for 1 quick twin MCQ, write 1 crisp UPSC MCQ with options (A)-(D), then "Answer: (X)" and a 1-line trap note.
+
+QUESTION CONTEXT:
+${contextBlock}
+
+${safeHistory ? `PREVIOUS THREAD:\n${safeHistory}\n` : ''}
+ASPIRANT FOLLOW-UP (Turn ${turnNumber}/4): ${userMessage}`,
+          config: {
+            temperature: 0.35,
+            maxOutputTokens: 380,
+          },
+        })
+      );
+
+      const reply = (result.text || '').trim().slice(0, 950);
+      if (!reply) {
+        res.status(502).json({ error: 'Could not generate a response. Please retry.' });
+        return;
+      }
+
+      res.json({
+        mode: 'followup',
+        modelUsed,
+        reply,
+      });
+    } catch (err) {
+      console.error('UPSC Doubt Drawer error:', err);
+      res.status(500).json({ error: 'UPSC Doubt Solver failed to respond. Please retry.' });
+    }
   });
 
   // ---------------------------------------------------------------------------
@@ -3938,9 +4918,20 @@ Requirements:
     }
   });
 
+  // JSON 404 for unknown API routes (never return HTML for mistyped /api/* calls)
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   // ---------------------------------------------------------------------------
   // 5. Mount Vite Dev Middlewares OR Production Static Bundle
   // ---------------------------------------------------------------------------
+  // Always serve /sw.js with no-cache so service worker updates apply immediately
+  app.use('/sw.js', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    next();
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -3950,15 +4941,46 @@ Requirements:
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '7d',
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  // Global Express error handler (catches malformed JSON and unexpected errors safely)
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    console.error(`Unhandled server error on ${req.method} ${req.path}:`, err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Something went wrong on the server. Please try again.' });
+    }
+  });
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`ScoreVault full-stack server running on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, closing ScoreVault server cleanly...`);
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 5000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 void startServer();
