@@ -698,12 +698,6 @@ export function ExamQuestTree({
     : 'banking';
   const hasLeafPass = isAdmin || hasPassAccessForCategory(profile, userPasses, leafCategory);
 
-  const needsFullCatalogSeed =
-    rootCategories.length < 4 ||
-    !examById.has('sbi_po') ||
-    !examById.has('railways_root') ||
-    !examById.has('lic_niacl_exam');
-
   const renderSidebarTree = (nodes: Exam[], depth = 0) => {
     return (
       <ul className={depth === 0 ? 'space-y-1' : 'ml-3 pl-2.5 border-l border-slate-200 mt-1 space-y-0.5'}>
@@ -1031,18 +1025,6 @@ export function ExamQuestTree({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {isAdmin && onSeedQuestTree && needsFullCatalogSeed && (
-                  <button
-                    type="button"
-                    disabled={seeding}
-                    onClick={onSeedQuestTree}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {seeding ? 'Populating Catalog...' : '1-Click Seed Full 4-Tier Catalog'}
-                  </button>
-                )}
-
                 <div className="inline-flex items-center p-1 bg-[#FEF9C3]/80 border border-[#FDE68A] rounded-xl text-xs">
                   <button
                     type="button"

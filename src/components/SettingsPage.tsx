@@ -8,7 +8,6 @@ import {
   SlidersHorizontal,
   Sun,
   Type as TypeIcon,
-  User as UserIcon,
 } from 'lucide-react';
 import {
   DEFAULT_USER_PREFERENCES,
@@ -22,7 +21,7 @@ import type { AppRoute } from '../types/platform';
 interface SettingsPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (next: UserPreferences) => void;
-  onNavigate: (route: AppRoute) => void;
+  onNavigate?: (route: AppRoute) => void;
   onOpenPermissions: () => void;
   onNotify: (msg: string) => void;
 }
@@ -30,7 +29,6 @@ interface SettingsPageProps {
 export default function SettingsPage({
   prefs,
   onUpdatePrefs,
-  onNavigate,
   onOpenPermissions,
   onNotify,
 }: SettingsPageProps) {
@@ -314,28 +312,12 @@ export default function SettingsPage({
         </div>
       </section>
 
-      {/* 4. Quick Links to Account & Device Permissions */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <button
-          type="button"
-          onClick={() => onNavigate({ view: 'profile' })}
-          className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-[#0F172A] dark:hover:border-[#FACC15] p-5 transition-colors cursor-pointer flex items-center gap-3.5"
-        >
-          <div className="w-10 h-10 rounded-xl bg-[#FEF9C3] dark:bg-amber-500/15 text-[#0F172A] dark:text-[#FACC15] flex items-center justify-center shrink-0">
-            <UserIcon className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-[#0F172A] dark:text-white">Account &amp; Profile</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Update display name, target exam, and state details.
-            </p>
-          </div>
-        </button>
-
+      {/* 4. Device Permissions */}
+      <section>
         <button
           type="button"
           onClick={onOpenPermissions}
-          className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-[#0F172A] dark:hover:border-[#FACC15] p-5 transition-colors cursor-pointer flex items-center gap-3.5"
+          className="w-full text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-[#0F172A] dark:hover:border-[#FACC15] p-5 transition-colors cursor-pointer flex items-center gap-3.5"
         >
           <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#0F172A] dark:text-slate-200 flex items-center justify-center shrink-0">
             <Shield className="w-5 h-5" />

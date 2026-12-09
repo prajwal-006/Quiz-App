@@ -216,6 +216,21 @@ export async function appendDoubtNoteToErrorNotebook(params: {
   });
 }
 
+interface CachedTurnOneResult {
+  modelUsed: string;
+  breakdown: StructuredDoubtBreakdown;
+}
+
+const MAX_CLIENT_BREAKDOWN_CACHE = 60;
+const turnOneBreakdownCache = new Map<string, CachedTurnOneResult>();
+
+function makeTurnOneCacheKey(
+  ctx: DoubtDrawerQuestionContext,
+  model: DoubtSolverModelId
+): string {
+  return `${ctx.questionId}|${ctx.userSelectedOption ?? 'skip'}|${ctx.confidenceTag ?? 'untagged'}|${model}`;
+}
+
 export async function fetchDoubtDrawerResponse(params: {
   mode: 'initial_breakdown' | 'followup';
   model: DoubtSolverModelId;
@@ -223,24 +238,49 @@ export async function fetchDoubtDrawerResponse(params: {
   questionContext: DoubtDrawerQuestionContext;
   history?: Array<{ role: 'user' | 'assistant'; text: string }>;
   userMessage?: string;
+  bypassCache?: boolean;
+  signal?: AbortSignal;
 }): Promise<{
   mode: 'initial_breakdown' | 'followup';
   modelUsed: string;
   breakdown?: StructuredDoubtBreakdown;
   reply?: string;
+  fromCache?: boolean;
 }> {
+  const cacheKey =
+    params.mode === 'initial_breakdown'
+      ? makeTurnOneCacheKey(params.questionContext, params.model)
+      : null;
+
+  if (cacheKey && !params.bypassCache) {
+    const cached = turnOneBreakdownCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU order
+      turnOneBreakdownCache.delete(cacheKey);
+      turnOneBreakdownCache.set(cacheKey, cached);
+      return {
+        mode: 'initial_breakdown',
+        modelUsed: cached.modelUsed,
+        breakdown: cached.breakdown,
+        fromCache: true,
+      };
+    }
+  }
+
   const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
   if (!token) {
     throw new Error('Please sign in to use the UPSC Doubt Solver.');
   }
 
+  const { bypassCache: _bypass, signal, ...payload } = params;
   const res = await fetch('/api/ai/doubt-drawer', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(params),
+    body: JSON.stringify(payload),
+    signal,
   });
 
   if (!res.ok) {
@@ -248,12 +288,125 @@ export async function fetchDoubtDrawerResponse(params: {
     throw new Error(data.error || 'Could not resolve your doubt right now.');
   }
 
-  return (await res.json()) as {
+  const result = (await res.json()) as {
     mode: 'initial_breakdown' | 'followup';
     modelUsed: string;
     breakdown?: StructuredDoubtBreakdown;
     reply?: string;
   };
+
+  if (cacheKey && result.breakdown) {
+    if (turnOneBreakdownCache.size >= MAX_CLIENT_BREAKDOWN_CACHE) {
+      const oldestKey = turnOneBreakdownCache.keys().next().value;
+      if (oldestKey !== undefined) turnOneBreakdownCache.delete(oldestKey);
+    }
+    turnOneBreakdownCache.set(cacheKey, {
+      modelUsed: result.modelUsed || params.model,
+      breakdown: result.breakdown,
+    });
+  }
+
+  return result;
+}
+
+export async function streamDoubtDrawerFollowUp(params: {
+  model: DoubtSolverModelId;
+  turnNumber: number;
+  questionContext: DoubtDrawerQuestionContext;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  userMessage: string;
+  onDelta: (delta: string) => void;
+  signal?: AbortSignal;
+}): Promise<{ reply: string; modelUsed: string }> {
+  const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+  if (!token) {
+    throw new Error('Please sign in to use the UPSC Doubt Solver.');
+  }
+
+  const res = await fetch('/api/ai/doubt-drawer/stream', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      mode: 'followup',
+      model: params.model,
+      turnNumber: params.turnNumber,
+      questionContext: params.questionContext,
+      history: params.history,
+      userMessage: params.userMessage,
+    }),
+    signal: params.signal,
+  });
+
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Could not resolve your follow-up right now.');
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('text/event-stream') || !res.body) {
+    const data = (await res.json().catch(() => ({}))) as { reply?: string; modelUsed?: string; error?: string };
+    if (data.error) throw new Error(data.error);
+    const reply = (data.reply || '').trim();
+    if (!reply) throw new Error('Empty response received. Please retry.');
+    params.onDelta(reply);
+    return { reply, modelUsed: data.modelUsed || params.model };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullReply = '';
+  let modelUsed: string = params.model;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let sepIdx = buffer.indexOf('\n\n');
+    while (sepIdx !== -1) {
+      const rawEvent = buffer.slice(0, sepIdx);
+      buffer = buffer.slice(sepIdx + 2);
+      sepIdx = buffer.indexOf('\n\n');
+
+      const dataLines = rawEvent
+        .split('\n')
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trim());
+      if (dataLines.length === 0) continue;
+
+      try {
+        const parsed = JSON.parse(dataLines.join('\n')) as {
+          delta?: string;
+          done?: boolean;
+          modelUsed?: string;
+          error?: string;
+        };
+        if (parsed.error) {
+          throw new Error(parsed.error);
+        }
+        if (parsed.delta) {
+          fullReply += parsed.delta;
+          params.onDelta(parsed.delta);
+        }
+        if (parsed.modelUsed) {
+          modelUsed = parsed.modelUsed;
+        }
+      } catch (err) {
+        if (err instanceof SyntaxError) continue;
+        throw err;
+      }
+    }
+  }
+
+  const trimmed = fullReply.trim();
+  if (!trimmed) {
+    throw new Error('Empty response received. Please retry.');
+  }
+  return { reply: trimmed, modelUsed };
 }
 
 /**

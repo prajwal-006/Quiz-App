@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scorevault-shell-v2';
+const CACHE_NAME = 'scorevault-shell-v4';
 const APP_SHELL_URLS = [
   '/manifest.json',
   '/icon.svg',
@@ -89,13 +89,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only cache static media/icons/fonts with cache-first; keep JS/CSS network-first
+  // Cache-first for immutable content-hashed Vite bundles (/assets/*) and static media/icons/fonts
+  const isImmutableBundle =
+    url.pathname.startsWith('/assets/') && /-[a-zA-Z0-9_-]{6,}\.(js|css)$/i.test(url.pathname);
   const isMediaAsset =
     /\.(svg|png|jpg|jpeg|webp|woff2?|ico)$/i.test(url.pathname) ||
     request.destination === 'image' ||
     request.destination === 'font';
 
-  if (isMediaAsset) {
+  if (isImmutableBundle || isMediaAsset) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;
@@ -111,7 +113,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Production built bundles under /assets/: network-first with offline cache fallback
+  // Other /assets/* files (non-hashed): network-first with cache fallback
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       fetch(request)
@@ -125,4 +127,94 @@ self.addEventListener('fetch', (event) => {
         .catch(() => caches.match(request))
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// Background Web Push Notifications (Works even when closed, offline, or logged out)
+// ---------------------------------------------------------------------------
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'ScoreVault Update',
+    body: 'New UPSC mock test update is ready.',
+    url: '/',
+    tag: 'scorevault-alert',
+    priority: 'normal',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        payload = {
+          title:
+            typeof parsed.title === 'string' && parsed.title.trim()
+              ? parsed.title.trim().slice(0, 100)
+              : payload.title,
+          body:
+            typeof parsed.body === 'string' && parsed.body.trim()
+              ? parsed.body.trim().slice(0, 320)
+              : payload.body,
+          url:
+            typeof parsed.url === 'string' &&
+            parsed.url.startsWith('/') &&
+            !parsed.url.startsWith('//')
+              ? parsed.url.slice(0, 200)
+              : '/',
+          tag:
+            typeof parsed.tag === 'string' && parsed.tag.trim()
+              ? parsed.tag.trim().slice(0, 64)
+              : payload.tag,
+          priority: parsed.priority === 'urgent' ? 'urgent' : 'normal',
+        };
+      }
+    } catch {
+      const text = event.data.text();
+      if (text && text.trim()) {
+        payload.body = text.trim().slice(0, 320);
+      }
+    }
+  }
+
+  const options = {
+    body: payload.body,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: payload.tag,
+    renotify: true,
+    requireInteraction: payload.priority === 'urgent',
+    vibrate: payload.priority === 'urgent' ? [200, 100, 200, 100, 200] : [140, 70, 140],
+    data: {
+      url: payload.url,
+    },
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+
+  const rawUrl =
+    event.notification.data && typeof event.notification.data.url === 'string'
+      ? event.notification.data.url
+      : '/';
+  const safePath = rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? rawUrl : '/';
+  const targetUrl = new URL(safePath, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          if ('navigate' in client && safePath !== '/') {
+            client.navigate(targetUrl).catch(() => undefined);
+          }
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
 });

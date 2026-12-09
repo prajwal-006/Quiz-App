@@ -56,16 +56,26 @@ export const DEFAULT_CHATBOT_FAQS: ChatbotFaqItem[] = [
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteTitle: 'ScoreVault',
   domain: 'scorevault.in',
-  heroHeadline: 'Master UPSC with Precision',
+  heroKicker: 'Guided Coaching for All Competitive Exams',
+  heroHeadline: 'Prepare with Purpose. Rise with Clarity.',
   heroSubtitle:
-    'Dedicated UPSC CSE, CAPF (AC), and CDS Full-Length Mocks, Sectional Drills & Previous Year Papers with real CBT exam analytics.',
+    'Structured coaching, disciplined practice, and clear exam paths — built to take you from foundation to selection.',
+  heroCtaLabel: 'Explore Exams',
+  heroCtaNote: 'Step inside to browse exams, sections, and tests',
+  footerDisclaimer:
+    'Independent UPSC CBT exam preparation & mock test platform. Not affiliated with UPSC or any government body.',
   announcementText:
     'UPSC CSE, CAPF (AC) & CDS 2026 Mock Series is live — Try Free Prelims Mocks now.',
   showAnnouncement: false,
   freeTrialLimit: 2,
   maintenanceMode: false,
+  dailyQuizEnabled: true,
   dailyQuizTestId: 'test_cse_sec_polity',
   dailyQuizTitle: 'Daily UPSC Prelims Capsule',
+  calendarEnabled: true,
+  leaderboardEnabled: true,
+  passesEnabled: true,
+  doubtSolverEnabled: true,
   chatbotEnabled: true,
   chatbotWelcome: '',
   supportPhone: '+91 98765 43210',

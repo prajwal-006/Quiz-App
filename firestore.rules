@@ -31,7 +31,15 @@ service cloud.firestore {
     function isNotDisposableEmail() {
       return !('email' in request.auth.token) ||
         !(request.auth.token.email is string) ||
-        !request.auth.token.email.lower().matches('.*@(mailinator\\.com|tempmail\\.com|temp-mail\\.org|10minutemail\\.com|guerrillamail\\.com|guerrillamailblock\\.com|sharklasers\\.com|yopmail\\.com|yopmail\\.fr|yopmail\\.net|throwawaymail\\.com|getnada\\.com|trashmail\\.com|fakeinbox\\.com|maildrop\\.cc|dispostable\\.com|burnermail\\.io|moakt\\.com|minuteinbox\\.com|mohmal\\.com)$');
+        request.auth.token.email.lower().split('@').size() != 2 ||
+        !(request.auth.token.email.lower().split('@')[1] in [
+          'mailinator.com', 'tempmail.com', 'temp-mail.org', '10minutemail.com',
+          'guerrillamail.com', 'guerrillamailblock.com', 'sharklasers.com',
+          'yopmail.com', 'yopmail.fr', 'yopmail.net', 'throwawaymail.com',
+          'getnada.com', 'trashmail.com', 'fakeinbox.com', 'maildrop.cc',
+          'dispostable.com', 'burnermail.io', 'moakt.com', 'minuteinbox.com',
+          'mohmal.com'
+        ]);
     }
 
     function callerEmail() {
@@ -196,9 +204,11 @@ service cloud.firestore {
           'showAnnouncement', 'freeTrialLimit', 'maintenanceMode', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'siteTitle', 'domain', 'heroHeadline', 'heroSubtitle', 'announcementText',
+          'siteTitle', 'domain', 'heroKicker', 'heroHeadline', 'heroSubtitle',
+          'heroCtaLabel', 'heroCtaNote', 'footerDisclaimer', 'announcementText',
           'showAnnouncement', 'freeTrialLimit', 'maintenanceMode',
           'dailyQuizEnabled', 'dailyQuizTestId', 'dailyQuizTitle', 'dailyQuizSubtitle',
+          'calendarEnabled', 'leaderboardEnabled', 'passesEnabled', 'doubtSolverEnabled',
           'chatbotEnabled', 'chatbotWelcome', 'supportPhone', 'supportEmail', 'supportHours', 'chatbotFaqs',
           'referralEnabled', 'referralReferrerRewardInr', 'referralFriendRewardInr', 'referralShareMessage',
           'gamificationEnabled', 'trackMoverStyle', 'trackTitle',
@@ -211,8 +221,12 @@ service cloud.firestore {
         ]) &&
         data.siteTitle is string && data.siteTitle.size() >= 2 && data.siteTitle.size() <= 60 &&
         (!('domain' in data) || (data.domain is string && data.domain.size() <= 100)) &&
+        (!('heroKicker' in data) || (data.heroKicker is string && data.heroKicker.size() <= 100)) &&
         data.heroHeadline is string && data.heroHeadline.size() >= 5 && data.heroHeadline.size() <= 160 &&
         data.heroSubtitle is string && data.heroSubtitle.size() >= 10 && data.heroSubtitle.size() <= 400 &&
+        (!('heroCtaLabel' in data) || (data.heroCtaLabel is string && data.heroCtaLabel.size() <= 48)) &&
+        (!('heroCtaNote' in data) || (data.heroCtaNote is string && data.heroCtaNote.size() <= 140)) &&
+        (!('footerDisclaimer' in data) || (data.footerDisclaimer is string && data.footerDisclaimer.size() <= 300)) &&
         data.announcementText is string && data.announcementText.size() <= 240 &&
         data.showAnnouncement is bool &&
         data.freeTrialLimit is int && data.freeTrialLimit >= 0 && data.freeTrialLimit <= 50 &&
@@ -221,6 +235,10 @@ service cloud.firestore {
         (!('dailyQuizTestId' in data) || (data.dailyQuizTestId is string && data.dailyQuizTestId.size() <= 128)) &&
         (!('dailyQuizTitle' in data) || (data.dailyQuizTitle is string && data.dailyQuizTitle.size() <= 120)) &&
         (!('dailyQuizSubtitle' in data) || (data.dailyQuizSubtitle is string && data.dailyQuizSubtitle.size() <= 180)) &&
+        (!('calendarEnabled' in data) || data.calendarEnabled is bool) &&
+        (!('leaderboardEnabled' in data) || data.leaderboardEnabled is bool) &&
+        (!('passesEnabled' in data) || data.passesEnabled is bool) &&
+        (!('doubtSolverEnabled' in data) || data.doubtSolverEnabled is bool) &&
         (!('chatbotEnabled' in data) || data.chatbotEnabled is bool) &&
         (!('chatbotWelcome' in data) || (data.chatbotWelcome is string && data.chatbotWelcome.size() <= 300)) &&
         (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 40)) &&
@@ -251,16 +269,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidHighlights(list) {
-      return list is list &&
-        list.size() <= 8 &&
-        (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 160));
+    function isValidHighlights(items) {
+      return items is list &&
+        items.size() <= 8 &&
+        (items.size() == 0 || (items[0] is string && items[0].size() >= 1 && items[0].size() <= 160));
     }
 
-    function isValidAllowedCategories(list) {
-      return list is list &&
-        list.size() <= 8 &&
-        list.hasOnly(['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']);
+    function isValidAllowedCategories(items) {
+      return items is list &&
+        items.size() <= 8 &&
+        (items.size() == 0 || items.hasOnly(['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']));
     }
 
     function isValidPassPlan(data, planId) {
@@ -441,7 +459,7 @@ service cloud.firestore {
         (!('authMethod' in data) || data.authMethod in ['google', 'phone', 'email']) &&
         (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
         (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
-        (!('targetExam' in data) || data.targetExam in ['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']) &&
+        (!('targetExam' in data) || data.targetExam == '' || data.targetExam == null || data.targetExam in ['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']) &&
         (!('qualification' in data) || (data.qualification is string && data.qualification.size() <= 80)) &&
         (!('registrationCompleted' in data) || data.registrationCompleted is bool) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
@@ -587,11 +605,12 @@ service cloud.firestore {
         data.level is int && data.level >= 0 && data.level <= 3 &&
         data.parentEmail is string && (data.parentEmail == '' || isValidEmailId(data.parentEmail)) &&
         data.ancestorPath is list && data.ancestorPath.size() <= 10 &&
-        data.permissions is list && data.permissions.size() <= 13 &&
+        data.permissions is list && data.permissions.size() <= 15 &&
         data.permissions.hasOnly([
-          'view_overview', 'manage_curriculum', 'manage_questions', 'manage_plans',
-          'manage_coupons', 'manage_referrals', 'manage_users', 'manage_banners',
-          'manage_chatbot', 'manage_appearance', 'manage_gamification', 'manage_team'
+          'view_overview', 'manage_curriculum', 'manage_questions', 'manage_calendar',
+          'manage_plans', 'manage_coupons', 'manage_referrals', 'manage_users',
+          'manage_banners', 'manage_push', 'manage_chatbot', 'manage_appearance',
+          'manage_gamification', 'manage_team'
         ]) &&
         data.isActive is bool &&
         data.createdBy is string && isValidEmailId(data.createdBy) &&
@@ -619,9 +638,10 @@ service cloud.firestore {
         data.ancestorPath is list && data.ancestorPath.size() <= 10 &&
         data.action is string && data.action.size() >= 2 && data.action.size() <= 64 &&
         data.category in [
-          'view_overview', 'manage_curriculum', 'manage_questions', 'manage_plans',
-          'manage_coupons', 'manage_referrals', 'manage_users', 'manage_banners',
-          'manage_chatbot', 'manage_appearance', 'manage_gamification', 'manage_team', 'system'
+          'view_overview', 'manage_curriculum', 'manage_questions', 'manage_calendar',
+          'manage_plans', 'manage_coupons', 'manage_referrals', 'manage_users',
+          'manage_banners', 'manage_push', 'manage_chatbot', 'manage_appearance',
+          'manage_gamification', 'manage_team', 'system'
         ] &&
         data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160 &&
         data.details is string && data.details.size() <= 500 &&
@@ -829,6 +849,95 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidPushSubscription(data, subId) {
+      return data.keys().hasAll([
+          'id', 'endpoint', 'p256dh', 'auth', 'userId', 'userEmail',
+          'deviceType', 'platformLabel', 'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'endpoint', 'p256dh', 'auth', 'userId', 'userEmail',
+          'deviceType', 'platformLabel', 'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == subId && data.id.size() >= 8 && isValidId(data.id) &&
+        data.endpoint is string && data.endpoint.size() >= 12 && data.endpoint.size() <= 1200 &&
+        data.endpoint.matches('^https://.*') &&
+        data.p256dh is string && data.p256dh.size() >= 16 && data.p256dh.size() <= 256 &&
+        data.auth is string && data.auth.size() >= 8 && data.auth.size() <= 128 &&
+        data.userId is string && data.userId.size() <= 128 &&
+        (data.userId == '' || (isVerifiedSignedIn() && data.userId == request.auth.uid)) &&
+        data.userEmail is string && data.userEmail.size() <= 200 &&
+        (data.userEmail == '' || isVerifiedSignedIn()) &&
+        data.deviceType in ['mobile', 'desktop', 'tablet', 'unknown'] &&
+        data.platformLabel is string && data.platformLabel.size() <= 80 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPushNotification(data, notifId) {
+      return data.keys().hasAll([
+          'id', 'title', 'body', 'actionUrl', 'audience', 'priority',
+          'ttlSeconds', 'sentByUid', 'sentByEmail', 'totalTargets',
+          'deliveredCount', 'failedCount', 'isActive', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'body', 'actionUrl', 'actionLabel', 'examCategory', 'audience', 'priority',
+          'ttlSeconds', 'sentByUid', 'sentByEmail', 'totalTargets',
+          'deliveredCount', 'failedCount', 'isActive', 'createdAt'
+        ]) &&
+        data.id is string && data.id == notifId && isValidId(data.id) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+        data.body is string && data.body.size() >= 2 && data.body.size() <= 320 &&
+        data.actionUrl is string && data.actionUrl.size() >= 1 && data.actionUrl.size() <= 200 &&
+        data.actionUrl.matches('^/.*') &&
+        (!('actionLabel' in data) || (data.actionLabel is string && data.actionLabel.size() <= 40)) &&
+        (!('examCategory' in data) || data.examCategory in ['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']) &&
+        data.audience in ['all', 'signed_in', 'mobile_only'] &&
+        data.priority in ['normal', 'urgent'] &&
+        data.ttlSeconds is int && data.ttlSeconds >= 3600 && data.ttlSeconds <= 259200 &&
+        data.sentByUid is string && data.sentByUid.size() >= 1 && data.sentByUid.size() <= 128 &&
+        data.sentByEmail is string && data.sentByEmail.size() >= 3 && data.sentByEmail.size() <= 200 &&
+        data.totalTargets is int && data.totalTargets >= 0 && data.totalTargets <= 100000 &&
+        data.deliveredCount is int && data.deliveredCount >= 0 && data.deliveredCount <= 100000 &&
+        data.failedCount is int && data.failedCount >= 0 && data.failedCount <= 100000 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidScheduledTest(data, scheduleId) {
+      return data.keys().hasAll([
+          'id', 'testId', 'testTitle', 'examLabel', 'description',
+          'scheduledStartIso', 'durationMinutes', 'reminderMinutes',
+          'audience', 'invitedCount', 'googleCalendarEventId', 'googleCalendarLink',
+          'isActive', 'createdByUid', 'createdByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'testId', 'testTitle', 'examLabel', 'examCategory', 'description',
+          'scheduledStartIso', 'durationMinutes', 'reminderMinutes',
+          'audience', 'invitedCount', 'googleCalendarEventId', 'googleCalendarLink',
+          'isActive', 'createdByUid', 'createdByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == scheduleId && isValidId(data.id) &&
+        data.testId is string && (data.testId == '' || isValidId(data.testId)) &&
+        data.testTitle is string && data.testTitle.size() >= 2 && data.testTitle.size() <= 140 &&
+        data.examLabel is string && data.examLabel.size() >= 1 && data.examLabel.size() <= 80 &&
+        (!('examCategory' in data) || data.examCategory in ['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']) &&
+        data.description is string && data.description.size() <= 400 &&
+        data.scheduledStartIso is string && data.scheduledStartIso.size() >= 10 && data.scheduledStartIso.size() <= 40 &&
+        data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 360 &&
+        data.reminderMinutes is int && data.reminderMinutes >= 5 && data.reminderMinutes <= 10080 &&
+        data.audience in ['all', 'pass_holders', 'selected'] &&
+        data.invitedCount is int && data.invitedCount >= 0 && data.invitedCount <= 10000 &&
+        data.googleCalendarEventId is string && data.googleCalendarEventId.size() <= 200 &&
+        data.googleCalendarLink is string && data.googleCalendarLink.size() <= 500 &&
+        (data.googleCalendarLink == '' || data.googleCalendarLink.matches('^https://.*')) &&
+        data.isActive is bool &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection: /site_settings/{settingId}
     // =========================================================================
@@ -1033,7 +1142,7 @@ service cloud.firestore {
       allow get: if isVerifiedSignedIn() && isValidId(userId) && (
         request.auth.uid == userId || hasAdminPerm('manage_users') || hasAdminPerm('view_overview')
       );
-      allow list: if hasAdminPerm('manage_users') || hasAdminPerm('view_overview');
+      allow list: if hasAdminPerm('manage_users') || hasAdminPerm('view_overview') || hasAdminPerm('manage_calendar') || hasAdminPerm('manage_push');
 
       allow create: if isVerifiedSignedIn() &&
         isNotDisposableEmail() &&
@@ -1044,7 +1153,7 @@ service cloud.firestore {
           (
             request.auth.uid == userId &&
             (
-              (isVerifiedEmail() && incoming().email == request.auth.token.email) ||
+              (isVerifiedEmail() && incoming().email.lower() == request.auth.token.email.lower()) ||
               (isVerifiedPhone() && 'phone' in incoming() && incoming().phone == request.auth.token.phone_number && incoming().email == '')
             ) &&
             incoming().activePassPlanId == '' &&
@@ -1065,13 +1174,13 @@ service cloud.firestore {
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time && (
           // Action 1: Sync Display Profile, complete coaching-institute registration, or assign own referralCode
           (
             request.auth.uid == userId &&
             (
-              incoming().email == existing().email ||
+              incoming().email.lower() == existing().email.lower() ||
               (isVerifiedPhone() && existing().email == '')
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1242,7 +1351,7 @@ service cloud.firestore {
         existing().userId == request.auth.uid || hasAdminPerm('manage_users') || hasAdminPerm('view_overview')
       );
       allow list: if isVerifiedSignedIn() && (
-        existing().userId == request.auth.uid || hasAdminPerm('manage_users') || hasAdminPerm('view_overview')
+        existing().userId == request.auth.uid || hasAdminPerm('manage_users') || hasAdminPerm('view_overview') || hasAdminPerm('manage_calendar') || hasAdminPerm('manage_push')
       );
 
       allow create: if isVerifiedSignedIn() &&
@@ -1738,6 +1847,116 @@ service cloud.firestore {
         hasAdminPerm('manage_questions') ||
         hasAdminPerm('manage_users')
       );
+    }
+
+    // =========================================================================
+    // Collection: /push_subscriptions/{subId} (Web Push Devices — Guests & Learners)
+    // =========================================================================
+    match /push_subscriptions/{subId} {
+      // Only authorized notification or calendar admins can read/list device endpoints (zero PII leakage)
+      allow get, list: if isVerifiedSignedIn() && (
+        hasAdminPerm('manage_push') || hasAdminPerm('manage_banners') || hasAdminPerm('manage_calendar')
+      );
+
+      // Guests (not logged in) and signed-in learners can register their own device push endpoint
+      allow create: if isValidId(subId) &&
+        isValidPushSubscription(incoming(), subId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Device holder (possessing exact endpoint URL) or admin can update/deactivate subscription
+      allow update: if isValidId(subId) &&
+        isValidPushSubscription(incoming(), subId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          incoming().endpoint == existing().endpoint ||
+          (isVerifiedSignedIn() && (
+            hasAdminPerm('manage_push') || hasAdminPerm('manage_banners') || hasAdminPerm('manage_calendar')
+          ))
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(subId) && (
+        hasAdminPerm('manage_push') ||
+        hasAdminPerm('manage_banners') ||
+        hasAdminPerm('manage_calendar') ||
+        (existing().userId != '' && existing().userId == request.auth.uid)
+      );
+    }
+
+    // =========================================================================
+    // Collection: /push_notifications/{notifId} (Admin Push Broadcasts & Website Inbox)
+    // =========================================================================
+    match /push_notifications/{notifId} {
+      // Active notifications are readable by everyone (including guests not logged in)
+      allow get: if isValidId(notifId) && (
+        existing().isActive == true ||
+        (isVerifiedSignedIn() && (
+          hasAdminPerm('manage_push') || hasAdminPerm('manage_banners') || hasAdminPerm('manage_calendar')
+        ))
+      );
+      allow list: if existing().isActive == true ||
+        (isVerifiedSignedIn() && (
+          hasAdminPerm('manage_push') || hasAdminPerm('manage_banners') || hasAdminPerm('manage_calendar')
+        ));
+
+      allow create: if isVerifiedSignedIn() &&
+        (hasAdminPerm('manage_push') || hasAdminPerm('manage_banners') || hasAdminPerm('manage_calendar')) &&
+        isValidId(notifId) &&
+        isValidPushNotification(incoming(), notifId) &&
+        incoming().sentByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if isVerifiedSignedIn() &&
+        (hasAdminPerm('manage_push') || hasAdminPerm('manage_banners')) &&
+        isValidId(notifId) &&
+        isValidPushNotification(incoming(), notifId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isVerifiedSignedIn() &&
+        isValidId(notifId) &&
+        (hasAdminPerm('manage_push') || hasAdminPerm('manage_banners'));
+    }
+
+    // =========================================================================
+    // Collection: /scheduled_tests/{scheduleId} (Owner & Permitted Admins Calendar)
+    // =========================================================================
+    match /scheduled_tests/{scheduleId} {
+      allow get: if isValidId(scheduleId) && (
+        existing().isActive == true ||
+        (isVerifiedSignedIn() && hasAdminPerm('manage_calendar'))
+      );
+      allow list: if existing().isActive == true ||
+        (isVerifiedSignedIn() && hasAdminPerm('manage_calendar'));
+
+      allow create: if isVerifiedSignedIn() &&
+        hasAdminPerm('manage_calendar') &&
+        isValidId(scheduleId) &&
+        isValidScheduledTest(incoming(), scheduleId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn() &&
+        hasAdminPerm('manage_calendar') &&
+        isValidId(scheduleId) &&
+        isValidScheduledTest(incoming(), scheduleId) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdByEmail == existing().createdByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'testId', 'testTitle', 'examLabel', 'examCategory', 'description',
+          'scheduledStartIso', 'durationMinutes', 'reminderMinutes',
+          'audience', 'invitedCount', 'googleCalendarEventId', 'googleCalendarLink',
+          'isActive', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedSignedIn() &&
+        hasAdminPerm('manage_calendar') &&
+        isValidId(scheduleId);
     }
   }
 }

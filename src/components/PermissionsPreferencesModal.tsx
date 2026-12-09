@@ -16,12 +16,15 @@ import {
   getAllSavedPermissionChoices,
   queryAllPermissionStates,
   requestMicrophonePermission,
-  requestNotificationPermission,
   savePermissionChoice,
   type DevicePermissionKey,
   type PermissionRuntimeState,
   type SavedPermissionChoice,
 } from '../lib/permissionsManager';
+import {
+  subscribeDeviceToWebPush,
+  unsubscribeDeviceFromWebPush,
+} from '../lib/pushNotificationService';
 
 interface PermissionsPreferencesModalProps {
   open: boolean;
@@ -117,14 +120,18 @@ export function PermissionsPreferencesModal({
           );
         }
       } else if (key === 'notifications') {
-        const res = await requestNotificationPermission(userId);
-        setStates((prev) => ({ ...prev, notifications: res }));
+        const pushRes = await subscribeDeviceToWebPush({ userId });
+        const nextStates = await queryAllPermissionStates();
+        setStates(nextStates);
         setSavedChoices(getAllSavedPermissionChoices(userId));
-        if (res === 'granted') {
-          setHelperMsg('Study reminders enabled and remembered for future visits.');
-        } else if (res === 'denied') {
+        if (pushRes.ok) {
           setHelperMsg(
-            'Notifications are blocked in browser settings. Click the lock icon in your address bar to re-enable them.'
+            'Phone & browser alerts enabled and remembered! You will receive updates even when logged out or offline.'
+          );
+        } else {
+          setHelperMsg(
+            pushRes.reason ||
+              'Notifications are blocked in browser settings. Click the lock icon in your address bar to re-enable them.'
           );
         }
       }
@@ -136,6 +143,9 @@ export function PermissionsPreferencesModal({
   const handleSaveChoice = (key: DevicePermissionKey, choice: SavedPermissionChoice) => {
     savePermissionChoice(key, choice, userId);
     setSavedChoices(getAllSavedPermissionChoices(userId));
+    if (key === 'notifications' && choice === 'declined') {
+      void unsubscribeDeviceFromWebPush(userId);
+    }
     if (choice === 'declined') {
       setHelperMsg('Preference saved — ScoreVault will not ask for this permission again.');
     } else if (choice === 'ask_when_needed') {

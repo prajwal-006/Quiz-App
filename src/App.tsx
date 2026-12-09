@@ -1,20 +1,25 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
-import { AuthModal } from './components/AuthModal';
-import { BroadcastBannerRenderer } from './components/BroadcastBannerRenderer';
+import type { AdminTabId } from './components/AdminControlPanel';
 import { EdTechSidebar } from './components/EdTechSidebar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { ExamSubmissionPayload } from './components/ExamRunner';
 import { HomePage } from './components/HomePage';
 import { Navbar } from './components/Navbar';
-import { PermissionsPreferencesModal } from './components/PermissionsPreferencesModal';
-import { PreTestModal } from './components/PreTestModal';
-import { PWAInstallBanner } from './components/PWAInstallBanner';
+import { QuickSubExamSearch } from './components/QuickSubExamSearch';
+import type { ExplorerScreenView } from './components/UpscExplorerFlow';
 import { DEFAULT_SITE_SETTINGS } from './data/seedPlatform';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { auth } from './lib/firebase';
+import { subscribeToScheduledTests } from './lib/googleCalendarService';
 import { lazyWithRetry } from './lib/lazyWithRetry';
+import {
+  getNotificationsLastReadMs,
+  subscribeToPublicNotifications,
+  syncExistingPushSubscriptionIdentity,
+} from './lib/pushNotificationService';
+import type { SubExamSearchEntry } from './lib/subExamSearch';
 import {
   buildEmptyAdminContext,
   ensureRootHierarchyDoc,
@@ -81,6 +86,7 @@ import {
   type UserPreferences,
 } from './lib/userPreferences';
 import {
+  canViewNotificationForPaidExams,
   EXAM_CATEGORY_LABELS,
   hasActivePass,
   hasPassAccessForExam,
@@ -101,8 +107,10 @@ import {
   type MockTest,
   type PassPlan,
   type PassPurchase,
+  type PushNotificationRecord,
   type ReferralRecord,
   type SanitizedQuestion,
+  type ScheduledTestEvent,
   type SiteSettings,
   type Subject,
   type TestAttempt,
@@ -123,9 +131,6 @@ const AiDoubtSolverPage = lazyWithRetry(() =>
 const AttemptHistoryPage = lazyWithRetry(() =>
   import('./components/AttemptHistoryPage').then((m) => ({ default: m.AttemptHistoryPage }))
 );
-const CommandSearchModal = lazyWithRetry(() =>
-  import('./components/CommandSearchModal').then((m) => ({ default: m.CommandSearchModal }))
-);
 const ExamDashboard = lazyWithRetry(() =>
   import('./components/ExamDashboard').then((m) => ({ default: m.ExamDashboard }))
 );
@@ -143,6 +148,9 @@ const LeaderboardPage = lazyWithRetry(() =>
 );
 const LegalCompliancePage = lazyWithRetry(() =>
   import('./components/LegalCompliancePage').then((m) => ({ default: m.LegalCompliancePage }))
+);
+const NotificationsPage = lazyWithRetry(() =>
+  import('./components/NotificationsPage').then((m) => ({ default: m.NotificationsPage }))
 );
 const PassesPage = lazyWithRetry(() =>
   import('./components/PassesPage').then((m) => ({ default: m.PassesPage }))
@@ -169,6 +177,25 @@ const StudyPlannerPage = lazyWithRetry(() =>
 );
 const SupportChatbot = lazyWithRetry(() =>
   import('./components/SupportChatbot').then((m) => ({ default: m.SupportChatbot }))
+);
+const AuthModal = lazyWithRetry(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const BroadcastBannerRenderer = lazyWithRetry(() =>
+  import('./components/BroadcastBannerRenderer').then((m) => ({
+    default: m.BroadcastBannerRenderer,
+  }))
+);
+const PermissionsPreferencesModal = lazyWithRetry(() =>
+  import('./components/PermissionsPreferencesModal').then((m) => ({
+    default: m.PermissionsPreferencesModal,
+  }))
+);
+const PreTestModal = lazyWithRetry(() =>
+  import('./components/PreTestModal').then((m) => ({ default: m.PreTestModal }))
+);
+const PWAInstallBanner = lazyWithRetry(() =>
+  import('./components/PWAInstallBanner').then((m) => ({ default: m.PWAInstallBanner }))
 );
 
 const FALLBACK_DAILY_SPRINT_QUESTIONS: TestQuestion[] = [
@@ -287,6 +314,7 @@ function parsePathToRoute(pathname: string): AppRoute {
   if (clean === '/refer') return { view: 'refer' };
   if (clean === '/leaderboard') return { view: 'leaderboard' };
   if (clean === '/planner') return { view: 'planner' };
+  if (clean === '/notifications') return { view: 'notifications' };
   if (clean === '/profile') return { view: 'profile' };
   if (clean === '/settings') return { view: 'settings' };
   if (clean.startsWith('/duel/')) {
@@ -336,6 +364,8 @@ function routeToPath(route: AppRoute): string | null {
       return '/leaderboard';
     case 'planner':
       return '/planner';
+    case 'notifications':
+      return '/notifications';
     case 'profile':
       return '/profile';
     case 'settings':
@@ -462,11 +492,20 @@ export default function App() {
   const [seeding, setSeeding] = useState(false);
   const autoSeedAttemptedRef = useRef(false);
 
-  // Sidebar & Modals
+  // Sidebar, Explorer Page State & Modals
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [explorerView, setExplorerView] = useState<ExplorerScreenView>('portal');
+  const [explorerPathIds, setExplorerPathIds] = useState<string[]>([]);
+  const [searchFocusSignal, setSearchFocusSignal] = useState(0);
   const [formulaSheetOpen, setFormulaSheetOpen] = useState(false);
+  const [scheduledTests, setScheduledTests] = useState<ScheduledTestEvent[]>([]);
+  const [publicNotifications, setPublicNotifications] = useState<PushNotificationRecord[]>([]);
+  const [notifLastReadMs, setNotifLastReadMs] = useState<number>(() =>
+    getNotificationsLastReadMs()
+  );
+  const wasSignedInRef = useRef(false);
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTabId | undefined>(undefined);
   const [permissionsModalOpen, setPermissionsModalOpen] = useState(false);
   const [preTestTarget, setPreTestTarget] = useState<MockTest | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
@@ -503,14 +542,94 @@ export default function App() {
     }, 4200);
   }, []);
 
-  const navigate = useCallback((next: AppRoute) => {
-    setRoute(next);
+  const routeHistoryRef = useRef<AppRoute[]>([]);
+
+  const navigate = useCallback((next: AppRoute, options?: { preserveExplorer?: boolean }) => {
+    if (next.view === 'home' && !options?.preserveExplorer) {
+      setExplorerView('portal');
+      setExplorerPathIds([]);
+    }
+    setRoute((prev) => {
+      if (serializeRoute(prev) !== serializeRoute(next) && prev.view !== 'runner' && prev.view !== 'blitz') {
+        routeHistoryRef.current = [...routeHistoryRef.current.slice(-24), prev];
+      }
+      return next;
+    });
     const path = routeToPath(next);
     if (path && typeof window !== 'undefined' && window.location.pathname !== path) {
       window.history.pushState({}, '', path);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  const navigateByPath = useCallback(
+    (targetPath: string) => {
+      const clean = targetPath.split('?')[0].toLowerCase();
+      if (clean === '/passes') navigate({ view: 'passes' });
+      else if (clean === '/revision') navigate({ view: 'revision' });
+      else if (clean === '/planner') navigate({ view: 'planner' });
+      else if (clean === '/leaderboard') navigate({ view: 'leaderboard' });
+      else if (clean === '/notifications') navigate({ view: 'notifications' });
+      else if (clean === '/doubt-solver') navigate({ view: 'doubt_solver' });
+      else if (clean === '/refer') navigate({ view: 'refer' });
+      else if (clean === '/history') navigate({ view: 'history' });
+      else if (clean === '/profile') navigate({ view: 'profile' });
+      else navigate({ view: 'home' });
+    },
+    [navigate]
+  );
+
+  const handleSelectSubExam = useCallback(
+    (entry: SubExamSearchEntry) => {
+      setAdminInitialTab(undefined);
+      const targetPath =
+        entry.ancestorPathIds.length > 0 ? entry.ancestorPathIds : [entry.id];
+      setExplorerView('branch');
+      setExplorerPathIds(targetPath);
+      navigate({ view: 'home' }, { preserveExplorer: true });
+    },
+    [navigate]
+  );
+
+  const handleGoBack = useCallback(() => {
+    if (route.view === 'home' && explorerView !== 'portal') {
+      if (explorerView === 'branch') {
+        if (explorerPathIds.length > 1) {
+          setExplorerPathIds((prev) => prev.slice(0, -1));
+        } else {
+          setExplorerPathIds([]);
+          setExplorerView('exams');
+        }
+      } else {
+        setExplorerView('portal');
+        setExplorerPathIds([]);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    const stack = routeHistoryRef.current;
+    while (stack.length > 0) {
+      const prev = stack.pop();
+      if (!prev) break;
+      if (prev.view === 'runner' || prev.view === 'blitz') continue;
+      if (prev.view === 'analysis' && !latestResult) continue;
+      setRoute(prev);
+      const path = routeToPath(prev);
+      if (path && typeof window !== 'undefined' && window.location.pathname !== path) {
+        window.history.replaceState({}, '', path);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setExplorerView('portal');
+    setExplorerPathIds([]);
+    setRoute({ view: 'home' });
+    if (typeof window !== 'undefined' && window.location.pathname !== '/home') {
+      window.history.replaceState({}, '', '/home');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [latestResult, route.view, explorerView, explorerPathIds.length]);
 
   // Persist lightweight returning-user session snapshot on navigation
   useEffect(() => {
@@ -531,10 +650,31 @@ export default function App() {
     }
   }, [route, user?.uid]);
 
-  // Browser back/forward sync with strict lock against re-entering submitted attempts
+  // Browser back/forward sync with strict lock against re-entering submitted attempts or signed-in pages after sign-out
   useEffect(() => {
+    const signedInOnlyViews = new Set<AppRoute['view']>([
+      'admin',
+      'profile',
+      'settings',
+      'history',
+      'revision',
+      'doubt_solver',
+      'refer',
+      'leaderboard',
+      'planner',
+      'notifications',
+      'analysis',
+    ]);
     const onPopState = () => {
       const next = parsePathToRoute(window.location.pathname);
+      if (!auth.currentUser && signedInOnlyViews.has(next.view)) {
+        routeHistoryRef.current = [];
+        setExplorerView('portal');
+        setExplorerPathIds([]);
+        setRoute({ view: 'home' });
+        window.history.replaceState({}, '', '/home');
+        return;
+      }
       if (next.view === 'analysis' && next.attemptId) {
         const cached = loadSubmittedResultSnapshot(next.attemptId);
         if (cached) {
@@ -585,18 +725,27 @@ export default function App() {
     }
   }, [route, latestResult, showNotice]);
 
-  // Global Ctrl+K / Cmd+K Quick Search Shortcut (disabled inside active exam runner)
+  const isOnFirstPage = route.view === 'home' && explorerView === 'portal';
+  const showTopQuickSearch =
+    !isOnFirstPage &&
+    route.view !== 'runner' &&
+    route.view !== 'blitz' &&
+    route.view !== 'admin' &&
+    route.view !== 'notifications';
+  const canGoBack = route.view !== 'home' || explorerView !== 'portal';
+
+  // Global Ctrl+K / Cmd+K focuses the top-bar Sub-Exam Quick Search from Page 2 onward
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (route.view === 'runner') return;
+      if (!showTopQuickSearch) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSearchOpen((prev) => !prev);
+        setSearchFocusSignal((prev) => prev + 1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [route.view]);
+  }, [showTopQuickSearch]);
 
   // Auth listener (Google Sign-In and Email & Password only)
   useEffect(() => {
@@ -608,8 +757,21 @@ export default function App() {
         setAdminAccess(empty);
         setActiveAdminAuditContext(null);
         setAuthLoading(false);
+        if (wasSignedInRef.current) {
+          wasSignedInRef.current = false;
+          routeHistoryRef.current = [];
+          setMobileSidebarOpen(false);
+          setExplorerView('portal');
+          setExplorerPathIds([]);
+          setRoute({ view: 'home' });
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', '/home');
+          }
+        }
         return;
       }
+
+      wasSignedInRef.current = true;
 
       if (!nextUser.emailVerified) {
         setProfile(null);
@@ -684,8 +846,20 @@ export default function App() {
       adminAccess.permissions.includes('manage_curriculum') ||
       adminAccess.permissions.includes('manage_questions') ||
       adminAccess.permissions.includes('view_overview'));
+  const isOwnerLevel = isAdmin && (adminAccess.isRootOwner || adminAccess.level === 0);
+  const canEditAppearance =
+    isOwnerLevel || (isAdmin && adminAccess.permissions.includes('manage_appearance'));
+  const canEditCalendar =
+    isOwnerLevel || (isAdmin && adminAccess.permissions.includes('manage_calendar'));
+  const openAdminAtTab = useCallback(
+    (tab: AdminTabId) => {
+      setAdminInitialTab(tab);
+      navigate({ view: 'admin' });
+    },
+    [navigate]
+  );
 
-  // Essential First-Page live subscriptions (always active: site settings + Exam Tree)
+  // Essential First-Page live subscriptions (always active: site settings & Exam Tree)
   useEffect(() => {
     const unsubSettings = subscribeToSiteSettings(setSiteSettings);
     const unsubUpscTree = subscribeToUpscTree(canSeeDraftCurriculum, (list) => {
@@ -697,6 +871,22 @@ export default function App() {
       unsubUpscTree();
     };
   }, [canSeeDraftCurriculum]);
+
+  // Scheduled calendar tests — only attach on Home, Planner, or Admin
+  const needScheduledTests =
+    route.view === 'home' || route.view === 'planner' || route.view === 'admin';
+  useEffect(() => {
+    if (!needScheduledTests) return;
+    return subscribeToScheduledTests(false, setScheduledTests);
+  }, [needScheduledTests]);
+
+  // Single live listener for public notifications (shared across top Bell and Sidebar)
+  useEffect(() => {
+    return subscribeToPublicNotifications(
+      (list) => setPublicNotifications(list),
+      () => setPublicNotifications([])
+    );
+  }, []);
 
   // Pass plans & banners — only attach when signed in or viewing passes/checkout/admin
   const needPassPlans =
@@ -718,9 +908,13 @@ export default function App() {
     return subscribeToBroadcastBanners(canSeeInactiveBanners, setBroadcastBanners);
   }, [needBanners, canSeeInactiveBanners]);
 
-  // Legacy catalog & community attempt counts — only attach when signed in or opening exam/search/admin
+  // Legacy catalog & community attempt counts — attach only on exam/planner/history/leaderboard/admin
   const needLegacyCatalog =
-    Boolean(user) || route.view === 'exam' || route.view === 'admin' || searchOpen;
+    route.view === 'exam' ||
+    route.view === 'admin' ||
+    route.view === 'history' ||
+    route.view === 'leaderboard' ||
+    route.view === 'planner';
   useEffect(() => {
     if (!needLegacyCatalog) return;
     const unsubExams = subscribeToExams(canSeeDraftCurriculum, (list) => {
@@ -767,6 +961,15 @@ export default function App() {
       unsubReferrals();
     };
   }, [user]);
+
+  // Silently attach signed-in user identity to any already-granted browser push subscription
+  useEffect(() => {
+    if (!user?.uid) return;
+    void syncExistingPushSubscriptionIdentity({
+      userId: user.uid,
+      userEmail: user.email || '',
+    });
+  }, [user?.uid, user?.email]);
 
   // Permission-scoped Admin subscriptions (avoids unauthorized queries for restricted sub-admins)
   const canReadAdminUsers =
@@ -895,14 +1098,10 @@ export default function App() {
     await handleSeedUpscTree();
   }, [handleSeedUpscTree]);
 
-  // Auto-seed default single UPSC exam (or trim legacy multi-exam seed docs) once when Admin signs in
+  // Auto-seed starter UPSC Exam Tree once if database tree is completely empty
   useEffect(() => {
     if (!isAdmin || !upscLoaded || autoSeedAttemptedRef.current) return;
-    const isEmpty = upscNodes.length === 0;
-    const hasLegacyMultiSeedOnly =
-      !upscNodes.some((n) => n.id === 'exam_upsc') &&
-      upscNodes.some((n) => n.id === 'exam_upsc_capf' || n.id === 'exam_upsc_cds');
-    if (isEmpty || hasLegacyMultiSeedOnly) {
+    if (upscNodes.length === 0) {
       autoSeedAttemptedRef.current = true;
       void handleSeedUpscTree();
     }
@@ -921,15 +1120,23 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     try {
       await signOut(auth);
+      wasSignedInRef.current = false;
       setProfilePromptDismissed(false);
-      if (route.view === 'admin') {
-        navigate({ view: 'home' });
+      setMobileSidebarOpen(false);
+      // Always return signed-out users to Page 1 with zero Back button option
+      routeHistoryRef.current = [];
+      setExplorerView('portal');
+      setExplorerPathIds([]);
+      setRoute({ view: 'home' });
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', '/home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
       showNotice('Signed out.');
     } catch {
       showNotice('Could not sign out.', 'error');
     }
-  }, [navigate, route.view, showNotice]);
+  }, [showNotice]);
 
   // Checkout helpers (course-category scoped)
   const openCheckoutForPlan = useCallback(
@@ -1507,6 +1714,26 @@ export default function App() {
     return published.find((t) => t.isDailyDose || t.isFreeSample) ?? null;
   }, [tests, siteSettings.dailyQuizTestId]);
 
+  const visibleNotifications = useMemo(
+    () =>
+      publicNotifications.filter((notif) =>
+        canViewNotificationForPaidExams(notif, profile, userPasses, isAdmin)
+      ),
+    [publicNotifications, profile, userPasses, isAdmin]
+  );
+
+  const unreadNotificationsCount = useMemo(
+    () =>
+      visibleNotifications.filter((n) => {
+        const createdMs =
+          n.createdAt && typeof n.createdAt.toMillis === 'function'
+            ? n.createdAt.toMillis()
+            : 0;
+        return createdMs > notifLastReadMs;
+      }).length,
+    [visibleNotifications, notifLastReadMs]
+  );
+
   const isMaintenanceBlocked = siteSettings.maintenanceMode && !isAdmin;
 
   return (
@@ -1517,9 +1744,14 @@ export default function App() {
           <Navbar
             siteSettings={siteSettings}
             route={route}
+            canGoBack={canGoBack}
+            onBack={handleGoBack}
             onNavigate={navigate}
+            onNavigatePath={navigateByPath}
             user={user}
             profile={profile}
+            userPasses={userPasses}
+            notifications={visibleNotifications}
             isAdmin={isAdmin}
             adminAccess={isAdmin ? adminAccess : undefined}
             authLoading={authLoading}
@@ -1540,23 +1772,26 @@ export default function App() {
           />
         )}
 
-        {/* Segregated Top Announcement Bar & Urgent User Alert Strip (only after signing in) */}
+        {/* Segregated Top Announcement Bar & Urgent User Alert Strip (only after signing in when banners exist) */}
         {Boolean(user) &&
+          broadcastBanners.length > 0 &&
           route.view !== 'runner' &&
           route.view !== 'admin' &&
           route.view !== 'home' &&
           route.view !== 'exam' &&
           !isMaintenanceBlocked && (
-          <BroadcastBannerRenderer
-            banners={broadcastBanners}
-            isSignedIn={Boolean(user)}
-            hasPass={isAdmin || hasActivePass(profile)}
-            attemptCount={userAttempts.length}
-            variant="bars"
-            onAction={handleBannerCtaAction}
-            onNotify={(msg) => showNotice(msg)}
-          />
-        )}
+            <Suspense fallback={null}>
+              <BroadcastBannerRenderer
+                banners={broadcastBanners}
+                isSignedIn={Boolean(user)}
+                hasPass={isAdmin || hasActivePass(profile)}
+                attemptCount={userAttempts.length}
+                variant="bars"
+                onAction={handleBannerCtaAction}
+                onNotify={(msg) => showNotice(msg)}
+              />
+            </Suspense>
+          )}
 
         {/* Admin-only subtle reminder when Maintenance Mode is enabled */}
         {siteSettings.maintenanceMode && isAdmin && route.view !== 'runner' && (
@@ -1579,6 +1814,8 @@ export default function App() {
               profile={profile}
               userPasses={userPasses}
               exams={exams}
+              unreadNotificationsCount={unreadNotificationsCount}
+              totalNotificationsCount={visibleNotifications.length}
               isAdmin={isAdmin}
               walletBalanceInr={walletBalanceInr}
               collapsed={sidebarCollapsed}
@@ -1589,12 +1826,18 @@ export default function App() {
               onNavigate={navigate}
               onLaunchDailyQuiz={handleLaunchDailySprint}
               onOpenFormulaSheet={() => setFormulaSheetOpen(true)}
-              onOpenSearch={() => setSearchOpen(true)}
               onOpenPermissions={() => setPermissionsModalOpen(true)}
             />
           )}
 
           <div className="flex-1 min-w-0 flex flex-col min-h-[calc(100vh-4rem)]">
+            {showTopQuickSearch && !isMaintenanceBlocked && (
+              <QuickSubExamSearch
+                upscNodes={upscNodes}
+                onSelectSubExam={handleSelectSubExam}
+                focusSignal={searchFocusSignal}
+              />
+            )}
             <div className="flex-1">
           {isMaintenanceBlocked ? (
             <div className="max-w-xl mx-auto px-4 py-20">
@@ -1621,6 +1864,8 @@ export default function App() {
                   siteSettings={siteSettings}
                   upscNodes={upscNodes}
                   legacyTests={tests}
+                  legacyExams={exams}
+                  scheduledTests={scheduledTests}
                   userAttempts={userAttempts}
                   userPasses={userPasses}
                   resumeTarget={resumeTarget}
@@ -1630,8 +1875,18 @@ export default function App() {
                   isAdmin={isAdmin}
                   seeding={seeding}
                   todaySprintCompleted={todaySprintCompleted}
+                  explorerView={explorerView}
+                  explorerPathIds={explorerPathIds}
+                  onExplorerChange={(nextView, nextPathIds) => {
+                    setExplorerView(nextView);
+                    setExplorerPathIds(nextPathIds);
+                  }}
                   onStartUpscTest={handleStartUpscTest}
                   onStartDailySprint={handleLaunchDailySprint}
+                  onOpenTestCalendar={() => navigate({ view: 'planner' })}
+                  onEditHomeSettings={
+                    canEditAppearance ? () => openAdminAtTab('appearance') : undefined
+                  }
                   onResumeDraft={(test, mode) => void handleBeginTest(test, mode)}
                   onDismissResumeTarget={() => {
                     clearInProgressResume(user?.uid);
@@ -1901,6 +2156,29 @@ export default function App() {
                   userPasses={userPasses}
                   userAttempts={userAttempts}
                   isAdmin={isAdmin}
+                  scheduledTests={scheduledTests}
+                  testNodes={upscNodes}
+                  legacyTests={tests}
+                  legacyExams={exams}
+                  doubtSolverEnabled={siteSettings.doubtSolverEnabled !== false}
+                  onEditCalendar={
+                    canEditCalendar ? () => openAdminAtTab('test_calendar') : undefined
+                  }
+                  onStartTestById={(testId) => {
+                    const node = upscNodes.find((n) => n.id === testId && n.nodeType === 'test');
+                    if (node) {
+                      handleStartUpscTest(node);
+                    } else {
+                      const legacy = tests.find((t) => t.id === testId);
+                      if (legacy) {
+                        handleRequestStartTest(legacy);
+                      } else {
+                        showNotice('Open Explore Exams to launch this test.');
+                        navigate({ view: 'home' });
+                      }
+                    }
+                  }}
+                  onNotify={(msg) => showNotice(msg)}
                   onOpenRevision={() => navigate({ view: 'revision' })}
                   onOpenFormulaSheet={() => setFormulaSheetOpen(true)}
                   onOpenDoubtSolver={(initialPrompt) =>
@@ -1909,6 +2187,16 @@ export default function App() {
                   onNavigatePasses={() => navigate({ view: 'passes' })}
                   onSignIn={() => void handleSignIn()}
                   onBrowseExams={() => navigate({ view: 'home' })}
+                />
+              )}
+
+              {route.view === 'notifications' && (
+                <NotificationsPage
+                  userId={user?.uid}
+                  userEmail={user?.email}
+                  notifications={visibleNotifications}
+                  onNavigatePath={navigateByPath}
+                  onNotificationsRead={setNotifLastReadMs}
                 />
               )}
 
@@ -1976,6 +2264,7 @@ export default function App() {
               {route.view === 'admin' && isAdmin && (
                 <AdminControlPanel
                   adminAccess={adminAccess}
+                  initialTab={adminInitialTab}
                   siteSettings={siteSettings}
                   passPlans={passPlans}
                   coupons={coupons}
@@ -2022,8 +2311,8 @@ export default function App() {
                       </span>
                     </p>
                     <p className="leading-relaxed text-slate-500 dark:text-slate-400 max-w-xl">
-                      Independent UPSC CBT exam preparation &amp; mock test platform. Not affiliated
-                      with UPSC or any government body.
+                      {siteSettings.footerDisclaimer?.trim() ||
+                        'Independent UPSC CBT exam preparation & mock test platform. Not affiliated with UPSC or any government body.'}
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       Support &amp; Grievance Desk:{' '}
@@ -2095,22 +2384,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Global Command Search Modal (Ctrl+K) — lazy mounted only when open */}
-        {searchOpen && (
-          <Suspense fallback={null}>
-            <CommandSearchModal
-              isOpen={searchOpen}
-              exams={exams}
-              subjects={subjects}
-              tests={tests}
-              hasPass={isAdmin || hasActivePass(profile)}
-              onClose={() => setSearchOpen(false)}
-              onOpenExam={(examId) => navigate({ view: 'exam', examId })}
-              onStartTest={handleRequestStartTest}
-            />
-          </Suspense>
-        )}
-
         {/* Rapid Quant & Reasoning Formula Reference Sheet — lazy mounted only when open */}
         {formulaSheetOpen && (
           <Suspense fallback={null}>
@@ -2121,52 +2394,62 @@ export default function App() {
           </Suspense>
         )}
 
-        {/* Structured Device Permissions Center */}
-        <PermissionsPreferencesModal
-          open={permissionsModalOpen}
-          voiceInputEnabled={siteSettings.voiceInputEnabled !== false}
-          userId={user?.uid}
-          onClose={() => setPermissionsModalOpen(false)}
-        />
+        {/* Structured Device Permissions Center — lazy mounted only when open */}
+        {permissionsModalOpen && (
+          <Suspense fallback={null}>
+            <PermissionsPreferencesModal
+              open={permissionsModalOpen}
+              voiceInputEnabled={siteSettings.voiceInputEnabled !== false}
+              userId={user?.uid}
+              onClose={() => setPermissionsModalOpen(false)}
+            />
+          </Suspense>
+        )}
 
-        {/* Pre-Test Mode & Paper Hall Selection Modal */}
-        <PreTestModal
-          test={preTestTarget}
-          examName={
-            preTestTarget
-              ? activeUpscBundle?.mockTest.id === preTestTarget.id
-                ? activeUpscBundle.examName
-                : upscNodes.find((n) => n.id === preTestTarget.examId)?.title ||
-                  examsById.get(preTestTarget.examId)?.name ||
-                  'UPSC Exam'
-              : ''
-          }
-          defaultHallStyle={userPrefs.defaultPaperHallMode ? 'paper_prelims' : 'cbt'}
-          onClose={() => setPreTestTarget(null)}
-          onBegin={(t, mode, hallStyle) => void handleBeginTest(t, mode, false, hallStyle)}
-        />
+        {/* Pre-Test Mode & Paper Hall Selection Modal — lazy mounted only when target selected */}
+        {preTestTarget && (
+          <Suspense fallback={null}>
+            <PreTestModal
+              test={preTestTarget}
+              examName={
+                activeUpscBundle?.mockTest.id === preTestTarget.id
+                  ? activeUpscBundle.examName
+                  : upscNodes.find((n) => n.id === preTestTarget.examId)?.title ||
+                    examsById.get(preTestTarget.examId)?.name ||
+                    'UPSC Exam'
+              }
+              defaultHallStyle={userPrefs.defaultPaperHallMode ? 'paper_prelims' : 'cbt'}
+              onClose={() => setPreTestTarget(null)}
+              onBegin={(t, mode, hallStyle) => void handleBeginTest(t, mode, false, hallStyle)}
+            />
+          </Suspense>
+        )}
 
-        {/* Unified Phone OTP + Google Registration & Login Modal */}
-        <AuthModal
-          open={authModalOpen}
-          initialMode={authModalMode}
-          siteTitle={siteSettings.siteTitle || 'ScoreVault'}
-          siteSettings={siteSettings}
-          pendingProfileUser={user}
-          pendingProfile={profile}
-          onClose={() => {
-            if (authModalMode === 'complete_profile') {
-              setProfilePromptDismissed(true);
-            }
-            setAuthModalOpen(false);
-          }}
-          onAuthComplete={(_authedUser, updatedProfile, msg) => {
-            setProfile(updatedProfile);
-            setAuthModalOpen(false);
-            setProfilePromptDismissed(false);
-            if (msg) showNotice(msg);
-          }}
-        />
+        {/* Unified Phone OTP + Google Registration & Login Modal — lazy mounted only when open */}
+        {authModalOpen && (
+          <Suspense fallback={null}>
+            <AuthModal
+              open={authModalOpen}
+              initialMode={authModalMode}
+              siteTitle={siteSettings.siteTitle || 'ScoreVault'}
+              siteSettings={siteSettings}
+              pendingProfileUser={user}
+              pendingProfile={profile}
+              onClose={() => {
+                if (authModalMode === 'complete_profile') {
+                  setProfilePromptDismissed(true);
+                }
+                setAuthModalOpen(false);
+              }}
+              onAuthComplete={(_authedUser, updatedProfile, msg) => {
+                setProfile(updatedProfile);
+                setAuthModalOpen(false);
+                setProfilePromptDismissed(false);
+                if (msg) showNotice(msg);
+              }}
+            />
+          </Suspense>
+        )}
 
         {/* Razorpay / Demo Pass Checkout Modal — lazy mounted only when open */}
         {checkoutOpen && (
@@ -2203,23 +2486,26 @@ export default function App() {
           </Suspense>
         )}
 
-        {/* Segregated New-User Entry Ad Popup & Bottom-Left Floating Offer Card (only after login) */}
+        {/* Segregated New-User Entry Ad Popup & Bottom-Left Floating Offer Card (only after login when banners exist) */}
         {Boolean(user) &&
+          broadcastBanners.length > 0 &&
           route.view !== 'runner' &&
           route.view !== 'admin' &&
           route.view !== 'home' &&
           route.view !== 'exam' &&
           !isMaintenanceBlocked && (
-          <BroadcastBannerRenderer
-            banners={broadcastBanners}
-            isSignedIn={Boolean(user)}
-            hasPass={isAdmin || hasActivePass(profile)}
-            attemptCount={userAttempts.length}
-            variant="overlays"
-            onAction={handleBannerCtaAction}
-            onNotify={(msg) => showNotice(msg)}
-          />
-        )}
+            <Suspense fallback={null}>
+              <BroadcastBannerRenderer
+                banners={broadcastBanners}
+                isSignedIn={Boolean(user)}
+                hasPass={isAdmin || hasActivePass(profile)}
+                attemptCount={userAttempts.length}
+                variant="overlays"
+                onAction={handleBannerCtaAction}
+                onNotify={(msg) => showNotice(msg)}
+              />
+            </Suspense>
+          )}
 
         {/* Floating Support Assistant (shown only after login, lazy loaded & isolated) */}
         {Boolean(user) && route.view !== 'runner' && !(route.view === 'admin' && isAdmin) && (
@@ -2238,21 +2524,25 @@ export default function App() {
           </ErrorBoundary>
         )}
 
-        {/* On-Demand Install Guide (never auto-pops on website entry; opens only when user clicks Install App) */}
-        <PWAInstallBanner
-          visible={false}
-          isIOS={pwaInstall.isIOS}
-          iosGuideOpen={pwaInstall.iosGuideOpen}
-          onInstall={() => {
-            void pwaInstall.promptInstall().then((outcome) => {
-              if (outcome === 'accepted') {
-                showNotice('ScoreVault installed to your home screen!');
-              }
-            });
-          }}
-          onDismiss={pwaInstall.dismissBanner}
-          onCloseIosGuide={() => pwaInstall.setIosGuideOpen(false)}
-        />
+        {/* On-Demand Install Guide (lazy mounted only when iOS guide opens) */}
+        {pwaInstall.iosGuideOpen && (
+          <Suspense fallback={null}>
+            <PWAInstallBanner
+              visible={false}
+              isIOS={pwaInstall.isIOS}
+              iosGuideOpen={pwaInstall.iosGuideOpen}
+              onInstall={() => {
+                void pwaInstall.promptInstall().then((outcome) => {
+                  if (outcome === 'accepted') {
+                    showNotice('ScoreVault installed to your home screen!');
+                  }
+                });
+              }}
+              onDismiss={pwaInstall.dismissBanner}
+              onCloseIosGuide={() => pwaInstall.setIosGuideOpen(false)}
+            />
+          </Suspense>
+        )}
 
         {/* Global Toast Notification */}
         {notice && (

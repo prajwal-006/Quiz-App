@@ -1,17 +1,16 @@
 import { useMemo } from 'react';
 import {
+  Bell,
+  CalendarCheck,
   ChevronLeft,
   ChevronRight,
   Flame,
   Gift,
-  Search,
   Settings,
-  Sparkles,
   Trophy,
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   getActivePassScopes,
   type AppRoute,
@@ -27,6 +26,8 @@ interface EdTechSidebarProps {
   profile: UserProfile | null;
   userPasses: PassPurchase[];
   exams: Exam[];
+  unreadNotificationsCount?: number;
+  totalNotificationsCount?: number;
   isAdmin: boolean;
   walletBalanceInr: number;
   collapsed: boolean;
@@ -37,7 +38,7 @@ interface EdTechSidebarProps {
   onNavigate: (route: AppRoute) => void;
   onLaunchDailyQuiz: () => void;
   onOpenFormulaSheet: () => void;
-  onOpenSearch: () => void;
+  onOpenSearch?: () => void;
   onOpenPermissions?: () => void;
 }
 
@@ -47,18 +48,22 @@ interface SidebarActionItem {
   icon: typeof Trophy;
   active?: boolean;
   metaText?: string;
+  metaTone?: 'emerald' | 'alert' | 'muted';
   onClick: () => void;
 }
 
 /**
- * Clean Left Sidebar:
- * Focused Account & Study shortcuts without clutter.
+ * Symmetrical Left Sidebar:
+ * Study & Tools (including a clean Notifications button opening all anonymous notifications) at top;
+ * Account & Settings anchored at the bottom (Settings always last).
  */
 export function EdTechSidebar({
   siteSettings,
   route,
   profile,
   userPasses,
+  unreadNotificationsCount = 0,
+  totalNotificationsCount = 0,
   isAdmin,
   walletBalanceInr,
   collapsed,
@@ -68,9 +73,10 @@ export function EdTechSidebar({
   onCloseMobile,
   onNavigate,
   onLaunchDailyQuiz,
-  onOpenSearch,
 }: EdTechSidebarProps) {
   const referralEnabled = siteSettings.referralEnabled !== false;
+  const calendarEnabled = siteSettings.calendarEnabled !== false;
+  const leaderboardEnabled = siteSettings.leaderboardEnabled !== false;
 
   const passScopes = useMemo(
     () => getActivePassScopes(profile, userPasses),
@@ -84,8 +90,69 @@ export function EdTechSidebar({
     onCloseMobile();
   };
 
-  // Top primary sidebar navigation
-  const primaryItems: SidebarActionItem[] = [
+  const notifBadgeText =
+    unreadNotificationsCount > 0
+      ? unreadNotificationsCount > 9
+        ? '9+'
+        : String(unreadNotificationsCount)
+      : totalNotificationsCount > 0
+      ? String(totalNotificationsCount)
+      : undefined;
+
+  // Top zone: Study & daily tools in neat symmetrical order
+  const studyItems: SidebarActionItem[] = [];
+  if (hasDailyQuiz) {
+    studyItems.push({
+      id: 'daily',
+      label: 'Daily Quiz',
+      icon: Flame,
+      onClick: () => {
+        onCloseMobile();
+        onLaunchDailyQuiz();
+      },
+    });
+  }
+  if (calendarEnabled) {
+    studyItems.push({
+      id: 'planner',
+      label: 'Test Calendar',
+      icon: CalendarCheck,
+      active: route.view === 'planner',
+      onClick: () => go({ view: 'planner' }),
+    });
+  }
+  studyItems.push({
+    id: 'notifications',
+    label: 'Notifications',
+    icon: Bell,
+    active: route.view === 'notifications',
+    metaText: notifBadgeText,
+    metaTone: unreadNotificationsCount > 0 ? 'alert' : 'muted',
+    onClick: () => go({ view: 'notifications' }),
+  });
+  if (hasCourseAccess && leaderboardEnabled) {
+    studyItems.push({
+      id: 'leaderboard',
+      label: 'Leaderboard',
+      icon: Trophy,
+      active: route.view === 'leaderboard',
+      onClick: () => go({ view: 'leaderboard' }),
+    });
+  }
+  if (referralEnabled) {
+    studyItems.push({
+      id: 'refer',
+      label: 'Refer & Earn',
+      icon: Gift,
+      active: route.view === 'refer',
+      metaText: walletBalanceInr > 0 ? `₹${walletBalanceInr}` : undefined,
+      metaTone: 'emerald',
+      onClick: () => go({ view: 'refer' }),
+    });
+  }
+
+  // Bottom zone: Account & preferences — Settings is strictly last
+  const accountItems: SidebarActionItem[] = [
     {
       id: 'profile',
       label: 'My Profile',
@@ -100,106 +167,82 @@ export function EdTechSidebar({
       active: route.view === 'settings',
       onClick: () => go({ view: 'settings' }),
     },
-    {
-      id: 'search',
-      label: 'Quick Search',
-      icon: Search,
-      onClick: () => {
-        onCloseMobile();
-        onOpenSearch();
-      },
-    },
-    ...(hasDailyQuiz
-      ? [
-          {
-            id: 'daily',
-            label: 'Daily Quiz',
-            icon: Flame,
-            onClick: () => {
-              onCloseMobile();
-              onLaunchDailyQuiz();
-            },
-          },
-        ]
-      : []),
-    ...(referralEnabled
-      ? [
-          {
-            id: 'refer',
-            label: 'Refer & Earn',
-            icon: Gift,
-            active: route.view === 'refer',
-            metaText: walletBalanceInr > 0 ? `₹${walletBalanceInr}` : undefined,
-            onClick: () => go({ view: 'refer' }),
-          },
-        ]
-      : []),
-    ...(hasCourseAccess
-      ? [
-          {
-            id: 'planner',
-            label: 'AI Study Coach',
-            icon: Sparkles,
-            active: route.view === 'planner',
-            onClick: () => go({ view: 'planner' }),
-          },
-          {
-            id: 'leaderboard',
-            label: 'Leaderboard',
-            icon: Trophy,
-            active: route.view === 'leaderboard',
-            onClick: () => go({ view: 'leaderboard' }),
-          },
-        ]
-      : []),
   ];
 
-  const renderPrimaryList = (compact: boolean) => (
-    <div className="space-y-1">
-      {!compact && (
-        <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-          Account &amp; Tools
-        </p>
-      )}
-      {primaryItems.map((item) => {
-        const Icon = item.icon;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={item.onClick}
-            title={compact ? item.label : undefined}
-            className={`w-full flex items-center ${
-              compact ? 'justify-center px-2' : 'justify-between px-3'
-            } py-2.5 rounded-xl text-[13px] font-semibold transition-colors cursor-pointer group ${
+  const renderActionButton = (item: SidebarActionItem, compact: boolean) => {
+    const Icon = item.icon;
+    const isUnreadAlert = item.metaTone === 'alert';
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={item.onClick}
+        title={compact ? item.label : undefined}
+        className={`relative h-10 flex items-center rounded-xl text-[13px] font-semibold transition-colors cursor-pointer group ${
+          compact ? 'w-10 mx-auto justify-center px-0' : 'w-full justify-between px-3'
+        } ${
+          item.active
+            ? 'bg-[#FACC15] text-[#0F172A] font-bold shadow-xs'
+            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-950 dark:hover:text-white'
+        }`}
+      >
+        <span className="inline-flex items-center gap-3 min-w-0">
+          <Icon
+            className={`w-[18px] h-[18px] shrink-0 ${
               item.active
-                ? 'bg-[#FACC15] text-[#0F172A] font-bold'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-950 dark:hover:text-white'
+                ? 'text-[#0F172A]'
+                : 'text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-[#FACC15]'
+            }`}
+          />
+          {!compact && <span className="truncate whitespace-nowrap">{item.label}</span>}
+        </span>
+
+        {compact && isUnreadAlert && item.metaText && (
+          <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white font-mono text-[9px] font-extrabold tabular-nums flex items-center justify-center">
+            {item.metaText}
+          </span>
+        )}
+
+        {!compact && item.metaText && (
+          <span
+            className={`font-mono text-[11px] font-bold tabular-nums shrink-0 ${
+              item.active
+                ? 'text-[#0F172A]'
+                : isUnreadAlert
+                ? 'text-red-600 dark:text-red-400'
+                : item.metaTone === 'emerald'
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-slate-400 dark:text-slate-500'
             }`}
           >
-            <span className="inline-flex items-center gap-2.5 min-w-0">
-              <Icon
-                className={`w-[17px] h-[17px] shrink-0 ${
-                  item.active
-                    ? 'text-[#0F172A]'
-                    : 'text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-[#FACC15]'
-                }`}
-              />
-              {!compact && <span className="truncate whitespace-nowrap">{item.label}</span>}
-            </span>
+            {item.metaText}
+          </span>
+        )}
+      </button>
+    );
+  };
 
-            {!compact && item.metaText && (
-              <span
-                className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
-                  item.active ? 'text-[#0F172A]' : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              >
-                {item.metaText}
-              </span>
-            )}
-          </button>
-        );
-      })}
+  const renderSidebarBody = (compact: boolean) => (
+    <div className="flex-1 flex flex-col justify-between overflow-y-auto px-3 py-4 gap-6">
+      {/* Upper group: Study & Tools */}
+      <div className="space-y-1.5">
+        {!compact && (
+          <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+            Study &amp; Tools
+          </p>
+        )}
+        {studyItems.map((item) => renderActionButton(item, compact))}
+      </div>
+
+      {/* Lower group: Account — Settings always last */}
+      <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5">
+        {!compact && (
+          <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+            Account
+          </p>
+        )}
+        {accountItems.map((item) => renderActionButton(item, compact))}
+      </div>
     </div>
   );
 
@@ -212,22 +255,24 @@ export function EdTechSidebar({
         }`}
         aria-label="Account navigation"
       >
-        <div className="flex-1 overflow-y-auto px-2.5 py-4">{renderPrimaryList(collapsed)}</div>
+        {renderSidebarBody(collapsed)}
 
-        {/* Quiet Collapse Toggle */}
-        <div className="px-2.5 py-2 border-t border-slate-100 dark:border-slate-800/80 shrink-0">
+        {/* Symmetrical Collapse Toggle */}
+        <div className="px-3 py-2.5 border-t border-slate-100 dark:border-slate-800/80 shrink-0">
           <button
             type="button"
             onClick={onToggleCollapse}
-            className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+            className={`h-9 flex items-center justify-center gap-2 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer ${
+              collapsed ? 'w-10 mx-auto px-0' : 'w-full px-3'
+            }`}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
             {collapsed ? (
               <ChevronRight className="w-4 h-4" />
             ) : (
               <>
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Collapse Menu</span>
+                <ChevronLeft className="w-4 h-4" />
+                <span className="whitespace-nowrap">Collapse Menu</span>
               </>
             )}
           </button>
@@ -235,41 +280,30 @@ export function EdTechSidebar({
       </aside>
 
       {/* Mobile Slide-Over Drawer */}
-      <AnimatePresence>
-        {mobileOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={onCloseMobile}
-              className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px]"
-            />
-            <motion.aside
-              initial={{ x: -280 }}
-              animate={{ x: 0 }}
-              exit={{ x: -280 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className="relative w-72 max-w-[82vw] bg-white dark:bg-slate-950 h-full shadow-2xl flex flex-col z-10"
-            >
-              <div className="px-4 h-16 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
-                <span className="font-display text-base font-bold text-slate-950 dark:text-white">
-                  {siteSettings.siteTitle || 'ScoreVault'}
-                </span>
-                <button
-                  type="button"
-                  onClick={onCloseMobile}
-                  aria-label="Close menu"
-                  className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-              <div className="flex-1 overflow-y-auto px-2.5 py-4">{renderPrimaryList(false)}</div>
-            </motion.aside>
-          </div>
-        )}
-      </AnimatePresence>
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            onClick={onCloseMobile}
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] transition-opacity duration-150"
+          />
+          <aside className="relative w-72 max-w-[82vw] bg-white dark:bg-slate-950 h-full shadow-2xl flex flex-col z-10 transition-transform duration-150">
+            <div className="px-4 h-16 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <span className="font-display text-base font-bold text-slate-950 dark:text-white">
+                {siteSettings.siteTitle || 'ScoreVault'}
+              </span>
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                aria-label="Close menu"
+                className="h-9 w-9 inline-flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {renderSidebarBody(false)}
+          </aside>
+        </div>
+      )}
     </>
   );
 }

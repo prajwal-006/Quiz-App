@@ -2,20 +2,24 @@ import type { User } from 'firebase/auth';
 import { ArrowRight, PlayCircle, X } from 'lucide-react';
 import type { ResolvedResumeTarget } from '../lib/sessionRestore';
 import type {
+  Exam,
   ExamMode,
   MockTest,
   PassPurchase,
+  ScheduledTestEvent,
   SiteSettings,
   TestAttempt,
   UpscTreeNode,
   UserProfile,
 } from '../types/platform';
-import { UpscExplorerFlow } from './UpscExplorerFlow';
+import { UpscExplorerFlow, type ExplorerScreenView } from './UpscExplorerFlow';
 
 interface HomePageProps {
   siteSettings: SiteSettings;
   upscNodes: UpscTreeNode[];
   legacyTests?: MockTest[];
+  legacyExams?: Exam[];
+  scheduledTests?: ScheduledTestEvent[];
   userAttempts: TestAttempt[];
   userPasses: PassPurchase[];
   resumeTarget?: ResolvedResumeTarget | null;
@@ -25,8 +29,13 @@ interface HomePageProps {
   isAdmin: boolean;
   seeding: boolean;
   todaySprintCompleted?: boolean;
+  explorerView?: ExplorerScreenView;
+  explorerPathIds?: string[];
+  onExplorerChange?: (view: ExplorerScreenView, pathIds: string[]) => void;
   onStartUpscTest: (testNode: UpscTreeNode) => void;
   onStartDailySprint?: () => void;
+  onOpenTestCalendar?: () => void;
+  onEditHomeSettings?: () => void;
   onResumeDraft: (test: MockTest, mode: ExamMode) => void;
   onDismissResumeTarget?: () => void;
   onNavigatePasses: () => void;
@@ -37,6 +46,8 @@ export function HomePage({
   siteSettings,
   upscNodes,
   legacyTests = [],
+  legacyExams = [],
+  scheduledTests = [],
   userAttempts,
   userPasses,
   resumeTarget,
@@ -46,8 +57,13 @@ export function HomePage({
   isAdmin,
   seeding,
   todaySprintCompleted = false,
+  explorerView,
+  explorerPathIds,
+  onExplorerChange,
   onStartUpscTest,
   onStartDailySprint,
+  onOpenTestCalendar,
+  onEditHomeSettings,
   onDismissResumeTarget,
   onNavigatePasses,
   onSeedUpscTree,
@@ -64,6 +80,8 @@ export function HomePage({
         siteSettings={siteSettings}
         nodes={upscNodes}
         legacyTests={legacyTests}
+        legacyExams={legacyExams}
+        scheduledTests={scheduledTests}
         loading={loading}
         userAttempts={userAttempts}
         userPasses={userPasses}
@@ -71,8 +89,13 @@ export function HomePage({
         isAdmin={isAdmin}
         seeding={seeding}
         todaySprintCompleted={todaySprintCompleted}
+        controlledView={explorerView}
+        controlledPathIds={explorerPathIds}
+        onNavigationChange={onExplorerChange}
         onStartUpscTest={onStartUpscTest}
         onStartDailyQuiz={onStartDailySprint}
+        onOpenTestCalendar={onOpenTestCalendar}
+        onEditHomeSettings={onEditHomeSettings}
         onUnlockPass={onNavigatePasses}
         onSeedUpscTree={onSeedUpscTree}
       />

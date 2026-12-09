@@ -1,22 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  ArrowLeft,
   ChevronDown,
   Download,
-  Gift,
   LogOut,
   Megaphone,
   Menu,
   Moon,
-  Settings,
   ShieldCheck,
   Sun,
   Ticket,
-  User as UserIcon,
   Wallet,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { NotificationBellMenu } from './NotificationBellMenu';
 import {
   formatDateShort,
   getDaysRemaining,
@@ -24,6 +22,8 @@ import {
   hasActivePass,
   type AdminAccessContext,
   type AppRoute,
+  type PassPurchase,
+  type PushNotificationRecord,
   type SiteSettings,
   type UserProfile,
 } from '../types/platform';
@@ -31,9 +31,14 @@ import {
 interface NavbarProps {
   siteSettings: SiteSettings;
   route: AppRoute;
+  canGoBack?: boolean;
+  onBack?: () => void;
   onNavigate: (route: AppRoute) => void;
+  onNavigatePath?: (path: string) => void;
   user: User | null;
   profile: UserProfile | null;
+  userPasses?: PassPurchase[];
+  notifications?: PushNotificationRecord[];
   isAdmin: boolean;
   adminAccess?: AdminAccessContext;
   authLoading: boolean;
@@ -50,9 +55,14 @@ interface NavbarProps {
 export function Navbar({
   siteSettings,
   route,
+  canGoBack = false,
+  onBack,
   onNavigate,
+  onNavigatePath,
   user,
   profile,
+  userPasses = [],
+  notifications,
   isAdmin,
   adminAccess,
   authLoading,
@@ -86,26 +96,38 @@ export function Navbar({
     profile?.displayName ||
     user?.displayName ||
     user?.email?.split('@')[0] ||
-    (user?.phoneNumber ? `Student` : 'Account')
+    (user?.phoneNumber ? 'Student' : 'Account')
   )
     .split(' ')[0]
     .slice(0, 16);
 
   const hasUnlockedCourse = isAdmin || activePass;
+  const doubtSolverEnabled = siteSettings.doubtSolverEnabled !== false;
+  const passesEnabled = siteSettings.passesEnabled !== false;
 
   const navItems: { id: AppRoute['view']; label: string; target: AppRoute }[] = hasUnlockedCourse
     ? [
         { id: 'home', label: 'Exams', target: { view: 'home' } },
-        { id: 'doubt_solver', label: 'AI Doubt Solver', target: { view: 'doubt_solver' } },
+        ...(doubtSolverEnabled
+          ? [
+              {
+                id: 'doubt_solver' as const,
+                label: 'AI Doubt Solver',
+                target: { view: 'doubt_solver' as const },
+              },
+            ]
+          : []),
         { id: 'revision', label: 'Revision Notebook', target: { view: 'revision' } },
-        { id: 'workspace', label: 'Workspace', target: { view: 'workspace' } },
         { id: 'history', label: 'Analytics', target: { view: 'history' } },
-        { id: 'passes', label: 'Passes', target: { view: 'passes' } },
+        ...(passesEnabled
+          ? [{ id: 'passes' as const, label: 'Passes', target: { view: 'passes' as const } }]
+          : []),
       ]
     : [
         { id: 'home', label: 'Exams', target: { view: 'home' } },
-        { id: 'workspace', label: 'Workspace', target: { view: 'workspace' } },
-        { id: 'passes', label: 'Passes', target: { view: 'passes' } },
+        ...(passesEnabled
+          ? [{ id: 'passes' as const, label: 'Passes', target: { view: 'passes' as const } }]
+          : []),
       ];
 
   if (isAdmin) {
@@ -142,36 +164,53 @@ export function Navbar({
         </div>
       )}
 
-      {/* Strict 3-Zone Top Bar */}
+      {/* Balanced 3-Zone Top Bar with Symmetrical h-9 Controls */}
       <header className="bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm border-b border-amber-200/70 dark:border-slate-800 transition-colors">
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-6">
-          {/* Zone 1: Mobile Drawer Button (signed-in only) + Single-line Wordmark */}
+          {/* Zone 1: Mobile Menu + Back Button (on sub-pages) + Brand Wordmark */}
           <div className="flex items-center gap-2.5 shrink-0">
             {user && (
               <button
                 type="button"
                 onClick={onOpenMobileMenu}
                 aria-label="Open navigation menu"
-                className="lg:hidden p-2 -ml-1 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-amber-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                className="lg:hidden h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
               >
-                <Menu className="w-5 h-5" />
+                <Menu className="w-4 h-4" />
               </button>
             )}
+
+            {canGoBack && onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label="Go back"
+                title="Go back to previous page"
+                className="h-9 px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-slate-800 hover:text-slate-950 dark:hover:text-[#FACC15] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Back</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onNavigate({ view: 'home' })}
-              className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-slate-950 dark:text-white hover:text-amber-700 dark:hover:text-[#FACC15] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-9 inline-flex items-center gap-2 font-display text-lg sm:text-xl font-bold tracking-tight text-slate-950 dark:text-white hover:text-amber-700 dark:hover:text-[#FACC15] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span className="w-7 h-7 rounded-lg bg-[#FACC15] text-[#0F172A] font-display font-extrabold text-sm inline-flex items-center justify-center shadow-xs">
+              <span className="w-8 h-8 rounded-xl bg-[#FACC15] text-[#0F172A] font-display font-extrabold text-sm inline-flex items-center justify-center shadow-xs shrink-0">
                 SV
               </span>
               <span>{siteSettings.siteTitle || 'ScoreVault'}</span>
             </button>
           </div>
 
-          {/* Zone 2: Navigation Links (shown only after signing in) */}
+          {/* Zone 2: Evenly Spaced Navigation Links (centered between left & right zones) */}
           {user && (
-            <nav className="flex items-center gap-4 sm:gap-6 text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto">
+            <nav
+              aria-label="Primary navigation"
+              className="flex items-center justify-center gap-5 sm:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto"
+            >
               {navItems.map((item) => {
                 const isActive =
                   route.view === item.id ||
@@ -182,7 +221,7 @@ export function Navbar({
                     key={item.id}
                     type="button"
                     onClick={() => onNavigate(item.target)}
-                    className={`relative py-5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`relative h-16 inline-flex items-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'text-slate-950 dark:text-white font-bold'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
@@ -190,11 +229,7 @@ export function Navbar({
                   >
                     {item.label}
                     {isActive && (
-                      <motion.span
-                        layoutId="nav-underline"
-                        transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                        className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-[#EAB308]"
-                      />
+                      <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-[#EAB308] transition-opacity duration-150" />
                     )}
                   </button>
                 );
@@ -202,15 +237,32 @@ export function Navbar({
             </nav>
           )}
 
-          {/* Zone 3: Theme Toggle (signed-in) + Optional Install App Button + Single Account / Auth Action */}
+          {/* Zone 3: Symmetrical Utility Buttons (all h-9) + Account Menu */}
           <div className="flex items-center gap-2 shrink-0" ref={menuRef}>
+            {route.view !== 'runner' && (!user || route.view === 'admin') && (
+              <NotificationBellMenu
+                userId={user?.uid}
+                userEmail={user?.email}
+                profile={profile}
+                userPasses={userPasses}
+                notifications={notifications}
+                isAdmin={isAdmin}
+                onNavigatePath={(path) => {
+                  if (onNavigatePath) {
+                    onNavigatePath(path);
+                  } else {
+                    onNavigate({ view: 'home' });
+                  }
+                }}
+              />
+            )}
             {user && onToggleTheme && (
               <button
                 type="button"
                 onClick={onToggleTheme}
                 aria-label={effectiveTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
                 title={effectiveTheme === 'dark' ? 'Light Mode' : 'Dark Mode'}
-                className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-[#FACC15] hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-[#FACC15] hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
               >
                 {effectiveTheme === 'dark' ? (
                   <Sun className="w-4 h-4" />
@@ -223,19 +275,19 @@ export function Navbar({
               <button
                 type="button"
                 onClick={onInstallApp}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FEF08A] border border-amber-300 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FEF08A] border border-amber-300 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
                 <span>Install App</span>
               </button>
             )}
             {authLoading ? (
-              <div className="h-9 w-32 rounded-xl bg-amber-50 dark:bg-slate-800 animate-pulse" />
+              <div className="h-9 w-28 rounded-xl bg-amber-50 dark:bg-slate-800 animate-pulse" />
             ) : !user ? (
               <button
                 type="button"
                 onClick={onSignIn}
-                className="px-4 py-2 text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-9 px-4 inline-flex items-center justify-center text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Sign In
               </button>
@@ -245,17 +297,17 @@ export function Navbar({
                   type="button"
                   onClick={() => setMenuOpen((prev) => !prev)}
                   aria-expanded={menuOpen}
-                  className="inline-flex items-center gap-2.5 px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 bg-[#FFFBEB] dark:bg-slate-900 hover:bg-[#FEF9C3] dark:hover:bg-slate-800 border border-amber-200 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-9 inline-flex items-center gap-2 px-3 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 bg-[#FFFBEB] dark:bg-slate-900 hover:bg-[#FEF9C3] dark:hover:bg-slate-800 border border-amber-200 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {user.photoURL ? (
                     <img
                       src={user.photoURL}
                       alt={firstName}
                       referrerPolicy="no-referrer"
-                      className="w-6 h-6 rounded-full object-cover shrink-0"
+                      className="w-5 h-5 rounded-full object-cover shrink-0"
                     />
                   ) : (
-                    <span className="w-6 h-6 rounded-full bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] text-xs font-bold flex items-center justify-center shrink-0">
+                    <span className="w-5 h-5 rounded-full bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] text-[11px] font-bold flex items-center justify-center shrink-0">
                       {firstName.charAt(0).toUpperCase()}
                     </span>
                   )}
@@ -284,15 +336,17 @@ export function Navbar({
                       </p>
                     </div>
 
-                    <div className="py-3 border-b border-slate-100 space-y-2 text-xs">
-                      <div className="flex items-center justify-between gap-2 text-slate-600">
+                    <div className="py-3 border-b border-slate-100 dark:border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
                         <span className="inline-flex items-center gap-1.5">
-                          <Ticket className="w-3.5 h-3.5 text-amber-600" />
+                          <Ticket className="w-3.5 h-3.5 text-amber-600 dark:text-[#FACC15]" />
                           Pass Status
                         </span>
                         <span
                           className={`font-semibold ${
-                            activePass ? 'text-[#059669]' : 'text-slate-900'
+                            activePass
+                              ? 'text-[#059669] dark:text-emerald-400'
+                              : 'text-slate-900 dark:text-slate-100'
                           }`}
                         >
                           {activePass ? profile?.activePassName || 'Active Pass' : 'No Active Pass'}
@@ -300,20 +354,20 @@ export function Navbar({
                       </div>
 
                       {activePass && (
-                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                        <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
                           <span>Expires On</span>
-                          <span className="font-mono tabular-nums text-slate-900">
+                          <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                             {expiryShort} ({daysLeft}d left)
                           </span>
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between gap-2 text-slate-600">
+                      <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
                         <span className="inline-flex items-center gap-1.5">
-                          <Wallet className="w-3.5 h-3.5 text-[#059669]" />
+                          <Wallet className="w-3.5 h-3.5 text-[#059669] dark:text-emerald-400" />
                           Referral Wallet
                         </span>
-                        <span className="font-mono font-bold text-[#059669] tabular-nums">
+                        <span className="font-mono font-bold text-[#059669] dark:text-emerald-400 tabular-nums">
                           ₹{walletBalanceInr}
                         </span>
                       </div>
@@ -324,12 +378,12 @@ export function Navbar({
                           Boolean(adminAccess?.isPrimaryFounder)
                         );
                         return (
-                          <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
                             <span className="inline-flex items-center gap-1.5">
-                              <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
+                              <ShieldCheck className="w-3.5 h-3.5 text-amber-700 dark:text-[#FACC15]" />
                               {tierMeta.shortBadge}
                             </span>
-                            <span className="font-bold text-slate-950 truncate max-w-[140px]">
+                            <span className="font-bold text-slate-950 dark:text-white truncate max-w-[140px]">
                               {adminAccess?.roleTitle || tierMeta.uniqueName}
                             </span>
                           </div>
@@ -337,72 +391,18 @@ export function Navbar({
                       })()}
                     </div>
 
-                    <div className="pt-2 space-y-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onNavigate({ view: 'profile' });
-                        }}
-                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-bold text-[#0F172A] dark:text-slate-100 hover:bg-[#FEFCE8] dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <UserIcon className="w-3.5 h-3.5 text-amber-600 dark:text-[#FACC15]" />
-                        My Profile
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onNavigate({ view: 'settings' });
-                        }}
-                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-bold text-[#0F172A] dark:text-slate-100 hover:bg-[#FEFCE8] dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <Settings className="w-3.5 h-3.5 text-amber-600 dark:text-[#FACC15]" />
-                        Settings (Theme &amp; Paper Hall)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onNavigate({ view: 'passes' });
-                        }}
-                        className="w-full text-left px-2.5 py-2 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FEF08A] rounded-lg transition-colors cursor-pointer"
-                      >
-                        {activePass ? 'Extend or Manage Pass' : 'Buy Exam Pass'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onNavigate({ view: 'refer' });
-                        }}
-                        className="w-full inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#059669] hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <Gift className="w-3.5 h-3.5" />
-                        Refer &amp; Earn (₹{walletBalanceInr})
-                      </button>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            onNavigate({ view: 'admin' });
-                          }}
-                          className="w-full text-left px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-                        >
-                          Open Owner Command Center
-                        </button>
-                      )}
+                    {/* Account Sign-Out Action (navigation links live in a single home in the Top Bar / Sidebar) */}
+                    <div className="pt-2.5">
                       <button
                         type="button"
                         onClick={() => {
                           setMenuOpen(false);
                           onSignOut();
                         }}
-                        className="w-full inline-flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                        className="w-full h-9 inline-flex items-center justify-center gap-2 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
                       >
-                        <LogOut className="w-3.5 h-3.5" />
-                        Sign out
+                        <LogOut className="w-3.5 h-3.5 shrink-0" />
+                        <span>Sign out</span>
                       </button>
                     </div>
                   </div>

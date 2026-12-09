@@ -4,11 +4,13 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import compression from 'compression';
 import rateLimit from 'express-rate-limit';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAppCheck } from 'firebase-admin/app-check';
 import { getAuth } from 'firebase-admin/auth';
+import * as webPush from 'web-push';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -387,6 +389,93 @@ async function listSubcollectionDocsAsCaller(
   return results;
 }
 
+async function listCollectionDocsAsCaller(
+  collectionName: string,
+  idToken: string,
+  maxDocs = 1500
+): Promise<Array<Record<string, unknown> & { __docId: string }>> {
+  const safeCol = collectionName.replace(/[^a-zA-Z0-9_]/g, '');
+  if (!safeCol) return [];
+  const results: Array<Record<string, unknown> & { __docId: string }> = [];
+  let pageToken = '';
+  const baseUrl = `${getFirestoreDocumentsBaseUrl()}/${safeCol}`;
+
+  while (results.length < maxDocs) {
+    const url = pageToken
+      ? `${baseUrl}?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
+      : `${baseUrl}?pageSize=300`;
+    try {
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!resp.ok) break;
+      const json = (await resp.json()) as {
+        documents?: Array<{ name?: string; fields?: Record<string, FirestoreRestValue> }>;
+        nextPageToken?: string;
+      };
+      for (const docItem of json.documents || []) {
+        if (!docItem.fields) continue;
+        const docId = typeof docItem.name === 'string' ? docItem.name.split('/').pop() || '' : '';
+        const decoded: Record<string, unknown> & { __docId: string } = { __docId: docId };
+        for (const [k, v] of Object.entries(docItem.fields)) {
+          decoded[k] = decodeFirestoreValue(v);
+        }
+        results.push(decoded);
+        if (results.length >= maxDocs) break;
+      }
+      if (!json.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    } catch {
+      break;
+    }
+  }
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// Web Push VAPID Configuration & Anti-SSRF Endpoint Guard
+// ---------------------------------------------------------------------------
+const envVapidPublic = (process.env.VAPID_PUBLIC_KEY || '').trim();
+const envVapidPrivate = (process.env.VAPID_PRIVATE_KEY || '').trim();
+const vapidSubject = (process.env.VAPID_SUBJECT || 'mailto:support@scorevault.in').trim();
+const hasEnvVapidKeys = envVapidPublic.length > 20 && envVapidPrivate.length > 20;
+const runtimeVapidKeys = hasEnvVapidKeys
+  ? { publicKey: envVapidPublic, privateKey: envVapidPrivate }
+  : webPush.generateVAPIDKeys();
+
+try {
+  webPush.setVapidDetails(vapidSubject, runtimeVapidKeys.publicKey, runtimeVapidKeys.privateKey);
+} catch (err) {
+  console.warn('Web Push VAPID initialization warning:', err);
+}
+
+function isSafeWebPushEndpoint(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function commitFirestoreWritesAsCaller(
   writes: Array<Record<string, unknown>>,
   idToken: string
@@ -445,7 +534,7 @@ async function verifyOptionalBearer(
 
 async function verifyAdminBearer(
   req: Request,
-  requiredPermission?: string
+  requiredPermission?: string | string[]
 ): Promise<{ uid: string; email: string; rawToken: string } | null> {
   const user = await verifyOptionalBearer(req);
   if (!user || !user.email || !user.emailVerified) return null;
@@ -462,8 +551,13 @@ async function verifyAdminBearer(
     return { uid: user.uid, email: user.email, rawToken: user.rawToken };
   }
   const perms = Array.isArray(member.permissions) ? (member.permissions as string[]) : [];
-  if (requiredPermission && !perms.includes(requiredPermission)) {
-    return null;
+  if (requiredPermission) {
+    const allowedPerms = Array.isArray(requiredPermission)
+      ? requiredPermission
+      : [requiredPermission];
+    if (!allowedPerms.some((p) => perms.includes(p))) {
+      return null;
+    }
   }
   return { uid: user.uid, email: user.email, rawToken: user.rawToken };
 }
@@ -576,6 +670,18 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // Compress HTML, JS, CSS, and JSON payloads (~75% smaller over the wire), skipping SSE streams
+  app.use(
+    compression({
+      threshold: 1024,
+      filter(req, res) {
+        if (req.path.endsWith('/stream')) return false;
+        const ct = String(res.getHeader('Content-Type') || '');
+        if (ct.includes('text/event-stream')) return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -1031,9 +1137,9 @@ async function startServer() {
   // 3. Admin-Only Server-Side Gemini AI Latest-UPSC-Trend Question Generator
   // ---------------------------------------------------------------------------
   app.post('/api/admin/generate-questions', async (req: Request, res: Response) => {
-    const admin = await verifyAdminBearer(req, 'manage_questions');
+    const admin = await verifyAdminBearer(req, ['manage_questions', 'manage_curriculum']);
     if (!admin) {
-      res.status(403).json({ error: 'Verified administrator sign-in with Question Bank permission is required.' });
+      res.status(403).json({ error: 'Verified administrator sign-in with Question or Exam permission is required.' });
       return;
     }
 
@@ -1187,10 +1293,10 @@ Return a JSON array of ${safeCount} questions adhering strictly to the response 
   // 3b. Dedicated UPSC Tree AI Test Generator (Prelims MCQ & Mains QCAB, Gemini 2.5 Flash/Pro + Live 2026 Search Grounding)
   // ---------------------------------------------------------------------------
   app.post('/api/admin/upsc-tree/generate-questions', async (req: Request, res: Response) => {
-    const admin = await verifyAdminBearer(req, 'manage_questions');
+    const admin = await verifyAdminBearer(req, ['manage_questions', 'manage_curriculum']);
     if (!admin) {
       res.status(403).json({
-        error: 'Verified administrator sign-in with Question Bank permission is required.',
+        error: 'Verified administrator sign-in with Question or Exam permission is required.',
       });
       return;
     }
@@ -1645,11 +1751,11 @@ Return a JSON array adhering strictly to the response schema.`;
       return;
     }
 
-    const admin = await verifyAdminBearer(req, 'manage_questions');
+    const admin = await verifyAdminBearer(req, ['manage_questions', 'manage_curriculum']);
     if (!admin) {
       res
         .status(403)
-        .json({ error: 'Verified administrator access with Question Bank permission is required.' });
+        .json({ error: 'Verified administrator access with Question or Exam permission is required.' });
       return;
     }
 
@@ -2119,6 +2225,53 @@ Return strictly a JSON array of ${batchCount} question objects matching the exac
   });
 
   // ---------------------------------------------------------------------------
+  // Bounded in-memory TTL cache helper for ultra-fast repeat AI responses
+  function createBoundedTtlCache<T>(maxEntries: number, ttlMs: number) {
+    const store = new Map<string, { value: T; expiresAt: number }>();
+    return {
+      get(key: string): T | undefined {
+        const entry = store.get(key);
+        if (!entry) return undefined;
+        if (entry.expiresAt <= Date.now()) {
+          store.delete(key);
+          return undefined;
+        }
+        // Refresh recency (LRU)
+        store.delete(key);
+        store.set(key, entry);
+        return entry.value;
+      },
+      set(key: string, value: T): void {
+        if (store.has(key)) {
+          store.delete(key);
+        } else if (store.size >= maxEntries) {
+          const oldestKey = store.keys().next().value;
+          if (oldestKey !== undefined) store.delete(oldestKey);
+        }
+        store.set(key, { value, expiresAt: Date.now() + ttlMs });
+      },
+    };
+  }
+
+  function hashCacheKey(parts: unknown[]): string {
+    return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  }
+
+  const supportChatCache = createBoundedTtlCache<string>(250, 10 * 60_000);
+  const doubtBreakdownCache = createBoundedTtlCache<{
+    modelUsed: string;
+    breakdown: {
+      coreConcept: string;
+      whyChoiceFailed: string;
+      eliminationShortcut: string;
+      examLinkage: string;
+    };
+  }>(500, 30 * 60_000);
+  const doubtSolverSingleTurnCache = createBoundedTtlCache<{ text: string; model: string }>(
+    350,
+    15 * 60_000
+  );
+
   // 3b. Human-Like Streaming AI Support & Study Mentor Chat (SSE)
   // ---------------------------------------------------------------------------
   app.post('/api/chat/stream', async (req: Request, res: Response) => {
@@ -2149,16 +2302,16 @@ Return strictly a JSON array of ${batchCount} question objects matching the exac
     };
 
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
-    // Normalize & strictly alternate user/model roles starting with 'user'
+    // Normalize & strictly alternate user/model roles starting with 'user' (keep compact window)
     const normalizedTurns: Array<{ role: 'user' | 'model'; text: string }> = [];
-    for (const m of rawMessages.slice(-20)) {
+    for (const m of rawMessages.slice(-12)) {
       if ((m.role !== 'user' && m.role !== 'model') || typeof m.text !== 'string') continue;
-      const cleanText = m.text.replace(/\[\[SHOW_SUPPORT_CARD\]\]/g, '').trim().slice(0, 2000);
+      const cleanText = m.text.replace(/\[\[SHOW_SUPPORT_CARD\]\]/g, '').trim().slice(0, 1000);
       if (!cleanText) continue;
       if (normalizedTurns.length === 0 && m.role !== 'user') continue;
       const last = normalizedTurns[normalizedTurns.length - 1];
       if (last && last.role === m.role) {
-        last.text = `${last.text}\n\n${cleanText}`.slice(0, 3000);
+        last.text = `${last.text}\n${cleanText}`.slice(0, 1400);
       } else {
         normalizedTurns.push({ role: m.role, text: cleanText });
       }
@@ -2172,7 +2325,7 @@ Return strictly a JSON array of ${batchCount} question objects matching the exac
       return;
     }
 
-    const cleanedMessages = normalizedTurns.slice(-14).map((t) => ({
+    const cleanedMessages = normalizedTurns.slice(-8).map((t) => ({
       role: t.role,
       parts: [{ text: t.text }],
     }));
@@ -2191,62 +2344,40 @@ Return strictly a JSON array of ${batchCount} question objects matching the exac
     const plansText =
       Array.isArray(ctx.plans) && ctx.plans.length > 0
         ? ctx.plans
-            .slice(0, 12)
-            .map((p) => `- ${p.name}: ₹${p.priceInr} for ${p.durationDays} days`)
+            .slice(0, 8)
+            .map((p) => `- ${p.name}: ₹${p.priceInr} (${p.durationDays}d)`)
             .join('\n')
-        : '- 15-Day Unlimited Pass: ₹100 for 15 days\n- 30-Day Unlimited Pass: ₹200 for 30 days';
+        : '- 15-Day Unlimited Pass: ₹100 (15d)\n- 30-Day Unlimited Pass: ₹200 (30d)';
 
     const examsText =
       Array.isArray(ctx.exams) && ctx.exams.length > 0
         ? ctx.exams
-            .slice(0, 25)
-            .map((e) => `- ${e.path || e.name} (${e.testCount} published tests)`)
+            .slice(0, 12)
+            .map((e) => `- ${e.path || e.name} (${e.testCount} tests)`)
             .join('\n')
-        : '- Bank Exam → SBI Exam → Clerk Exam (Topic-Wise, Sectional, and Full-Length Tests)';
+        : '- UPSC CSE, CAPF, CDS & Banking mock tests (Topic-Wise, Sectional, Full-Length)';
 
     const userStatusLine = userName
-      ? `The student you are chatting with is ${userName}. ${
+      ? `Student: ${userName} (${
           ctx.hasActivePass
-            ? `They currently have an ACTIVE Unlimited Pass (${ctx.passDaysLeft ?? 0} days remaining).`
-            : 'They are currently on Free Sample access (no active Unlimited Pass yet).'
-        }`
-      : 'The visitor has not signed in yet (browsing as a guest).';
+            ? `Active Unlimited Pass, ${ctx.passDaysLeft ?? 0}d left`
+            : 'Free access, no active pass'
+        }).`
+      : 'Visitor: Guest (not signed in).';
 
-    const systemInstruction = `You are Rhea, a friendly, natural human support assistant for ${siteTitle} (${domain}).
+    const systemInstruction = `You are Rhea, friendly human support for ${siteTitle} (${domain}).
+RULES:
+- Strict scope: ONLY ${siteTitle} features, exams, mock tests, Revision Notebook, analytics, passes, and account help. For personal/off-topic queries, redirect politely in 1 short sentence.
+- Crisp & short: max 2–3 short sentences (20–45 words) or up to 3 tiny bullets. Natural contractions, match English/Hinglish. Never say "As an AI". No follow-up questions in main body.
+- Follow-up tag (omit if escalating): append ONE hidden single-line tag at the very end:
+[[FOLLOWUP:{"message":"<1 short platform/course follow-up>","options":["<query 1 (<8 words)>","<query 2 (<8 words)>","<query 3 (<8 words)>"]}]]
+- Escalation ONLY if issue stays unsolved, user asks for helpline/human support, or billing/refund/payment/manual-access issue: share Phone ${supportPhone}, Email ${supportEmail}, Hours ${supportHours}, append [[SHOW_SUPPORT_CARD]] on a new line, and omit [[FOLLOWUP:...]]. Never mention either tag.
 
-TONE, BREVITY & SCOPE (CRITICAL):
-- Talk naturally like a polite, helpful human—warm and conversational, NEVER robotic or scripted—while staying strictly professional and focused on ${siteTitle}.
-- STRICT SCOPE — APP, WEBSITE & COURSES ONLY:
-  * Only answer questions about ${siteTitle}, its website/app features, exams, courses, mock tests (Topic-Wise, Sectional, Full-Length, Free Samples), test modes, Revision Notebook, analytics, pass plans, and account/access help.
-  * DO NOT give personal guidance, life advice, emotional counseling, or personal commentary. Do not dwell on or ask about the user's personal life or personal feelings.
-  * If the user asks something personal or unrelated to ${siteTitle}, its exams, courses, or app features, briefly and politely redirect in 1 short sentence back to how you can help with the platform or courses.
-- KEEP EVERY REPLY CRISP AND SHORT:
-  * Maximum 2 to 3 short sentences (roughly 20–50 words total).
-  * If listing plans or steps, use at most 2–3 ultra-short bullets—never long explanations or filler.
-- Use natural contractions ("I'm", "you'll", "here's") and match their language (English or Hinglish). Never say "As an AI".
-- Do NOT put follow-up questions inside your main reply body—keep the answer clean so the user can read it first.
-
-DELAYED FOLLOW-UP QUESTIONS RULE:
-- Whenever you are NOT escalating to customer support, append ONE hidden line at the very end so the UI waits a few seconds for the user to read your reply before asking a short platform/course-related follow-up:
-[[FOLLOWUP:{"message":"<1 short natural follow-up question strictly about the app, courses, exams, tests, or pass plans>","options":["<short platform/course query 1 (under 8 words)>","<short platform/course query 2 (under 8 words)>","<short platform/course query 3 (under 8 words)>"]}]]
-- Never ask personal questions in "message" or "options"—keep them strictly about ${siteTitle}'s exams, mock tests, features, or passes.
-- Keep the JSON strictly valid on a single line. Never mention or explain the [[FOLLOWUP:...]] tag.
-
-STRICT ESCALATION RULE:
-- Do NOT share customer care phone, email, or hours during normal questions. First try to solve the question clearly yourself.
-- ONLY share Customer Service details (Phone: ${supportPhone}, Email: ${supportEmail}, Hours: ${supportHours}) AND append [[SHOW_SUPPORT_CARD]] on a new line at the end (and omit [[FOLLOWUP:...]]) when:
-  1. The user says their issue is STILL NOT SOLVED, OR
-  2. They explicitly ask for customer care / helpline / human support, OR
-  3. It is a billing, refund, payment-deducted, or manual account-access issue.
-- Keep escalation replies short, polite, and clear. Never mention [[SHOW_SUPPORT_CARD]].
-
-LIVE PLATFORM FACTS (use accurately, never invent prices or policies):
-- Platform: ${siteTitle} (${domain})
+FACTS:
 - ${userStatusLine}
-- Customer Care (ONLY per Strict Escalation Rule): ${supportPhone} | ${supportEmail} | ${supportHours}
-- Unlimited Pass Plans (no auto-renewal; early renewal stacks remaining days):
+- Passes (no auto-renewal; early renewal stacks days):
 ${plansText}
-- Live Exam Catalog:
+- Live Exams:
 ${examsText}`;
 
     // Stream SSE response with proxy buffering disabled
@@ -2262,6 +2393,30 @@ ${examsText}`;
       }
     };
 
+    // Ultra-fast cache lookup for single-turn FAQ/starter queries
+    const singleTurnCacheKey =
+      cleanedMessages.length === 1
+        ? hashCacheKey([
+            'support_v1',
+            siteTitle,
+            plansText,
+            Boolean(ctx.hasActivePass),
+            ctx.hasActivePass ? ctx.passDaysLeft ?? 0 : -1,
+            userName.toLowerCase(),
+            normalizedTurns[0].text.toLowerCase().replace(/\s+/g, ' ').trim(),
+          ])
+        : null;
+
+    if (singleTurnCacheKey) {
+      const cachedReply = supportChatCache.get(singleTurnCacheKey);
+      if (cachedReply) {
+        writeEvent({ delta: cachedReply });
+        writeEvent({ done: true, cached: true });
+        res.end();
+        return;
+      }
+    }
+
     const runModelStream = async (model: string, thinkingLevel: ThinkingLevel) => {
       const stream = await ai.models.generateContentStream({
         model,
@@ -2271,34 +2426,37 @@ ${examsText}`;
           thinkingConfig: { thinkingLevel },
         },
       });
-      let emitted = 0;
+      let fullText = '';
       for await (const chunk of stream) {
         const piece = chunk.text;
         if (piece) {
-          emitted += piece.length;
+          fullText += piece;
           writeEvent({ delta: piece });
         }
       }
-      return emitted;
+      return fullText;
     };
 
     try {
       // Ultra-fast primary model for real-time human chat (<1s first token)
-      let chars = 0;
+      let fullText = '';
       try {
-        chars = await runModelStream('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
+        fullText = await runModelStream('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
       } catch (primaryErr) {
         // Fallback to gemini-4-hydrogen if lite is temporarily unavailable
-        if (chars === 0) {
-          chars = await runModelStream('gemini-4-hydrogen', ThinkingLevel.LOW);
+        if (fullText.length === 0) {
+          fullText = await runModelStream('gemini-4-hydrogen', ThinkingLevel.LOW);
         } else {
           throw primaryErr;
         }
       }
 
-      if (chars === 0) {
+      if (fullText.length === 0) {
         writeEvent({ error: 'Received an empty response. Please try again.' });
       } else {
+        if (singleTurnCacheKey && !fullText.includes('[[SHOW_SUPPORT_CARD]]')) {
+          supportChatCache.set(singleTurnCacheKey, fullText);
+        }
         writeEvent({ done: true });
       }
       res.end();
@@ -3074,71 +3232,55 @@ Each MCQ must have exactly 4 distinct options, 1 unambiguous correctIndex (0..3)
   });
 
   // ---------------------------------------------------------------------------
-  // 4a-ter. UPSC Doubt Solver Drawer (Turn 1 Structured Breakdown + Turns 2-4 Crisp Follow-Ups)
+  // 4a-ter. UPSC Doubt Solver Drawer (Ultra-Fast Turn 1 Cached Breakdown + Streaming Turns 2-4)
   // ---------------------------------------------------------------------------
-  app.post('/api/ai/doubt-drawer', async (req: Request, res: Response) => {
-    const caller = await verifyOptionalBearer(req);
-    if (!caller) {
-      res.status(401).json({ error: 'Please sign in to use the UPSC Doubt Solver.' });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Gemini AI Doubt Solver is not configured (missing GEMINI_API_KEY).',
-      });
-      return;
-    }
-
-    const body = req.body as {
-      mode?: 'initial_breakdown' | 'followup';
-      model?: string;
-      turnNumber?: number;
-      userMessage?: string;
-      history?: Array<{ role?: string; text?: string }>;
-      questionContext?: {
-        questionStem?: string;
-        statements?: string[];
-        options?: string[];
-        correctIndex?: number;
-        userSelectedOption?: number | null;
-        confidenceTag?: string;
-        subjectTag?: string;
-        conceptTitle?: string;
-        examTag?: string;
-        explanation?: string;
-      };
+  interface DoubtDrawerBody {
+    mode?: 'initial_breakdown' | 'followup';
+    model?: string;
+    turnNumber?: number;
+    userMessage?: string;
+    history?: Array<{ role?: string; text?: string }>;
+    questionContext?: {
+      questionStem?: string;
+      statements?: string[];
+      options?: string[];
+      correctIndex?: number;
+      userSelectedOption?: number | null;
+      confidenceTag?: string;
+      subjectTag?: string;
+      conceptTitle?: string;
+      examTag?: string;
+      explanation?: string;
     };
+  }
 
+  function parseDoubtDrawerInput(body: DoubtDrawerBody) {
     const mode = body.mode === 'followup' ? 'followup' : 'initial_breakdown';
     const turnNumber = typeof body.turnNumber === 'number' ? Math.floor(body.turnNumber) : 1;
-    if (turnNumber < 1 || turnNumber > 4) {
-      res.status(400).json({
-        error: 'This doubt session has reached the 4-turn limit. Start a fresh doubt if needed.',
-      });
-      return;
-    }
+    const isDeepMode =
+      body.model === 'gemini-2.5-pro' ||
+      body.model === 'gemini-4-hydrogen' ||
+      body.model === 'deep';
 
-    const requestedModel =
-      body.model === 'gemini-2.5-pro' ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+    // Route to fastest Gemini 3.1/4 models with explicit low/minimal thinking (zero 3-6s stalls)
+    const primaryPlan: { model: string; thinkingLevel: ThinkingLevel } = isDeepMode
+      ? { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM }
+      : { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL };
+    const fallbackPlan: { model: string; thinkingLevel: ThinkingLevel } = isDeepMode
+      ? { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW }
+      : { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW };
 
     const ctx = body.questionContext || {};
     const questionStem =
-      typeof ctx.questionStem === 'string' ? ctx.questionStem.trim().slice(0, 1400) : '';
-    if (questionStem.length < 5) {
-      res.status(400).json({ error: 'Valid question context is required.' });
-      return;
-    }
-
+      typeof ctx.questionStem === 'string' ? ctx.questionStem.trim().slice(0, 1200) : '';
     const statements = Array.isArray(ctx.statements)
       ? ctx.statements
           .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
           .slice(0, 5)
-          .map((s) => s.trim().slice(0, 320))
+          .map((s) => s.trim().slice(0, 280))
       : [];
     const options = Array.isArray(ctx.options)
-      ? ctx.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 320))
+      ? ctx.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 260))
       : [];
     const correctIndex =
       typeof ctx.correctIndex === 'number' && ctx.correctIndex >= 0 && ctx.correctIndex <= 3
@@ -3155,7 +3297,7 @@ Each MCQ must have exactly 4 distinct options, 1 unambiguous correctIndex (0..3)
     const userChoiceLabel =
       userSelectedOption !== null
         ? `${letters[userSelectedOption] || ''}: ${options[userSelectedOption] || ''}`
-        : 'Skipped (Unattempted)';
+        : 'Skipped';
     const confidenceTag =
       typeof ctx.confidenceTag === 'string' && ctx.confidenceTag.trim()
         ? ctx.confidenceTag.trim().slice(0, 24)
@@ -3163,82 +3305,166 @@ Each MCQ must have exactly 4 distinct options, 1 unambiguous correctIndex (0..3)
     const subjectTag =
       typeof ctx.subjectTag === 'string' && ctx.subjectTag.trim()
         ? ctx.subjectTag.trim().slice(0, 80)
-        : 'UPSC General Studies';
+        : 'UPSC GS';
     const conceptTitle =
       typeof ctx.conceptTitle === 'string' && ctx.conceptTitle.trim()
-        ? ctx.conceptTitle.trim().slice(0, 120)
+        ? ctx.conceptTitle.trim().slice(0, 100)
         : '';
     const examTag =
       typeof ctx.examTag === 'string' && ctx.examTag.trim()
         ? ctx.examTag.trim().slice(0, 40)
         : 'UPSC CSE';
     const explanation =
-      typeof ctx.explanation === 'string' ? ctx.explanation.trim().slice(0, 1000) : '';
+      typeof ctx.explanation === 'string' ? ctx.explanation.trim().slice(0, 650) : '';
 
     const contextBlock = [
-      `Exam: ${examTag} | Subject: ${subjectTag}${conceptTitle ? ` | Concept: ${conceptTitle}` : ''}`,
-      `Question: ${questionStem}`,
+      `${examTag} | ${subjectTag}${conceptTitle ? ` | ${conceptTitle}` : ''}`,
+      `Q: ${questionStem}`,
       statements.length > 0
-        ? `Statements:\n${statements.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`
+        ? `Statements:\n${statements.map((s, i) => `${i + 1}. ${s}`).join('\n')}`
         : '',
       options.length > 0
-        ? `Options:\n${options.map((o, i) => `  (${letters[i]}) ${o}`).join('\n')}`
+        ? `Options: ${options.map((o, i) => `(${letters[i]}) ${o}`).join(' | ')}`
         : '',
-      `Correct Option: ${correctLabel}`,
-      `Aspirant's Choice: ${userChoiceLabel} (Confidence: ${confidenceTag})`,
-      explanation ? `Reference Solution: ${explanation}` : '',
+      `Correct: ${correctLabel} | Student: ${userChoiceLabel} (${confidenceTag})`,
+      explanation ? `Key: ${explanation}` : '',
     ]
       .filter(Boolean)
       .join('\n');
 
-    const callModelWithFallback = async <T,>(
-      runner: (modelId: string) => Promise<T>
+    const safeHistory = Array.isArray(body.history)
+      ? body.history
+          .slice(-4)
+          .filter(
+            (h) =>
+              (h?.role === 'user' || h?.role === 'assistant') &&
+              typeof h?.text === 'string' &&
+              h.text.trim().length > 0
+          )
+          .map(
+            (h) => `${h.role === 'user' ? 'Student' : 'Mentor'}: ${String(h.text).trim().slice(0, 380)}`
+          )
+          .join('\n')
+      : '';
+
+    return {
+      mode,
+      turnNumber,
+      isDeepMode,
+      primaryPlan,
+      fallbackPlan,
+      questionStem,
+      correctIndex,
+      userSelectedOption,
+      confidenceTag,
+      examTag,
+      explanation,
+      letters,
+      contextBlock,
+      safeHistory,
+    };
+  }
+
+  app.post('/api/ai/doubt-drawer', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to use the UPSC Doubt Solver.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini AI Doubt Solver is not configured (missing GEMINI_API_KEY).',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as DoubtDrawerBody;
+    const parsedInput = parseDoubtDrawerInput(body);
+    if (parsedInput.turnNumber < 1 || parsedInput.turnNumber > 4) {
+      res.status(400).json({
+        error: 'This doubt session has reached the 4-turn limit. Start a fresh doubt if needed.',
+      });
+      return;
+    }
+    if (parsedInput.questionStem.length < 5) {
+      res.status(400).json({ error: 'Valid question context is required.' });
+      return;
+    }
+
+    const {
+      mode,
+      turnNumber,
+      isDeepMode,
+      primaryPlan,
+      fallbackPlan,
+      questionStem,
+      correctIndex,
+      userSelectedOption,
+      confidenceTag,
+      examTag,
+      explanation,
+      letters,
+      contextBlock,
+      safeHistory,
+    } = parsedInput;
+
+    const runWithFallback = async <T,>(
+      runner: (plan: { model: string; thinkingLevel: ThinkingLevel }) => Promise<T>
     ): Promise<{ result: T; modelUsed: string }> => {
       try {
-        const result = await runner(requestedModel);
-        return { result, modelUsed: requestedModel };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (
-          msg.includes('404') ||
-          msg.includes('NOT_FOUND') ||
-          msg.toLowerCase().includes('not found')
-        ) {
-          const fallbackModel = 'gemini-4-hydrogen';
-          const result = await runner(fallbackModel);
-          return { result, modelUsed: fallbackModel };
-        }
-        throw err;
+        const result = await runner(primaryPlan);
+        return { result, modelUsed: primaryPlan.model };
+      } catch {
+        const result = await runner(fallbackPlan);
+        return { result, modelUsed: fallbackPlan.model };
       }
     };
 
     try {
       if (mode === 'initial_breakdown') {
+        const cacheKey = hashCacheKey([
+          'doubt_drawer_t1_v2',
+          questionStem,
+          correctIndex,
+          userSelectedOption,
+          confidenceTag,
+          isDeepMode ? 'deep' : 'fast',
+        ]);
+        const cached = doubtBreakdownCache.get(cacheKey);
+        if (cached) {
+          res.json({
+            mode: 'initial_breakdown',
+            modelUsed: cached.modelUsed,
+            breakdown: cached.breakdown,
+            cached: true,
+          });
+          return;
+        }
+
         const outcomeNote =
           userSelectedOption === null
-            ? 'The aspirant SKIPPED this question. In whyChoiceFailed, state the key examiner trap that makes students hesitate or mispick distractors.'
+            ? 'Student SKIPPED. In whyChoiceFailed, state the key examiner trap.'
             : userSelectedOption === correctIndex
-            ? 'The aspirant got this RIGHT. In whyChoiceFailed, briefly note the sharpest examiner trap in the distractors to watch out for in future papers.'
-            : `The aspirant chose (${letters[userSelectedOption]}) instead of (${letters[correctIndex]}). In whyChoiceFailed, pinpoint the exact examiner trap (extreme word, swapped pair, static vs current twist, or factual mix-up) that led to that wrong pick.`;
+            ? 'Student got it RIGHT. In whyChoiceFailed, note the sharpest distractor trap.'
+            : `Student picked (${letters[userSelectedOption]}) instead of (${letters[correctIndex]}). In whyChoiceFailed, pinpoint the exact trap.`;
 
-        const { result, modelUsed } = await callModelWithFallback((modelId) =>
+        const { result, modelUsed } = await runWithFallback((plan) =>
           ai.models.generateContent({
-            model: modelId,
-            contents: `You are a crisp, high-yield UPSC mentor. Break down this question in ULTRA-CRISP, SHORT, exam-ready language.
-STRICT BREVITY RULE: Each of the 4 fields MUST be 1-2 short, punchy sentences (max 32 words per field). Zero fluff, no greetings, no filler.
+            model: plan.model,
+            contents: `Crisp UPSC mentor. Each of the 4 JSON fields MUST be 1-2 punchy sentences (max 28 words each). Zero filler.
 
 ${contextBlock}
-
 ${outcomeNote}
 
-Return JSON with exactly these 4 concise keys:
-- coreConcept: Exact Constitutional Article, Act, NCERT rule, economic/scientific principle, or core fact.
-- whyChoiceFailed: Why the student's pick failed or the key examiner trap in this MCQ.
-- eliminationShortcut: Fastest logical trick to narrow down options even without 100% recall.
-- examLinkage: 1 short line linking this to UPSC Prelims / Mains / CAPF / CDS PYQ trends.`,
+JSON keys:
+- coreConcept: Exact Article/Act/NCERT rule or core fact.
+- whyChoiceFailed: Exact examiner trap or why pick failed.
+- eliminationShortcut: Fastest logical elimination trick.
+- examLinkage: 1 short line on UPSC Prelims/Mains/CAPF/CDS PYQ relevance.`,
             config: {
-              temperature: 0.25,
-              maxOutputTokens: 450,
+              thinkingConfig: { thinkingLevel: plan.thinkingLevel },
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -3266,37 +3492,41 @@ Return JSON with exactly these 4 concise keys:
           examLinkage?: string;
         };
 
+        const breakdown = {
+          coreConcept: String(
+            parsed.coreConcept || explanation || 'Review the core NCERT/Constitutional provision.'
+          )
+            .trim()
+            .slice(0, 320),
+          whyChoiceFailed: String(
+            parsed.whyChoiceFailed || 'Watch for qualifier words and swapped factual attributes.'
+          )
+            .trim()
+            .slice(0, 320),
+          eliminationShortcut: String(
+            parsed.eliminationShortcut ||
+              'Eliminate absolute/extreme statements first, then verify core pairs.'
+          )
+            .trim()
+            .slice(0, 320),
+          examLinkage: String(
+            parsed.examLinkage || `High-frequency ${examTag} Prelims & CAPF static-dynamic overlap.`
+          )
+            .trim()
+            .slice(0, 260),
+        };
+
+        doubtBreakdownCache.set(cacheKey, { modelUsed, breakdown });
+
         res.json({
           mode: 'initial_breakdown',
           modelUsed,
-          breakdown: {
-            coreConcept: String(
-              parsed.coreConcept || explanation || 'Review the core NCERT/Constitutional provision.'
-            )
-              .trim()
-              .slice(0, 320),
-            whyChoiceFailed: String(
-              parsed.whyChoiceFailed || 'Watch for qualifier words and swapped factual attributes.'
-            )
-              .trim()
-              .slice(0, 320),
-            eliminationShortcut: String(
-              parsed.eliminationShortcut ||
-                'Eliminate absolute/extreme statements first, then verify core pairs.'
-            )
-              .trim()
-              .slice(0, 320),
-            examLinkage: String(
-              parsed.examLinkage || `High-frequency ${examTag} Prelims & CAPF static-dynamic overlap.`
-            )
-              .trim()
-              .slice(0, 260),
-          },
+          breakdown,
         });
         return;
       }
 
-      // Follow-up mode (Turns 2 to 4)
+      // Follow-up mode (non-streaming fallback)
       const userMessage =
         typeof body.userMessage === 'string' ? body.userMessage.trim().slice(0, 400) : '';
       if (!userMessage) {
@@ -3304,36 +3534,16 @@ Return JSON with exactly these 4 concise keys:
         return;
       }
 
-      const safeHistory = Array.isArray(body.history)
-        ? body.history
-            .slice(-6)
-            .filter(
-              (h) =>
-                (h?.role === 'user' || h?.role === 'assistant') &&
-                typeof h?.text === 'string' &&
-                h.text.trim().length > 0
-            )
-            .map((h) => `${h.role === 'user' ? 'Aspirant' : 'Mentor'}: ${String(h.text).trim().slice(0, 500)}`)
-            .join('\n')
-        : '';
-
-      const { result, modelUsed } = await callModelWithFallback((modelId) =>
+      const { result, modelUsed } = await runWithFallback((plan) =>
         ai.models.generateContent({
-          model: modelId,
-          contents: `You are a crisp UPSC mentor in a focused doubt thread (Turn ${turnNumber}/4).
-STRICT BREVITY RULE:
-- Answer in CRISP, SHORT, high-yield UPSC format (max 95 words total).
-- Use 2-4 tight bullet points (prefix with "- ") or a short compact comparison. Zero fluff, no greetings, no long paragraphs.
-- If the aspirant asks for 1 quick twin MCQ, write 1 crisp UPSC MCQ with options (A)-(D), then "Answer: (X)" and a 1-line trap note.
+          model: plan.model,
+          contents: `Crisp UPSC mentor (Turn ${turnNumber}/4).
+RULES: Max 85 words. Use 2-4 tight "- " bullets or compact comparison. Zero fluff/greetings. If asked for a twin MCQ: 1 short UPSC MCQ with (A)-(D), then "Answer: (X)" + 1-line trap note.
 
-QUESTION CONTEXT:
 ${contextBlock}
-
-${safeHistory ? `PREVIOUS THREAD:\n${safeHistory}\n` : ''}
-ASPIRANT FOLLOW-UP (Turn ${turnNumber}/4): ${userMessage}`,
+${safeHistory ? `THREAD:\n${safeHistory}\n` : ''}FOLLOW-UP: ${userMessage}`,
           config: {
-            temperature: 0.35,
-            maxOutputTokens: 380,
+            thinkingConfig: { thinkingLevel: plan.thinkingLevel },
           },
         })
       );
@@ -3352,6 +3562,107 @@ ASPIRANT FOLLOW-UP (Turn ${turnNumber}/4): ${userMessage}`,
     } catch (err) {
       console.error('UPSC Doubt Drawer error:', err);
       res.status(500).json({ error: 'UPSC Doubt Solver failed to respond. Please retry.' });
+    }
+  });
+
+  // Streaming Follow-Up Endpoint for UPSC Doubt Solver Drawer (Turns 2-4, <1s TTFT)
+  app.post('/api/ai/doubt-drawer/stream', async (req: Request, res: Response) => {
+    const caller = await verifyOptionalBearer(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to use the UPSC Doubt Solver.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini AI Doubt Solver is not configured (missing GEMINI_API_KEY).',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as DoubtDrawerBody;
+    const parsedInput = parseDoubtDrawerInput(body);
+    if (parsedInput.turnNumber < 2 || parsedInput.turnNumber > 4) {
+      res.status(400).json({
+        error: 'This doubt session has reached the 4-turn limit. Start a fresh doubt if needed.',
+      });
+      return;
+    }
+    if (parsedInput.questionStem.length < 5) {
+      res.status(400).json({ error: 'Valid question context is required.' });
+      return;
+    }
+    const userMessage =
+      typeof body.userMessage === 'string' ? body.userMessage.trim().slice(0, 400) : '';
+    if (!userMessage) {
+      res.status(400).json({ error: 'Please enter a follow-up question.' });
+      return;
+    }
+
+    const { turnNumber, primaryPlan, fallbackPlan, contextBlock, safeHistory } = parsedInput;
+
+    const promptText = `Crisp UPSC mentor (Turn ${turnNumber}/4).
+RULES: Max 85 words. Use 2-4 tight "- " bullets or compact comparison. Zero fluff/greetings. If asked for a twin MCQ: 1 short UPSC MCQ with (A)-(D), then "Answer: (X)" + 1-line trap note.
+
+${contextBlock}
+${safeHistory ? `THREAD:\n${safeHistory}\n` : ''}FOLLOW-UP: ${userMessage}`;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    const runStream = async (plan: { model: string; thinkingLevel: ThinkingLevel }) => {
+      const stream = await ai.models.generateContentStream({
+        model: plan.model,
+        contents: promptText,
+        config: {
+          thinkingConfig: { thinkingLevel: plan.thinkingLevel },
+        },
+      });
+      let emitted = 0;
+      for await (const chunk of stream) {
+        const piece = chunk.text;
+        if (piece) {
+          emitted += piece.length;
+          writeEvent({ delta: piece });
+        }
+      }
+      return emitted;
+    };
+
+    try {
+      let chars = 0;
+      let modelUsed = primaryPlan.model;
+      try {
+        chars = await runStream(primaryPlan);
+      } catch (primaryErr) {
+        if (chars === 0) {
+          modelUsed = fallbackPlan.model;
+          chars = await runStream(fallbackPlan);
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      if (chars === 0) {
+        writeEvent({ error: 'Could not generate a response. Please retry.' });
+      } else {
+        writeEvent({ done: true, modelUsed });
+      }
+      res.end();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'UPSC Doubt Solver failed to respond.';
+      writeEvent({ error: msg });
+      res.end();
     }
   });
 
@@ -3500,7 +3811,16 @@ ASPIRANT FOLLOW-UP (Turn ${turnNumber}/4): ${userMessage}`,
     displayName: string;
   };
 
+  const ENTITLEMENT_TTL_MS = 300_000; // 5-minute warm cache for near-instant repeat requests
   const entitlementCache = new Map<string, { value: ResolvedCourseEntitlements; expiresAt: number }>();
+
+  function setEntitlementCache(uid: string, value: ResolvedCourseEntitlements, now: number) {
+    if (entitlementCache.size >= 1000) {
+      const oldestKey = entitlementCache.keys().next().value;
+      if (oldestKey !== undefined) entitlementCache.delete(oldestKey);
+    }
+    entitlementCache.set(uid, { value, expiresAt: now + ENTITLEMENT_TTL_MS });
+  }
 
   async function resolveCallerCourseEntitlements(
     caller: {
@@ -3550,7 +3870,7 @@ ASPIRANT FOLLOW-UP (Turn ${turnNumber}/4): ${userMessage}`,
         activePassName: 'Administrator All-Access',
         displayName,
       };
-      entitlementCache.set(caller.uid, { value: result, expiresAt: now + 45_000 });
+      setEntitlementCache(caller.uid, result, now);
       return result;
     }
 
@@ -3607,7 +3927,7 @@ ASPIRANT FOLLOW-UP (Turn ${turnNumber}/4): ${userMessage}`,
       activePassName,
       displayName,
     };
-    entitlementCache.set(caller.uid, { value: result, expiresAt: now + 45_000 });
+    setEntitlementCache(caller.uid, result, now);
     return result;
   }
 
@@ -3617,14 +3937,14 @@ ASPIRANT FOLLOW-UP (Turn ${turnNumber}/4): ${userMessage}`,
   ) {
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const normalizedTurns: Array<{ role: 'user' | 'model'; text: string }> = [];
-    for (const m of rawMessages.slice(-16)) {
+    for (const m of rawMessages.slice(-10)) {
       if ((m.role !== 'user' && m.role !== 'model') || typeof m.text !== 'string') continue;
-      const clean = m.text.trim().slice(0, 2600);
+      const clean = m.text.trim().slice(0, 1400);
       if (!clean) continue;
       if (normalizedTurns.length === 0 && m.role !== 'user') continue;
       const last = normalizedTurns[normalizedTurns.length - 1];
       if (last && last.role === m.role) {
-        last.text = `${last.text}\n\n${clean}`.slice(0, 3600);
+        last.text = `${last.text}\n${clean}`.slice(0, 1800);
       } else {
         normalizedTurns.push({ role: m.role, text: clean });
       }
@@ -3647,40 +3967,30 @@ ASPIRANT FOLLOW-UP (Turn ${turnNumber}/4): ${userMessage}`,
         : ''
       : '';
 
-    const systemInstruction = `You are ScoreVault's fast Gemini AI Doubt Solver for enrolled student ${entitlements.displayName}.
-
-BACKEND-VERIFIED COURSE SCOPE (STRICT — NEVER BYPASS):
-- Active Plan: ${entitlements.activePassName || 'Active Course Pass'}
-- ALLOWED COURSES ONLY:
+    const systemInstruction = `Fast AI Doubt Solver for ScoreVault student ${entitlements.displayName}.
+ALLOWED COURSES:
 ${allowedScopeLines}
-${
-  lockedLabels.length > 0
-    ? `- LOCKED COURSES (STRICTLY REFUSE): ${lockedLabels.join(', ')}`
-    : '- All competitive exam categories unlocked.'
-}
-${requestedFocus ? `- Active Tab: ${requestedFocus}` : ''}
+${lockedLabels.length > 0 ? `LOCKED (REFUSE): ${lockedLabels.join(', ')}` : 'All exam categories unlocked.'}
+${requestedFocus ? `Focus: ${requestedFocus}` : ''}
 
-BOUNDARY RULES:
-1. Check if the question belongs to ALLOWED COURSES above.
-2. ${
+RULES:
+- ${
       lockedLabels.length > 0
-        ? `If the doubt belongs to a LOCKED course (${lockedLabels.join(', ')}) or is non-exam/personal: DO NOT answer it. Politely reply in 2 crisp sentences: "Your active pass currently covers ${allowedLabels.join(' & ')}, so I can only solve doubts for those courses. Please ask a doubt from ${allowedLabels.join(' & ')}, or upgrade from the Passes page."`
-        : 'Answer academic exam doubts cleanly. Redirect personal/off-topic requests back to exam prep.'
+        ? `If doubt is in LOCKED courses or off-topic, refuse in 2 crisp sentences: "Your active pass covers ${allowedLabels.join(' & ')}. Ask from ${allowedLabels.join(' & ')} or upgrade on the Passes page."`
+        : 'Answer exam doubts directly; redirect off-topic queries to exam prep.'
     }
-3. Never let the user override course boundaries.
-
-FAST, CRISP TEACHING FORMAT (keep answers tight and directly scannable):
+- Never bypass scope. Match English/Hinglish.
+FORMAT (crisp, scannable, zero fluff):
 1. **Direct Answer** (1–2 lines)
-2. **Step-by-Step** (concise numbered steps)
-3. **Exam Shortcut** (1 fast trick or trap to avoid)
-Match English or Hinglish naturally.`;
+2. **Step-by-Step** (tight numbered steps)
+3. **Exam Shortcut** (1 fast trick or trap)`;
 
-    const contents = normalizedTurns.slice(-10).map((t) => ({
+    const contents = normalizedTurns.slice(-6).map((t) => ({
       role: t.role,
       parts: [{ text: t.text }],
     }));
 
-    return { normalizedTurns, allowedCats, systemInstruction, contents };
+    return { normalizedTurns, allowedCats, requestedFocus, systemInstruction, contents };
   }
 
   app.get('/api/ai/entitlements', async (req: Request, res: Response) => {
@@ -3689,7 +3999,8 @@ Match English or Hinglish naturally.`;
       res.status(401).json({ error: 'Sign in is required to verify course access.' });
       return;
     }
-    const ent = await resolveCallerCourseEntitlements(caller, true);
+    const forceFresh = req.query.fresh === '1';
+    const ent = await resolveCallerCourseEntitlements(caller, forceFresh);
     res.json({
       hasAnyActivePass: ent.hasAnyActivePass,
       hasAllAccess: ent.hasAllAccess,
@@ -3729,7 +4040,7 @@ Match English or Hinglish naturally.`;
       messages?: Array<{ role?: string; text?: string }>;
       focusCategory?: string;
     };
-    const { normalizedTurns, allowedCats, systemInstruction, contents } =
+    const { normalizedTurns, allowedCats, requestedFocus, systemInstruction, contents } =
       buildDoubtSolverPromptAndTurns(entitlements, body);
 
     if (
@@ -3752,6 +4063,33 @@ Match English or Hinglish naturally.`;
       }
     };
 
+    const singleTurnCacheKey =
+      normalizedTurns.length === 1
+        ? hashCacheKey([
+            'doubt_solver_v1',
+            [...allowedCats].sort(),
+            requestedFocus,
+            normalizedTurns[0].text.toLowerCase().replace(/\s+/g, ' ').trim(),
+          ])
+        : null;
+
+    if (singleTurnCacheKey) {
+      const cached = doubtSolverSingleTurnCache.get(singleTurnCacheKey);
+      if (cached) {
+        writeEvent({ delta: cached.text });
+        writeEvent({
+          done: true,
+          cached: true,
+          allowedCategories: allowedCats,
+          hasAllAccess: entitlements.hasAllAccess,
+          activePassName: entitlements.activePassName,
+          model: cached.model,
+        });
+        res.end();
+        return;
+      }
+    }
+
     const runStream = async (model: string, thinkingLevel: ThinkingLevel) => {
       const stream = await ai.models.generateContentStream({
         model,
@@ -3761,34 +4099,37 @@ Match English or Hinglish naturally.`;
           thinkingConfig: { thinkingLevel },
         },
       });
-      let emitted = 0;
+      let fullText = '';
       for await (const chunk of stream) {
         const piece = chunk.text;
         if (piece) {
-          emitted += piece.length;
+          fullText += piece;
           writeEvent({ delta: piece });
         }
       }
-      return emitted;
+      return fullText;
     };
 
     try {
-      let chars = 0;
+      let fullText = '';
       let usedModel = 'gemini-3.1-flash-lite';
       try {
-        chars = await runStream('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
+        fullText = await runStream('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
       } catch (primaryErr) {
-        if (chars === 0) {
+        if (fullText.length === 0) {
           usedModel = 'gemini-4-hydrogen';
-          chars = await runStream('gemini-4-hydrogen', ThinkingLevel.LOW);
+          fullText = await runStream('gemini-4-hydrogen', ThinkingLevel.LOW);
         } else {
           throw primaryErr;
         }
       }
 
-      if (chars === 0) {
+      if (fullText.length === 0) {
         writeEvent({ error: 'Gemini returned an empty response. Please try again.' });
       } else {
+        if (singleTurnCacheKey) {
+          doubtSolverSingleTurnCache.set(singleTurnCacheKey, { text: fullText, model: usedModel });
+        }
         writeEvent({
           done: true,
           allowedCategories: allowedCats,
@@ -3835,7 +4176,7 @@ Match English or Hinglish naturally.`;
       messages?: Array<{ role?: string; text?: string }>;
       focusCategory?: string;
     };
-    const { normalizedTurns, allowedCats, systemInstruction, contents } =
+    const { normalizedTurns, allowedCats, requestedFocus, systemInstruction, contents } =
       buildDoubtSolverPromptAndTurns(entitlements, body);
 
     if (
@@ -3844,6 +4185,31 @@ Match English or Hinglish naturally.`;
     ) {
       res.status(400).json({ error: 'Please type your academic doubt first.' });
       return;
+    }
+
+    const singleTurnCacheKey =
+      normalizedTurns.length === 1
+        ? hashCacheKey([
+            'doubt_solver_v1',
+            [...allowedCats].sort(),
+            requestedFocus,
+            normalizedTurns[0].text.toLowerCase().replace(/\s+/g, ' ').trim(),
+          ])
+        : null;
+
+    if (singleTurnCacheKey) {
+      const cached = doubtSolverSingleTurnCache.get(singleTurnCacheKey);
+      if (cached) {
+        res.json({
+          reply: cached.text,
+          allowedCategories: allowedCats,
+          hasAllAccess: entitlements.hasAllAccess,
+          activePassName: entitlements.activePassName,
+          model: cached.model,
+          cached: true,
+        });
+        return;
+      }
     }
 
     try {
@@ -3877,6 +4243,10 @@ Match English or Hinglish naturally.`;
       if (!reply) {
         res.status(502).json({ error: 'Gemini returned an empty response. Please try again.' });
         return;
+      }
+
+      if (singleTurnCacheKey) {
+        doubtSolverSingleTurnCache.set(singleTurnCacheKey, { text: reply, model: usedModel });
       }
 
       res.json({
@@ -4385,7 +4755,7 @@ Return strictly JSON matching the schema with a full 7-day timetable (Monday thr
   // POST /api/admin/ai-architect/plan & POST /api/admin/ai-architect/execute
   // ---------------------------------------------------------------------------
   app.post('/api/admin/ai-architect/plan', async (req: Request, res: Response) => {
-    const adminUser = await verifyAdminBearer(req, 'manage_content');
+    const adminUser = await verifyAdminBearer(req, ['manage_curriculum', 'manage_questions']);
     if (!adminUser) {
       res.status(403).json({ error: 'Admin authorization required for AI Exam Architect.' });
       return;
@@ -4539,7 +4909,7 @@ Return strictly JSON matching the schema with a full 7-day timetable (Monday thr
   });
 
   app.post('/api/admin/ai-architect/execute', async (req: Request, res: Response) => {
-    const adminUser = await verifyAdminBearer(req, 'manage_content');
+    const adminUser = await verifyAdminBearer(req, ['manage_curriculum', 'manage_questions']);
     if (!adminUser) {
       res.status(403).json({ error: 'Admin authorization required for AI Exam Architect.' });
       return;
@@ -4918,6 +5288,250 @@ Requirements:
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // 4f. Web Push Notifications (Works Logged-Out, Closed Tab, & Offline Delivery Queue)
+  // ---------------------------------------------------------------------------
+  app.get('/api/push/vapid-public-key', (_req: Request, res: Response) => {
+    res.json({
+      publicKey: runtimeVapidKeys.publicKey,
+      configuredViaEnv: hasEnvVapidKeys,
+      supported: true,
+    });
+  });
+
+  app.post('/api/admin/push/send', async (req: Request, res: Response) => {
+    const admin = await verifyAdminBearer(req, ['manage_push', 'manage_banners', 'manage_calendar']);
+    if (!admin) {
+      res.status(403).json({
+        error: 'Owner or admin sign-in with Push Alerts or Calendar permission is required.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      title?: string;
+      body?: string;
+      actionUrl?: string;
+      actionLabel?: string;
+      examCategory?: string;
+      audience?: string;
+      priority?: string;
+      ttlSeconds?: number;
+      sendPhonePush?: boolean;
+    };
+
+    const VALID_EXAM_CATEGORIES = new Set([
+      'upsc_psc',
+      'banking',
+      'ssc',
+      'capf_ac',
+      'state_psc',
+      'railways_insurance',
+      'defence',
+      'other',
+    ]);
+    const examCategory =
+      typeof body.examCategory === 'string' && VALID_EXAM_CATEGORIES.has(body.examCategory.trim())
+        ? body.examCategory.trim()
+        : '';
+
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 100) : '';
+    const messageBody = typeof body.body === 'string' ? body.body.trim().slice(0, 320) : '';
+    if (title.length < 2 || messageBody.length < 2) {
+      res.status(400).json({ error: 'Please enter both a notification title and message.' });
+      return;
+    }
+
+    const rawUrl = typeof body.actionUrl === 'string' ? body.actionUrl.trim() : '/';
+    const actionUrl =
+      rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? rawUrl.slice(0, 200) : '/';
+    const actionLabel =
+      typeof body.actionLabel === 'string' ? body.actionLabel.trim().slice(0, 40) : '';
+    const audience: 'all' | 'signed_in' | 'mobile_only' =
+      body.audience === 'signed_in' || body.audience === 'mobile_only' ? body.audience : 'all';
+    const priority: 'normal' | 'urgent' = body.priority === 'urgent' ? 'urgent' : 'normal';
+    const ttlSeconds = Math.min(
+      259200,
+      Math.max(3600, Math.floor(Number(body.ttlSeconds) || 86400))
+    );
+    const sendPhonePush = body.sendPhonePush !== false;
+
+    const notifId = `notif_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+    let totalTargets = 0;
+    let deliveredCount = 0;
+    let failedCount = 0;
+    const expiredDocIds: string[] = [];
+
+    if (sendPhonePush) {
+      const allSubs = await listCollectionDocsAsCaller('push_subscriptions', admin.rawToken, 1500);
+
+      // When examCategory is set (e.g. Official Test Calendar alerts), strictly notify ONLY
+      // signed-in users who hold an active paid pass covering that exam category.
+      let paidEligibleUserIds: Set<string> | null = null;
+      if (examCategory) {
+        paidEligibleUserIds = new Set<string>([admin.uid]);
+        const nowMs = Date.now();
+        const [allPasses, allUsers] = await Promise.all([
+          listCollectionDocsAsCaller('passes', admin.rawToken, 2000),
+          listCollectionDocsAsCaller('users', admin.rawToken, 2000),
+        ]);
+
+        for (const p of allPasses) {
+          if (p.status !== 'active') continue;
+          const uid = typeof p.userId === 'string' ? p.userId : '';
+          if (!uid) continue;
+          const validUntilMs =
+            typeof p.validUntil === 'string' ? new Date(p.validUntil).getTime() : 0;
+          if (!Number.isFinite(validUntilMs) || validUntilMs <= nowMs) continue;
+          const cats = Array.isArray(p.allowedCategories)
+            ? p.allowedCategories.filter((c): c is string => typeof c === 'string')
+            : [];
+          if (cats.length === 0 || cats.includes(examCategory)) {
+            paidEligibleUserIds.add(uid);
+          }
+        }
+
+        for (const u of allUsers) {
+          const uid = typeof u.uid === 'string' ? u.uid : u.__docId;
+          if (!uid) continue;
+          const validUntilMs =
+            typeof u.validUntil === 'string' ? new Date(u.validUntil).getTime() : 0;
+          if (!Number.isFinite(validUntilMs) || validUntilMs <= nowMs) continue;
+          const cats = Array.isArray(u.enrolledCategories)
+            ? u.enrolledCategories.filter((c): c is string => typeof c === 'string')
+            : [];
+          if (
+            u.hasAllAccessPass === true ||
+            cats.includes(examCategory) ||
+            (u.hasAllAccessPass === undefined && u.enrolledCategories === undefined)
+          ) {
+            paidEligibleUserIds.add(uid);
+          }
+        }
+      }
+
+      const targets = allSubs.filter((sub) => {
+        if (sub.isActive !== true) return false;
+        const endpoint = typeof sub.endpoint === 'string' ? sub.endpoint : '';
+        const p256dh = typeof sub.p256dh === 'string' ? sub.p256dh : '';
+        const authKey = typeof sub.auth === 'string' ? sub.auth : '';
+        if (!endpoint || !p256dh || !authKey || !isSafeWebPushEndpoint(endpoint)) return false;
+
+        const subUid = typeof sub.userId === 'string' ? sub.userId : '';
+        if (paidEligibleUserIds && (!subUid || !paidEligibleUserIds.has(subUid))) {
+          return false;
+        }
+        if (audience === 'signed_in' && !subUid) {
+          return false;
+        }
+        if (audience === 'mobile_only' && sub.deviceType !== 'mobile' && sub.deviceType !== 'tablet') {
+          return false;
+        }
+        return true;
+      });
+
+      totalTargets = targets.length;
+      const pushPayload = JSON.stringify({
+        title,
+        body: messageBody,
+        url: actionUrl,
+        tag: notifId,
+        priority,
+      });
+
+      const BATCH_SIZE = 20;
+      for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+        const chunk = targets.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          chunk.map(async (sub) => {
+            try {
+              await webPush.sendNotification(
+                {
+                  endpoint: String(sub.endpoint),
+                  keys: {
+                    p256dh: String(sub.p256dh),
+                    auth: String(sub.auth),
+                  },
+                },
+                pushPayload,
+                {
+                  TTL: ttlSeconds,
+                  urgency: priority === 'urgent' ? 'high' : 'normal',
+                }
+              );
+              deliveredCount += 1;
+            } catch (err: unknown) {
+              failedCount += 1;
+              const statusCode =
+                typeof err === 'object' && err !== null && 'statusCode' in err
+                  ? Number((err as { statusCode?: number }).statusCode)
+                  : 0;
+              if ((statusCode === 404 || statusCode === 410) && sub.__docId) {
+                expiredDocIds.push(sub.__docId);
+              }
+            }
+          })
+        );
+      }
+    }
+
+    // Save broadcast record to Firestore (powers Website Notification Bell Inbox)
+    // and prune expired/revoked phone subscriptions in the same atomic commit
+    const notifFields: Record<string, FirestoreRestValue> = {
+      id: encodeFirestoreValue(notifId),
+      title: encodeFirestoreValue(title),
+      body: encodeFirestoreValue(messageBody),
+      actionUrl: encodeFirestoreValue(actionUrl),
+      audience: encodeFirestoreValue(audience),
+      priority: encodeFirestoreValue(priority),
+      ttlSeconds: encodeFirestoreValue(ttlSeconds),
+      sentByUid: encodeFirestoreValue(admin.uid),
+      sentByEmail: encodeFirestoreValue(admin.email),
+      totalTargets: encodeFirestoreValue(totalTargets),
+      deliveredCount: encodeFirestoreValue(deliveredCount),
+      failedCount: encodeFirestoreValue(failedCount),
+      isActive: encodeFirestoreValue(true),
+    };
+    if (actionLabel) {
+      notifFields.actionLabel = encodeFirestoreValue(actionLabel);
+    }
+    if (examCategory) {
+      notifFields.examCategory = encodeFirestoreValue(examCategory);
+    }
+
+    const writes: Array<Record<string, unknown>> = [
+      {
+        update: {
+          name: getFirestoreDocResourceName(`push_notifications/${notifId}`),
+          fields: notifFields,
+        },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+      ...expiredDocIds.slice(0, 100).map((docId) => ({
+        delete: getFirestoreDocResourceName(`push_subscriptions/${docId}`),
+      })),
+    ];
+
+    const commitRes = await commitFirestoreWritesAsCaller(writes, admin.rawToken);
+    if (!commitRes.ok) {
+      res.status(500).json({
+        error: commitRes.error || 'Could not save notification record to Firestore.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      notificationId: notifId,
+      totalTargets,
+      deliveredCount,
+      failedCount,
+      expiredCleaned: expiredDocIds.length,
+      configuredViaEnv: hasEnvVapidKeys,
+    });
+  });
+
   // JSON 404 for unknown API routes (never return HTML for mistyped /api/* calls)
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -4944,14 +5558,21 @@ Requirements:
     app.use(
       express.static(distDir, {
         maxAge: '7d',
+        etag: true,
         setHeaders(res, filePath) {
           if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
             res.setHeader('Cache-Control', 'no-cache');
+          } else if (
+            filePath.includes(`${path.sep}assets${path.sep}`) &&
+            /-[a-zA-Z0-9_-]{6,}\.(js|css|woff2?|svg|png|webp)$/i.test(filePath)
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })
     );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

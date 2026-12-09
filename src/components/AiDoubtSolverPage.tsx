@@ -146,9 +146,13 @@ export function AiDoubtSolverPage({
     [profile, userPasses]
   );
 
+  const hasOptimisticAccess = Boolean(user && (isAdmin || clientScopes.hasAnyActive));
+
   // Authoritative backend-verified course entitlements
   const [backendEnt, setBackendEnt] = useState<AiCourseEntitlements | null>(null);
-  const [verifyingAccess, setVerifyingAccess] = useState<boolean>(Boolean(user));
+  const [verifyingAccess, setVerifyingAccess] = useState<boolean>(
+    Boolean(user && !hasOptimisticAccess)
+  );
   const [focusCategory, setFocusCategory] = useState<ExamCategory | 'all'>('all');
 
   const [messages, setMessages] = useState<DoubtTurn[]>([]);
@@ -161,7 +165,7 @@ export function AiDoubtSolverPage({
   const consumedPromptRef = useRef<string>('');
   const abortRef = useRef<AbortController | null>(null);
 
-  // Verify user's purchased courses directly from backend Firestore
+  // Verify user's purchased courses from backend (non-blocking when client already knows pass is active)
   useEffect(() => {
     if (!user) {
       setBackendEnt(null);
@@ -169,7 +173,9 @@ export function AiDoubtSolverPage({
       return;
     }
     let cancelled = false;
-    setVerifyingAccess(true);
+    if (!hasOptimisticAccess) {
+      setVerifyingAccess(true);
+    }
     void fetchAiEntitlements()
       .then((ent) => {
         if (!cancelled) setBackendEnt(ent);
@@ -193,7 +199,7 @@ export function AiDoubtSolverPage({
     return () => {
       cancelled = true;
     };
-  }, [user, isAdmin, clientScopes, profile?.activePassName]);
+  }, [user, isAdmin, clientScopes, hasOptimisticAccess, profile?.activePassName]);
 
   useEffect(() => {
     return () => {
@@ -235,7 +241,10 @@ export function AiDoubtSolverPage({
   }, [initialPrompt]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    chatEndRef.current?.scrollIntoView({
+      behavior: sending ? 'auto' : 'smooth',
+      block: 'nearest',
+    });
   }, [messages, sending]);
 
   const activeStarters = useMemo(() => {
@@ -314,13 +323,24 @@ export function AiDoubtSolverPage({
       streaming: true,
     };
 
-    const historyForApi = [...messages, userTurn].map((m) => ({ role: m.role, text: m.text }));
+    const historyForApi = [...messages, userTurn]
+      .slice(-6)
+      .map((m) => ({ role: m.role, text: m.text }));
     setMessages((prev) => [...prev, userTurn, placeholderTurn]);
     setInput('');
     setSending(true);
 
     const controller = new AbortController();
     abortRef.current = controller;
+
+    let latestLiveText = '';
+    let rafId: number | null = null;
+    const cancelRaf = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
 
     try {
       const fullReply = await streamAiDoubtSolver(
@@ -329,23 +349,33 @@ export function AiDoubtSolverPage({
           focusCategory: focusCategory !== 'all' ? focusCategory : undefined,
         },
         (liveText) => {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === modelTurnId ? { ...m, text: liveText } : m))
-          );
+          latestLiveText = liveText;
+          if (rafId === null) {
+            rafId = window.requestAnimationFrame(() => {
+              rafId = null;
+              const snapshotText = latestLiveText;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === modelTurnId ? { ...m, text: snapshotText } : m))
+              );
+            });
+          }
         },
         controller.signal
       );
 
+      cancelRaf();
       setMessages((prev) =>
         prev.map((m) =>
           m.id === modelTurnId ? { ...m, text: fullReply, streaming: false } : m
         )
       );
     } catch (err) {
+      cancelRaf();
       if ((err as Error).name === 'AbortError') return;
       setMessages((prev) => prev.filter((m) => m.id !== modelTurnId || m.text.trim().length > 0));
       setErrorMsg(err instanceof Error ? err.message : 'Could not get an answer from Gemini.');
     } finally {
+      cancelRaf();
       abortRef.current = null;
       setSending(false);
     }

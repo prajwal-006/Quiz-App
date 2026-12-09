@@ -22,10 +22,6 @@ import {
   DEFAULT_COUPONS,
   DEFAULT_PASS_PLANS,
   DEFAULT_SITE_SETTINGS,
-  SEED_EXAMS,
-  SEED_QUESTIONS,
-  SEED_SUBJECTS,
-  SEED_TESTS,
 } from '../data/seedPlatform';
 import { OFFICIAL_EXAM_PATTERNS } from '../data/officialExamPatterns';
 import {
@@ -300,70 +296,76 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
   const safePhoto = (user.photoURL || '').slice(0, 500);
   const safePhone = (user.phoneNumber || '').slice(0, 30);
 
+  let snap;
   try {
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      const data = snap.data() as Partial<UserProfile>;
-      if (data.activePassPlanId === undefined) {
-        const legacyExpiry =
-          ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ?? null;
-        await setDoc(userRef, {
-          uid: user.uid,
-          email: (data.email ?? user.email ?? '').slice(0, 200),
-          displayName: safeName,
-          photoUrl: safePhoto,
-          phone: (data.phone ?? safePhone).slice(0, 30),
-          authMethod: data.authMethod ?? detectedAuthMethod,
-          activePassPlanId: '',
-          activePassName: '',
-          validUntil: legacyExpiry,
-          lastPassId: '',
-          createdAt: data.createdAt ?? serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }).catch(() => undefined);
-      } else if (
-        (!data.registrationCompleted && user.displayName && data.displayName !== safeName) ||
-        (safePhoto && data.photoUrl !== safePhoto)
-      ) {
-        await updateDoc(userRef, {
-          displayName: data.registrationCompleted ? (data.displayName || safeName) : safeName,
-          photoUrl: safePhoto || data.photoUrl || '',
-          updatedAt: serverTimestamp(),
-        });
-      }
-      return {
-        uid: user.uid,
-        email: data.email ?? (user.email || ''),
-        displayName: data.displayName ?? safeName,
-        photoUrl: data.photoUrl ?? safePhoto,
-        phone: data.phone ?? safePhone,
-        authMethod: data.authMethod ?? detectedAuthMethod,
-        state: data.state ?? '',
-        city: data.city ?? '',
-        targetExam: data.targetExam,
-        qualification: data.qualification ?? '',
-        registrationCompleted: Boolean(data.registrationCompleted),
-        notes: data.notes ?? '',
-        activePassPlanId: data.activePassPlanId ?? '',
-        activePassName: data.activePassName ?? '',
-        validUntil:
-          data.validUntil ??
-          ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ??
-          null,
-        lastPassId: data.lastPassId ?? '',
-        enrolledCategories: Array.isArray(data.enrolledCategories) ? data.enrolledCategories : [],
-        hasAllAccessPass:
-          typeof data.hasAllAccessPass === 'boolean' ? data.hasAllAccessPass : undefined,
-        referralCode: data.referralCode ?? '',
-        walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
-        walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
-        pointsRedeemed: Math.max(0, Math.floor(Number(data.pointsRedeemed) || 0)),
-        pointsCashEarnedInr: Math.max(0, Math.floor(Number(data.pointsCashEarnedInr) || 0)),
-        createdAt: data.createdAt,
-        updatedAt: data.updatedAt,
-      };
-    }
+    snap = await getDoc(userRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
 
+  if (snap.exists()) {
+    const data = snap.data() as Partial<UserProfile>;
+    if (data.activePassPlanId === undefined) {
+      const legacyExpiry =
+        ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ?? null;
+      await setDoc(userRef, {
+        uid: user.uid,
+        email: (data.email ?? user.email ?? '').slice(0, 200),
+        displayName: safeName,
+        photoUrl: safePhoto,
+        phone: (data.phone ?? safePhone).slice(0, 30),
+        authMethod: data.authMethod ?? detectedAuthMethod,
+        activePassPlanId: '',
+        activePassName: '',
+        validUntil: legacyExpiry,
+        lastPassId: '',
+        createdAt: data.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    } else if (
+      (!data.registrationCompleted && user.displayName && data.displayName !== safeName) ||
+      (safePhoto && data.photoUrl !== safePhoto)
+    ) {
+      await updateDoc(userRef, {
+        displayName: data.registrationCompleted ? (data.displayName || safeName) : safeName,
+        photoUrl: safePhoto || data.photoUrl || '',
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+    return {
+      uid: user.uid,
+      email: data.email ?? (user.email || ''),
+      displayName: data.displayName ?? safeName,
+      photoUrl: data.photoUrl ?? safePhoto,
+      phone: data.phone ?? safePhone,
+      authMethod: data.authMethod ?? detectedAuthMethod,
+      state: data.state ?? '',
+      city: data.city ?? '',
+      targetExam: data.targetExam,
+      qualification: data.qualification ?? '',
+      registrationCompleted: Boolean(data.registrationCompleted),
+      notes: data.notes ?? '',
+      activePassPlanId: data.activePassPlanId ?? '',
+      activePassName: data.activePassName ?? '',
+      validUntil:
+        data.validUntil ??
+        ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ??
+        null,
+      lastPassId: data.lastPassId ?? '',
+      enrolledCategories: Array.isArray(data.enrolledCategories) ? data.enrolledCategories : [],
+      hasAllAccessPass:
+        typeof data.hasAllAccessPass === 'boolean' ? data.hasAllAccessPass : undefined,
+      referralCode: data.referralCode ?? '',
+      walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
+      walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
+      pointsRedeemed: Math.max(0, Math.floor(Number(data.pointsRedeemed) || 0)),
+      pointsCashEarnedInr: Math.max(0, Math.floor(Number(data.pointsCashEarnedInr) || 0)),
+      createdAt: data.createdAt,
+      updatedAt: data.updatedAt,
+    };
+  }
+
+  try {
     const payload: Record<string, unknown> = {
       uid: user.uid,
       email: (user.email || '').slice(0, 200),
@@ -387,7 +389,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
     const created = await getDoc(userRef);
     return created.data() as UserProfile;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
+    handleFirestoreError(error, OperationType.CREATE, userPath);
   }
 }
 
@@ -922,172 +924,12 @@ export async function seedFullPlatformData(): Promise<boolean> {
       }
     }
 
-    for (const exam of SEED_EXAMS) {
-      const ref = doc(db, 'exams', exam.id);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        batch.set(ref, {
-          ...exam,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        wroteSomething = true;
-      }
-    }
-
-    for (const subject of SEED_SUBJECTS) {
-      const ref = doc(db, 'subjects', subject.id);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        batch.set(ref, {
-          ...subject,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        wroteSomething = true;
-      }
-    }
-
-    for (const test of SEED_TESTS) {
-      const ref = doc(db, 'tests', test.id);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        batch.set(ref, {
-          ...test,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        wroteSomething = true;
-      }
-    }
-
-    for (let i = 0; i < SEED_QUESTIONS.length; i += 1) {
-      const q = SEED_QUESTIONS[i];
-      const ref = doc(db, 'tests', q.testId, 'questions', q.id);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        batch.set(ref, {
-          ...q,
-          orderIndex: i,
-          isPublished: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        wroteSomething = true;
-      }
-    }
-
     if (wroteSomething) {
       await batch.commit();
     }
     return wroteSomething;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'platform_seed');
-  }
-}
-
-/**
- * Replaces the entire exam/subject/test/question catalog cleanly with the
- * Bank Exam -> SBI Exam -> Clerk Exam hierarchy (preserving users, passes, and plans).
- */
-export async function resetCatalogToBankHierarchy(): Promise<void> {
-  try {
-    // 1. Delete all questions first (rules require parent test to exist while deleting questions)
-    const existingTestsSnap = await getDocs(collection(db, 'tests'));
-    for (const testDoc of existingTestsSnap.docs) {
-      const qSnap = await getDocs(collection(db, 'tests', testDoc.id, 'questions'));
-      if (!qSnap.empty) {
-        let qBatch = writeBatch(db);
-        let qOps = 0;
-        for (const qDoc of qSnap.docs) {
-          qBatch.delete(qDoc.ref);
-          qOps += 1;
-          if (qOps >= 400) {
-            await qBatch.commit();
-            qBatch = writeBatch(db);
-            qOps = 0;
-          }
-        }
-        if (qOps > 0) await qBatch.commit();
-      }
-    }
-
-    // 2. Delete all existing tests, subjects, and exams
-    const [existingSubjectsSnap, existingExamsSnap] = await Promise.all([
-      getDocs(collection(db, 'subjects')),
-      getDocs(collection(db, 'exams')),
-    ]);
-
-    let delBatch = writeBatch(db);
-    let delOps = 0;
-    const queueDelete = async (ref: ReturnType<typeof doc>) => {
-      delBatch.delete(ref);
-      delOps += 1;
-      if (delOps >= 400) {
-        await delBatch.commit();
-        delBatch = writeBatch(db);
-        delOps = 0;
-      }
-    };
-
-    for (const d of existingTestsSnap.docs) await queueDelete(d.ref);
-    for (const d of existingSubjectsSnap.docs) await queueDelete(d.ref);
-    for (const d of existingExamsSnap.docs) await queueDelete(d.ref);
-    if (delOps > 0) await delBatch.commit();
-
-    // 3. Write fresh Bank Exam -> SBI Exam -> Clerk Exam catalog + updated site_settings
-    const seedBatch = writeBatch(db);
-    seedBatch.set(doc(db, 'site_settings', 'global'), {
-      ...DEFAULT_SITE_SETTINGS,
-      updatedAt: serverTimestamp(),
-    });
-
-    for (const plan of DEFAULT_PASS_PLANS) {
-      const ref = doc(db, 'pass_plans', plan.id);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        seedBatch.set(ref, { ...plan, updatedAt: serverTimestamp() });
-      }
-    }
-
-    for (const exam of SEED_EXAMS) {
-      seedBatch.set(doc(db, 'exams', exam.id), {
-        ...exam,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    for (const subject of SEED_SUBJECTS) {
-      seedBatch.set(doc(db, 'subjects', subject.id), {
-        ...subject,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    for (const test of SEED_TESTS) {
-      seedBatch.set(doc(db, 'tests', test.id), {
-        ...test,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    for (let i = 0; i < SEED_QUESTIONS.length; i += 1) {
-      const q = SEED_QUESTIONS[i];
-      seedBatch.set(doc(db, 'tests', q.testId, 'questions', q.id), {
-        ...q,
-        orderIndex: i,
-        isPublished: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await seedBatch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'platform_reset_bank_hierarchy');
   }
 }
 
@@ -1597,8 +1439,32 @@ export async function saveSiteSettings(settings: Omit<SiteSettings, 'updatedAt'>
     await setDoc(doc(db, 'site_settings', 'global'), {
       siteTitle: settings.siteTitle.trim().slice(0, LIMITS.siteTitleMax),
       domain: (settings.domain || 'scorevault.in').trim().slice(0, 100),
+      heroKicker: (
+        settings.heroKicker ??
+        DEFAULT_SITE_SETTINGS.heroKicker ??
+        'Guided Coaching for All Competitive Exams'
+      )
+        .trim()
+        .slice(0, 100),
       heroHeadline: settings.heroHeadline.trim().slice(0, LIMITS.heroHeadlineMax),
       heroSubtitle: settings.heroSubtitle.trim().slice(0, LIMITS.heroSubtitleMax),
+      heroCtaLabel: (settings.heroCtaLabel ?? DEFAULT_SITE_SETTINGS.heroCtaLabel ?? 'Explore Exams')
+        .trim()
+        .slice(0, 48),
+      heroCtaNote: (
+        settings.heroCtaNote ??
+        DEFAULT_SITE_SETTINGS.heroCtaNote ??
+        'Step inside to browse exams, sections, and tests'
+      )
+        .trim()
+        .slice(0, 140),
+      footerDisclaimer: (
+        settings.footerDisclaimer ??
+        DEFAULT_SITE_SETTINGS.footerDisclaimer ??
+        'Independent UPSC CBT exam preparation & mock test platform. Not affiliated with UPSC or any government body.'
+      )
+        .trim()
+        .slice(0, 300),
       announcementText: settings.announcementText.trim().slice(0, LIMITS.announcementMax),
       showAnnouncement: Boolean(settings.showAnnouncement),
       freeTrialLimit: Math.max(0, Math.min(50, Math.floor(settings.freeTrialLimit))),
@@ -1614,6 +1480,10 @@ export async function saveSiteSettings(settings: Omit<SiteSettings, 'updatedAt'>
       )
         .trim()
         .slice(0, 180),
+      calendarEnabled: settings.calendarEnabled !== false,
+      leaderboardEnabled: settings.leaderboardEnabled !== false,
+      passesEnabled: settings.passesEnabled !== false,
+      doubtSolverEnabled: settings.doubtSolverEnabled !== false,
       chatbotEnabled: settings.chatbotEnabled !== false,
       chatbotWelcome: '',
       supportPhone: (settings.supportPhone ?? DEFAULT_SITE_SETTINGS.supportPhone ?? '')

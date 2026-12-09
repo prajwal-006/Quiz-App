@@ -92,11 +92,13 @@ export type AdminPermission =
   | 'view_overview'
   | 'manage_curriculum'
   | 'manage_questions'
+  | 'manage_calendar'
   | 'manage_plans'
   | 'manage_coupons'
   | 'manage_referrals'
   | 'manage_users'
   | 'manage_banners'
+  | 'manage_push'
   | 'manage_chatbot'
   | 'manage_appearance'
   | 'manage_gamification'
@@ -106,11 +108,13 @@ export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
   'view_overview',
   'manage_curriculum',
   'manage_questions',
+  'manage_calendar',
   'manage_plans',
   'manage_coupons',
   'manage_referrals',
   'manage_users',
   'manage_banners',
+  'manage_push',
   'manage_chatbot',
   'manage_appearance',
   'manage_gamification',
@@ -212,6 +216,11 @@ export const ADMIN_PERMISSION_META: Record<
     label: 'AI Generator & Questions',
     description: 'Add, edit, import CSV, or AI-generate questions inside mock tests.',
   },
+  manage_calendar: {
+    label: 'Test Calendar & Push Alerts',
+    description:
+      'Add, edit, hide, or delete official test dates on the calendar and trigger push alerts.',
+  },
   manage_plans: {
     label: 'Pass Plans & Pricing',
     description: 'Create or edit subscription pass tiers, prices, and durations.',
@@ -232,13 +241,18 @@ export const ADMIN_PERMISSION_META: Record<
     label: 'Banners, Ads & Broadcasts',
     description: 'Publish top banners, urgent alerts, entry welcome popups, and spotlight offers.',
   },
+  manage_push: {
+    label: 'Push & Phone Notifications',
+    description: 'Send instant website bell and phone push alerts to users, even when offline or logged out.',
+  },
   manage_chatbot: {
     label: 'Chatbot & Support Desk',
     description: 'Manage customer care contact info and quick preloaded queries.',
   },
   manage_appearance: {
-    label: 'Site & Daily Dose',
-    description: 'Edit homepage copy, announcements, daily quiz, permissions policy, and maintenance mode.',
+    label: 'Site Text, Hero, Footer & Features',
+    description:
+      'Edit homepage hero text, footer text, daily quiz, feature visibility switches, and maintenance mode.',
   },
   manage_gamification: {
     label: 'Journey Track & Gamification',
@@ -326,8 +340,12 @@ export interface ChatbotFaqItem {
 export interface SiteSettings {
   siteTitle: string;
   domain?: string;
+  heroKicker?: string;
   heroHeadline: string;
   heroSubtitle: string;
+  heroCtaLabel?: string;
+  heroCtaNote?: string;
+  footerDisclaimer?: string;
   announcementText: string;
   showAnnouncement: boolean;
   freeTrialLimit: number;
@@ -336,6 +354,10 @@ export interface SiteSettings {
   dailyQuizTestId?: string;
   dailyQuizTitle?: string;
   dailyQuizSubtitle?: string;
+  calendarEnabled?: boolean;
+  leaderboardEnabled?: boolean;
+  passesEnabled?: boolean;
+  doubtSolverEnabled?: boolean;
   chatbotEnabled?: boolean;
   chatbotWelcome?: string;
   supportPhone?: string;
@@ -895,7 +917,7 @@ export type AppRoute =
   | { view: 'refer' }
   | { view: 'leaderboard' }
   | { view: 'planner' }
-  | { view: 'workspace' }
+  | { view: 'notifications' }
   | { view: 'profile' }
   | { view: 'settings' }
   | { view: 'duel'; attemptId: string }
@@ -925,6 +947,18 @@ export function doesPlanCoverCategory(plan: PassPlan, category: ExamCategory): b
   return cats.length === 0 || cats.includes(category);
 }
 
+export function inferExamCategoryFromText(text: string): ExamCategory {
+  const normalized = (text || '').toLowerCase();
+  if (/bank|sbi|ibps|rbi|nabard|clerk|\bpo\b/.test(normalized)) return 'banking';
+  if (/ssc|cgl|chsl|mts|cpo|\bgd\b|steno/.test(normalized)) return 'ssc';
+  if (/capf|assistant commandant/.test(normalized)) return 'capf_ac';
+  if (/uppcs|bpsc|mpsc|\bras\b|kpsc|tnpsc|wbcs|state psc/.test(normalized)) return 'state_psc';
+  if (/railway|rrb ntpc|rrb alp|group d|lic|niacl|insurance/.test(normalized)) return 'railways_insurance';
+  if (/nda|cds|afcat|defence|army|navy|airforce/.test(normalized)) return 'defence';
+  if (/upsc|ias|civil|cse|prelims|mains|csat/.test(normalized)) return 'upsc_psc';
+  return 'other';
+}
+
 export function resolveExamCategory(
   exam: Exam | null | undefined,
   allExams: Exam[]
@@ -939,15 +973,42 @@ export function resolveExamCategory(
     cursor = byId.get(cursor.parentId);
     guard += 1;
   }
-  const text = `${exam.name} ${exam.shortCode} ${exam.badgeText}`.toLowerCase();
-  if (/bank|sbi|ibps|rbi|nabard|clerk|po\b/.test(text)) return 'banking';
-  if (/ssc|cgl|chsl|mts|cpo|gd|steno/.test(text)) return 'ssc';
-  if (/capf|assistant commandant/.test(text)) return 'capf_ac';
-  if (/uppcs|bpsc|mpsc|ras|kpsc|tnpsc|wbcs|state psc/.test(text)) return 'state_psc';
-  if (/railway|rrb ntpc|rrb alp|group d|lic|niacl|insurance/.test(text)) return 'railways_insurance';
-  if (/upsc|ias|civil|cse/.test(text)) return 'upsc_psc';
-  if (/nda|cds|afcat|defence|army|navy|airforce/.test(text)) return 'defence';
-  return 'other';
+  return inferExamCategoryFromText(`${exam.name} ${exam.shortCode} ${exam.badgeText}`);
+}
+
+export function resolveScheduledTestCategory(
+  event: Pick<ScheduledTestEvent, 'examCategory' | 'testId' | 'examLabel' | 'testTitle'>,
+  upscNodes: UpscTreeNode[] = [],
+  legacyTests: MockTest[] = [],
+  legacyExams: Exam[] = []
+): ExamCategory {
+  if (event.examCategory && ALL_EXAM_CATEGORIES.includes(event.examCategory)) {
+    return event.examCategory;
+  }
+  if (event.testId) {
+    const legacyTest = legacyTests.find((t) => t.id === event.testId);
+    if (legacyTest) {
+      const legacyExam = legacyExams.find((e) => e.id === legacyTest.examId);
+      if (legacyExam) return resolveExamCategory(legacyExam, legacyExams);
+    }
+    if (upscNodes.length > 0) {
+      const byId = new Map(upscNodes.map((n) => [n.id, n]));
+      let cursor = byId.get(event.testId);
+      const trailParts: string[] = [];
+      let guard = 0;
+      while (cursor && guard < 12) {
+        trailParts.push(cursor.title, cursor.shortCode || '', cursor.sectionTag || '');
+        if (!cursor.parentId) break;
+        cursor = byId.get(cursor.parentId);
+        guard += 1;
+      }
+      if (trailParts.length > 0) {
+        const inferredFromTree = inferExamCategoryFromText(trailParts.join(' '));
+        if (inferredFromTree !== 'other') return inferredFromTree;
+      }
+    }
+  }
+  return inferExamCategoryFromText(`${event.examLabel || ''} ${event.testTitle || ''}`);
 }
 
 export function getActivePassScopes(
@@ -1013,6 +1074,41 @@ export function hasPassAccessForExam(
   return hasPassAccessForCategory(profile, userPasses, category);
 }
 
+export function hasPaidAccessToScheduledTest(
+  event: Pick<ScheduledTestEvent, 'examCategory' | 'testId' | 'examLabel' | 'testTitle'>,
+  profile: UserProfile | null,
+  userPasses: PassPurchase[],
+  isAdmin = false,
+  upscNodes: UpscTreeNode[] = [],
+  legacyTests: MockTest[] = [],
+  legacyExams: Exam[] = []
+): boolean {
+  if (isAdmin) return true;
+  if (!profile) return false;
+  const category = resolveScheduledTestCategory(event, upscNodes, legacyTests, legacyExams);
+  return hasPassAccessForCategory(profile, userPasses, category);
+}
+
+export function canViewNotificationForPaidExams(
+  notif: Pick<PushNotificationRecord, 'examCategory' | 'actionUrl' | 'title' | 'body'>,
+  profile: UserProfile | null,
+  userPasses: PassPurchase[],
+  isAdmin = false
+): boolean {
+  if (isAdmin) return true;
+  if (notif.examCategory && ALL_EXAM_CATEGORIES.includes(notif.examCategory)) {
+    if (!profile) return false;
+    return hasPassAccessForCategory(profile, userPasses, notif.examCategory);
+  }
+  // Backward compatibility: older test-calendar alerts targeting /planner without examCategory
+  if (notif.actionUrl === '/planner') {
+    if (!profile) return false;
+    const inferred = inferExamCategoryFromText(`${notif.title} ${notif.body}`);
+    return hasPassAccessForCategory(profile, userPasses, inferred);
+  }
+  return true;
+}
+
 export function getDaysRemaining(profile: UserProfile | null): number {
   if (!profile || !profile.validUntil) return 0;
   const diff = profile.validUntil.toMillis() - Date.now();
@@ -1028,3 +1124,62 @@ export function formatDateShort(ts: Timestamp | null | undefined): string {
     year: 'numeric',
   });
 }
+
+export type PushAudience = 'all' | 'signed_in' | 'mobile_only';
+
+export interface PushSubscriptionRecord {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userId: string;
+  userEmail: string;
+  deviceType: 'mobile' | 'desktop' | 'tablet' | 'unknown';
+  platformLabel: string;
+  isActive: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PushNotificationRecord {
+  id: string;
+  title: string;
+  body: string;
+  actionUrl: string;
+  actionLabel?: string;
+  examCategory?: ExamCategory;
+  audience: PushAudience;
+  priority: 'normal' | 'urgent';
+  ttlSeconds: number;
+  sentByUid: string;
+  sentByEmail: string;
+  totalTargets: number;
+  deliveredCount: number;
+  failedCount: number;
+  isActive: boolean;
+  createdAt?: Timestamp;
+}
+
+export type ScheduledTestAudience = 'all' | 'pass_holders' | 'selected';
+
+export interface ScheduledTestEvent {
+  id: string;
+  testId: string;
+  testTitle: string;
+  examLabel: string;
+  examCategory?: ExamCategory;
+  description: string;
+  scheduledStartIso: string;
+  durationMinutes: number;
+  reminderMinutes: number;
+  audience: ScheduledTestAudience;
+  invitedCount: number;
+  googleCalendarEventId: string;
+  googleCalendarLink: string;
+  isActive: boolean;
+  createdByUid: string;
+  createdByEmail: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  BellRing,
+  Calendar,
   CheckCircle2,
   ChevronRight,
   Crown,
@@ -54,15 +56,18 @@ import { AdminGamificationTab } from './admin/AdminGamificationTab';
 import { AdminHierarchyTab } from './admin/AdminHierarchyTab';
 import { AdminOverviewTab } from './admin/AdminOverviewTab';
 import { AdminPassPlansTab } from './admin/AdminPassPlansTab';
+import { AdminPushNotificationsTab } from './admin/AdminPushNotificationsTab';
 import { AdminQuestionBankTab } from './admin/AdminQuestionBankTab';
+import { AdminCalendarScheduleTab } from './admin/AdminCalendarScheduleTab';
 import { AdminQuestionFactoryTab } from './admin/AdminQuestionFactoryTab';
 import { AdminReferralsTab } from './admin/AdminReferralsTab';
 import { AdminUpscTreeTab } from './admin/AdminUpscTreeTab';
 import { AdminUsersTab } from './admin/AdminUsersTab';
 
-type AdminTabId =
+export type AdminTabId =
   | 'overview'
   | 'upsc_tree'
+  | 'test_calendar'
   | 'ai_architect'
   | 'curriculum'
   | 'questions'
@@ -70,6 +75,7 @@ type AdminTabId =
   | 'plans'
   | 'coupons'
   | 'referrals'
+  | 'push_alerts'
   | 'banners'
   | 'comments'
   | 'chatbot'
@@ -93,6 +99,7 @@ interface ToastMessage {
 
 interface AdminControlPanelProps {
   adminAccess: AdminAccessContext;
+  initialTab?: AdminTabId;
   siteSettings: SiteSettings;
   passPlans: PassPlan[];
   coupons: CouponCode[];
@@ -122,6 +129,7 @@ interface SubTabDef {
   plainSummary: string;
   icon: typeof LayoutDashboard;
   requiredPerms: AdminPermission[];
+  rootOwnerOnly?: boolean;
   keywords: string;
 }
 
@@ -177,6 +185,16 @@ const ADMIN_WORKSPACES: WorkspaceDef[] = [
         icon: Sparkles,
         requiredPerms: ['manage_curriculum', 'manage_questions'],
         keywords: 'ai builder draft create generate questions gemini',
+      },
+      {
+        id: 'test_calendar',
+        label: 'Test Calendar & Push Alerts',
+        shortLabel: 'Test Calendar',
+        plainSummary:
+          'Owners and permitted admins can add, edit, or delete official test dates. Every date or note posted automatically notifies all users via push notification.',
+        icon: Calendar,
+        requiredPerms: ['manage_calendar'],
+        keywords: 'google calendar schedule mark test date invite reminder push notification',
       },
     ],
   },
@@ -263,6 +281,16 @@ const ADMIN_WORKSPACES: WorkspaceDef[] = [
         keywords: 'hero tagline branding daily quiz daily dose first page appearance permissions settings',
       },
       {
+        id: 'push_alerts',
+        label: 'Push & Phone Alerts',
+        shortLabel: 'Push Alerts',
+        plainSummary:
+          'Send instant notifications directly to users’ website bell and phones — even when they are logged out or offline.',
+        icon: BellRing,
+        requiredPerms: ['manage_push', 'manage_banners'],
+        keywords: 'push notification phone mobile offline alert bell message broadcast',
+      },
+      {
         id: 'banners',
         label: 'Notices & Banners',
         shortLabel: 'Notices & Banners',
@@ -308,6 +336,7 @@ const ADMIN_WORKSPACES: WorkspaceDef[] = [
 
 export function AdminControlPanel({
   adminAccess,
+  initialTab,
   siteSettings,
   passPlans,
   coupons,
@@ -332,28 +361,44 @@ export function AdminControlPanel({
   const permSet = useMemo(() => new Set(adminAccess.permissions), [adminAccess.permissions]);
   const [navSearch, setNavSearch] = useState('');
 
+  const isOwnerLevel = adminAccess.isRootOwner || adminAccess.level === 0;
+  const canEditCalendar = isOwnerLevel || permSet.has('manage_calendar');
+
   // Strictly filter workspaces & sub-tabs to what this admin / sub-admin is authorized to access
   const allowedWorkspaces = useMemo(() => {
     return ADMIN_WORKSPACES.map((ws) => ({
       ...ws,
-      tabs: ws.tabs.filter(
-        (tab) => adminAccess.isRootOwner || tab.requiredPerms.some((p) => permSet.has(p))
-      ),
+      tabs: ws.tabs.filter((tab) => {
+        if (tab.rootOwnerOnly) {
+          return adminAccess.isRootOwner;
+        }
+        return isOwnerLevel || tab.requiredPerms.some((p) => permSet.has(p));
+      }),
     })).filter((ws) => ws.tabs.length > 0);
-  }, [adminAccess.isRootOwner, permSet]);
+  }, [adminAccess.isRootOwner, isOwnerLevel, permSet]);
 
   const flatAllowedTabs = useMemo(
     () => allowedWorkspaces.flatMap((ws) => ws.tabs.map((tab) => ({ ...tab, workspaceId: ws.id, workspaceTitle: ws.title }))),
     [allowedWorkspaces]
   );
 
-  const [activeTab, setActiveTab] = useState<AdminTabId>(
-    () => flatAllowedTabs[0]?.id || 'overview'
-  );
+  const [activeTab, setActiveTab] = useState<AdminTabId>(() => {
+    if (initialTab && flatAllowedTabs.some((t) => t.id === initialTab)) {
+      return initialTab;
+    }
+    return flatAllowedTabs[0]?.id || 'overview';
+  });
   const [lastTabByWorkspace, setLastTabByWorkspace] = useState<Partial<Record<AdminWorkspaceId, AdminTabId>>>({});
   const [focusedTestId, setFocusedTestId] = useState<string | undefined>(undefined);
   const [architectCommandSeed, setArchitectCommandSeed] = useState<string>('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // Jump to requested initialTab when opened via a quick-edit button on the site
+  useEffect(() => {
+    if (initialTab && flatAllowedTabs.some((t) => t.id === initialTab)) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, flatAllowedTabs]);
 
   // Ensure activeTab is always within this admin's allowed set
   useEffect(() => {
@@ -477,7 +522,7 @@ export function AdminControlPanel({
   }, []);
 
   const handleOpenQuestionBankForTest = (testId: string) => {
-    if (!adminAccess.isRootOwner && !permSet.has('manage_questions')) {
+    if (!isOwnerLevel && !permSet.has('manage_questions') && !permSet.has('manage_curriculum')) {
       notify('You do not have permission to edit questions.', 'error');
       return;
     }
@@ -761,7 +806,7 @@ export function AdminControlPanel({
                 <strong className="text-[#0F172A] dark:text-white">{users.length}</strong>
               </span>
               {unrepliedCommentsCount > 0 &&
-                (adminAccess.isRootOwner ||
+                (isOwnerLevel ||
                   permSet.has('manage_curriculum') ||
                   permSet.has('manage_questions') ||
                   permSet.has('manage_users')) && (
@@ -875,6 +920,15 @@ export function AdminControlPanel({
                 />
               )}
 
+              {activeTab === 'test_calendar' && canEditCalendar && (
+                <AdminCalendarScheduleTab
+                  canEditCalendar={canEditCalendar}
+                  upscNodes={upscNodes}
+                  users={users}
+                  onNotify={notify}
+                />
+              )}
+
               {activeTab === 'curriculum' && (
                 <AdminCurriculumTab
                   exams={exams}
@@ -914,6 +968,10 @@ export function AdminControlPanel({
 
               {activeTab === 'comments' && (
                 <AdminCommentsTab comments={comments} onNotify={notify} />
+              )}
+
+              {activeTab === 'push_alerts' && (
+                <AdminPushNotificationsTab onNotify={notify} />
               )}
 
               {activeTab === 'banners' && (

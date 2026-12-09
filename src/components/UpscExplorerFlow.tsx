@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Calendar,
   CheckCircle2,
   ChevronRight,
   FileText,
@@ -11,28 +12,36 @@ import {
   Layers,
   Loader2,
   Lock,
+  Pencil,
   Play,
   Sparkles,
   Target,
   Timer,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { formatCalendarDateTime } from '../lib/googleCalendarService';
 import { UPSC_BOARD_ID } from '../lib/upscTreeService';
 import { listActiveExamDrafts, type ExamSessionDraft } from '../lib/studyVault';
 import {
   hasActivePass,
+  hasPaidAccessToScheduledTest,
+  type Exam,
   type MockTest,
   type PassPurchase,
+  type ScheduledTestEvent,
   type SiteSettings,
   type TestAttempt,
   type UpscTreeNode,
   type UserProfile,
 } from '../types/platform';
 
+export type ExplorerScreenView = 'portal' | 'exams' | 'branch';
+
 interface UpscExplorerFlowProps {
   siteSettings?: SiteSettings;
   nodes: UpscTreeNode[];
   legacyTests?: MockTest[];
+  legacyExams?: Exam[];
+  scheduledTests?: ScheduledTestEvent[];
   loading: boolean;
   userAttempts: TestAttempt[];
   userPasses: PassPurchase[];
@@ -40,18 +49,23 @@ interface UpscExplorerFlowProps {
   isAdmin: boolean;
   seeding: boolean;
   todaySprintCompleted?: boolean;
+  controlledView?: ExplorerScreenView;
+  controlledPathIds?: string[];
+  onNavigationChange?: (view: ExplorerScreenView, pathIds: string[]) => void;
   onStartUpscTest: (testNode: UpscTreeNode) => void;
   onStartDailyQuiz?: () => void;
+  onOpenTestCalendar?: () => void;
+  onEditHomeSettings?: () => void;
   onUnlockPass: () => void;
   onSeedUpscTree: () => void;
 }
-
-type ScreenView = 'portal' | 'exams' | 'branch';
 
 export function UpscExplorerFlow({
   siteSettings,
   nodes,
   legacyTests = [],
+  legacyExams = [],
+  scheduledTests = [],
   loading,
   userAttempts,
   userPasses,
@@ -59,15 +73,57 @@ export function UpscExplorerFlow({
   isAdmin,
   seeding,
   todaySprintCompleted = false,
+  controlledView,
+  controlledPathIds,
+  onNavigationChange,
   onStartUpscTest,
   onStartDailyQuiz,
+  onOpenTestCalendar,
+  onEditHomeSettings,
   onUnlockPass,
   onSeedUpscTree,
 }: UpscExplorerFlowProps) {
-  const [view, setView] = useState<ScreenView>('portal');
-  const [pathIds, setPathIds] = useState<string[]>([]);
+  const [internalView, setInternalView] = useState<ExplorerScreenView>('portal');
+  const [internalPathIds, setInternalPathIds] = useState<string[]>([]);
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
   const [activeSubjectTag, setActiveSubjectTag] = useState<string>('all');
+
+  const view = controlledView ?? internalView;
+  const pathIds = controlledPathIds ?? internalPathIds;
+  const pathKey = pathIds.join('/');
+
+  useEffect(() => {
+    setActiveCategoryId(null);
+    setActiveSubjectTag('all');
+  }, [view, pathKey]);
+
+  const updateNavigation = (nextView: ExplorerScreenView, nextPathIds: string[]) => {
+    if (onNavigationChange) {
+      onNavigationChange(nextView, nextPathIds);
+    } else {
+      setInternalView(nextView);
+      setInternalPathIds(nextPathIds);
+    }
+  };
+
+  const nextOfficialScheduledTest = useMemo(() => {
+    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+    return (
+      scheduledTests.find((item) => {
+        const ms = new Date(item.scheduledStartIso).getTime();
+        if (!item.isActive || !Number.isFinite(ms) || ms < cutoff) return false;
+        return hasPaidAccessToScheduledTest(
+          item,
+          profile,
+          userPasses,
+          isAdmin,
+          nodes,
+          legacyTests,
+          legacyExams
+        );
+      }) || null
+    );
+  }, [scheduledTests, profile, userPasses, isAdmin, nodes, legacyTests, legacyExams]);
 
   const hasPass = useMemo(() => {
     if (isAdmin || hasActivePass(profile)) return true;
@@ -113,35 +169,13 @@ export function UpscExplorerFlow({
 
   // Top-level Exam cards displayed on Page 2
   const topExamNodes = useMemo(() => {
-    const rawExams = sortNodes(
+    return sortNodes(
       nodes.filter(
         (n) =>
           n.nodeType === 'exam' &&
           (n.parentId === UPSC_BOARD_ID || !n.parentId || !nodesById.has(n.parentId))
       )
     );
-
-    const hasNewDefaultUpsc = rawExams.some((e) => e.id === 'exam_upsc');
-    const hasLegacySeed = rawExams.some(
-      (e) => e.id === 'exam_upsc_capf' || e.id === 'exam_upsc_cds'
-    );
-    if (!hasNewDefaultUpsc && hasLegacySeed) {
-      return rawExams
-        .filter((e) => e.id !== 'exam_upsc_capf' && e.id !== 'exam_upsc_cds')
-        .map((e) =>
-          e.id === 'exam_upsc_cse'
-            ? {
-                ...e,
-                title: 'UPSC',
-                shortCode: 'UPSC',
-                description:
-                  'Union Public Service Commission — Full-Length Mocks, Sectional Tests & Previous Year Papers.',
-              }
-            : e
-        );
-    }
-
-    return rawExams;
   }, [nodes, nodesById]);
 
   const childrenByParent = useMemo(() => {
@@ -248,29 +282,25 @@ export function UpscExplorerFlow({
   }, [userAttempts]);
 
   const goToPortal = () => {
-    setView('portal');
-    setPathIds([]);
+    updateNavigation('portal', []);
     setActiveCategoryId(null);
     setActiveSubjectTag('all');
   };
 
   const goToExams = () => {
-    setView('exams');
-    setPathIds([]);
+    updateNavigation('exams', []);
     setActiveCategoryId(null);
     setActiveSubjectTag('all');
   };
 
   const enterNode = (nodeId: string) => {
-    setView('branch');
-    setPathIds((prev) => [...prev, nodeId]);
+    updateNavigation('branch', [...pathIds, nodeId]);
     setActiveCategoryId(null);
     setActiveSubjectTag('all');
   };
 
   const jumpToPathIndex = (index: number) => {
-    setView('branch');
-    setPathIds((prev) => prev.slice(0, index + 1));
+    updateNavigation('branch', pathIds.slice(0, index + 1));
     setActiveCategoryId(null);
     setActiveSubjectTag('all');
   };
@@ -280,13 +310,12 @@ export function UpscExplorerFlow({
     setActiveSubjectTag('all');
     if (view === 'branch') {
       if (pathIds.length > 1) {
-        setPathIds((prev) => prev.slice(0, -1));
+        updateNavigation('branch', pathIds.slice(0, -1));
       } else {
-        setPathIds([]);
-        setView('exams');
+        updateNavigation('exams', []);
       }
     } else if (view === 'exams') {
-      setView('portal');
+      updateNavigation('portal', []);
     }
   };
 
@@ -561,15 +590,13 @@ export function UpscExplorerFlow({
                 </div>
               </div>
 
-              <div className="shrink-0">
+              <div className="shrink-0 flex flex-wrap sm:flex-nowrap items-center gap-2">
                 {unlocked ? (
-                  <motion.button
+                  <button
                     type="button"
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
                     disabled={qCount === 0}
                     onClick={() => onStartUpscTest(testNode)}
-                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-bold text-sm transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                    className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-bold text-sm transition-all duration-150 hover:scale-[1.02] active:scale-[0.98] cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                       activeDraft
                         ? 'bg-[#0F172A] hover:bg-slate-800 text-[#FACC15] dark:bg-[#FACC15] dark:hover:bg-[#EAB308] dark:text-[#0F172A]'
                         : 'bg-[#FACC15] hover:bg-[#EAB308] text-[#0F172A]'
@@ -585,12 +612,12 @@ export function UpscExplorerFlow({
                         ? 'Re-Attempt Fresh'
                         : 'Start Test'}
                     </span>
-                  </motion.button>
+                  </button>
                 ) : (
                   <button
                     type="button"
                     onClick={onUnlockPass}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-[#FACC15] font-bold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-[#FACC15] font-bold text-sm transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Lock className="w-4 h-4" />
                     <span>Unlock Pro Pass</span>
@@ -680,17 +707,13 @@ export function UpscExplorerFlow({
           <p className="text-sm font-medium text-slate-600 dark:text-slate-300">Loading exams...</p>
         </div>
       ) : (
-        <AnimatePresence mode="wait">
+        <>
           {/* ============================================================== */}
           {/* PAGE 1 — TOP THEME + EXPLORE EXAMS, DAILY QUIZ DIRECTLY BELOW  */}
           {/* ============================================================== */}
           {view === 'portal' && (
-            <motion.div
+            <div
               key="screen-portal"
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, x: -24 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
               className="w-full max-w-4xl mx-auto space-y-6"
             >
               {/* 1. UP TOP: SIGNATURE THEME + EXPLORE EXAMS CENTERPIECE */}
@@ -732,48 +755,76 @@ export function UpscExplorerFlow({
                 </svg>
 
                 <div className="relative p-7 sm:p-10 md:p-12 space-y-8">
-                  {/* Quiet Top Motto Line — Coaching Identity + Today's Date */}
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-slate-300">
-                    <span className="text-[#FACC15] font-semibold">
-                      Guided Coaching for All Competitive Exams
-                    </span>
-                    <span aria-hidden="true" className="text-slate-600">
-                      ·
-                    </span>
-                    <span className="font-mono tabular-nums text-slate-400">{todayFormatted}</span>
+                  {/* Quiet Top Motto Line — Coaching Identity + Today's Date + Quick Edit (Owners/Permitted Admins) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-slate-300">
+                      <span className="text-[#FACC15] font-semibold">
+                        {siteSettings?.heroKicker?.trim() ||
+                          'Guided Coaching for All Competitive Exams'}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-600">
+                        ·
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-400">{todayFormatted}</span>
+                    </div>
+
+                    {onEditHomeSettings && (
+                      <button
+                        type="button"
+                        onClick={onEditHomeSettings}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-slate-200 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3 text-[#FACC15]" />
+                        Edit Page Text
+                      </button>
+                    )}
                   </div>
 
-                  {/* Crisp Focal Theme Headline */}
-                  <div className="max-w-2xl space-y-3">
-                    <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08] text-balance">
-                      Prepare with Purpose.{' '}
-                      <span className="text-[#FACC15]">Rise with Clarity.</span>
-                    </h1>
-                    <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-                      Structured coaching, disciplined practice, and clear exam paths — built to
-                      take you from foundation to selection.
-                    </p>
-                  </div>
+                  {/* Crisp Focal Theme Headline (Live-Editable from Admin -> Site Look & Features) */}
+                  {(() => {
+                    const rawHeadline =
+                      siteSettings?.heroHeadline?.trim() ||
+                      'Prepare with Purpose. Rise with Clarity.';
+                    const dotIdx = rawHeadline.indexOf('. ');
+                    const hasSplit = dotIdx > 0 && dotIdx < rawHeadline.length - 3;
+                    const primaryPart = hasSplit ? rawHeadline.slice(0, dotIdx + 1) : rawHeadline;
+                    const accentPart = hasSplit ? rawHeadline.slice(dotIdx + 2) : '';
+                    return (
+                      <div className="max-w-2xl space-y-3">
+                        <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08] text-balance">
+                          {primaryPart}
+                          {accentPart ? (
+                            <>
+                              {' '}
+                              <span className="text-[#FACC15]">{accentPart}</span>
+                            </>
+                          ) : null}
+                        </h1>
+                        <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
+                          {siteSettings?.heroSubtitle?.trim() ||
+                            'Structured coaching, disciplined practice, and clear exam paths — built to take you from foundation to selection.'}
+                        </p>
+                      </div>
+                    );
+                  })()}
 
                   {/* Primary Explore Exams Action Strip */}
                   <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-4">
-                    <motion.button
+                    <button
                       type="button"
                       onClick={goToExams}
-                      whileHover={{ y: -2 }}
-                      whileTap={{ scale: 0.99 }}
-                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                      className="group inline-flex items-center justify-between sm:justify-start gap-4 px-6 py-4 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-[#0F172A] font-extrabold text-base sm:text-lg shadow-lg shadow-[#FACC15]/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F172A]"
+                      className="group inline-flex items-center justify-between sm:justify-start gap-4 px-6 py-4 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] hover:-translate-y-0.5 active:scale-[0.99] text-[#0F172A] font-extrabold text-base sm:text-lg shadow-lg shadow-[#FACC15]/20 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F172A]"
                     >
                       <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
                         <Landmark className="w-5 h-5 shrink-0" />
-                        <span>Explore Exams</span>
+                        <span>{siteSettings?.heroCtaLabel?.trim() || 'Explore Exams'}</span>
                       </span>
                       <ArrowRight className="w-5 h-5 shrink-0 transition-transform duration-150 group-hover:translate-x-1" />
-                    </motion.button>
+                    </button>
 
                     <span className="text-xs text-slate-400">
-                      Step inside to browse exams, sections, and tests
+                      {siteSettings?.heroCtaNote?.trim() ||
+                        'Step inside to browse exams, sections, and tests'}
                     </span>
                   </div>
                 </div>
@@ -815,12 +866,10 @@ export function UpscExplorerFlow({
                     </div>
                   </div>
 
-                  <motion.button
+                  <button
                     type="button"
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
                     onClick={onStartDailyQuiz}
-                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-sm font-extrabold transition-all duration-150 hover:scale-[1.02] active:scale-[0.98] cursor-pointer whitespace-nowrap shrink-0 ${
                       todaySprintCompleted
                         ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100'
                         : 'bg-[#0F172A] dark:bg-[#FACC15] hover:bg-slate-800 dark:hover:bg-[#EAB308] text-[#FACC15] dark:text-[#0F172A]'
@@ -837,7 +886,46 @@ export function UpscExplorerFlow({
                         <ArrowRight className="w-4 h-4" />
                       </>
                     )}
-                  </motion.button>
+                  </button>
+                </div>
+              )}
+
+              {/* 2B. NEXT OFFICIAL SCHEDULED TEST (READ-ONLY) */}
+              {siteSettings?.calendarEnabled !== false && nextOfficialScheduledTest && (
+                <div className="rounded-2xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-amber-700 dark:text-[#FACC15] font-bold">
+                      <span className="inline-flex items-center gap-1 font-sans">
+                        <Calendar className="w-3.5 h-3.5" />
+                        Upcoming Test Date
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatCalendarDateTime(nextOfficialScheduledTest.scheduledStartIso)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{nextOfficialScheduledTest.durationMinutes} mins</span>
+                    </div>
+                    <p className="text-sm sm:text-base font-extrabold text-[#0F172A] dark:text-white truncate">
+                      {nextOfficialScheduledTest.testTitle}
+                    </p>
+                    {nextOfficialScheduledTest.description && (
+                      <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                        {nextOfficialScheduledTest.description}
+                      </p>
+                    )}
+                  </div>
+
+                  {onOpenTestCalendar && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={onOpenTestCalendar}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#0F172A] text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                        View Calendar
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -883,19 +971,15 @@ export function UpscExplorerFlow({
                   </button>
                 </div>
               )}
-            </motion.div>
+            </div>
           )}
 
           {/* ============================================================== */}
           {/* PAGE 2 — TOP-LEVEL EXAMS GRID                                  */}
           {/* ============================================================== */}
-          {view === 'exams' && (
-            <motion.div
+          {(view === 'exams' || (view === 'branch' && !currentNode)) && (
+            <div
               key="screen-exams"
-              initial={{ opacity: 0, x: 24 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -24 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
               className="space-y-8"
             >
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
@@ -949,14 +1033,11 @@ export function UpscExplorerFlow({
                     const indexLabel = String(idx + 1).padStart(2, '0');
 
                     return (
-                      <motion.button
+                      <button
                         key={exam.id}
                         type="button"
-                        whileHover={{ y: -3 }}
-                        whileTap={{ scale: 0.99 }}
-                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                         onClick={() => enterNode(exam.id)}
-                        className="group text-left rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-[#0F172A] dark:hover:border-[#FACC15] bg-white dark:bg-slate-900 p-6 transition-all hover:shadow-md flex flex-col justify-between gap-6 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]"
+                        className="group text-left rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-[#0F172A] dark:hover:border-[#FACC15] bg-white dark:bg-slate-900 p-6 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99] hover:shadow-md flex flex-col justify-between gap-6 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]"
                       >
                         <div className="space-y-4">
                           <div className="flex items-center justify-between gap-3">
@@ -998,24 +1079,20 @@ export function UpscExplorerFlow({
                             <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
                           </span>
                         </div>
-                      </motion.button>
+                      </button>
                     );
                   })}
                 </div>
               )}
-            </motion.div>
+            </div>
           )}
 
           {/* ============================================================== */}
           {/* DYNAMIC RECURSIVE BRANCH VIEW (Sub-Exams, Series Tabs & Tests) */}
           {/* ============================================================== */}
           {view === 'branch' && currentNode && (
-            <motion.div
+            <div
               key={`screen-branch-${currentNode.id}`}
-              initial={{ opacity: 0, x: 24 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -24 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
               className="space-y-8"
             >
               <div className="space-y-1">
@@ -1048,14 +1125,11 @@ export function UpscExplorerFlow({
                       const subIndexLabel = String(idx + 1).padStart(2, '0');
 
                       return (
-                        <motion.button
+                        <button
                           key={sub.id}
                           type="button"
-                          whileHover={{ y: -3 }}
-                          whileTap={{ scale: 0.99 }}
-                          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                           onClick={() => enterNode(sub.id)}
-                          className="group text-left rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-[#0F172A] dark:hover:border-[#FACC15] bg-white dark:bg-slate-900 p-6 transition-all hover:shadow-md flex flex-col justify-between gap-6 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]"
+                          className="group text-left rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-[#0F172A] dark:hover:border-[#FACC15] bg-white dark:bg-slate-900 p-6 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99] hover:shadow-md flex flex-col justify-between gap-6 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]"
                         >
                           <div className="space-y-3.5">
                             <div className="flex items-center justify-between gap-3">
@@ -1096,7 +1170,7 @@ export function UpscExplorerFlow({
                               <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
                             </span>
                           </div>
-                        </motion.button>
+                        </button>
                       );
                     })}
                   </div>
@@ -1234,17 +1308,12 @@ export function UpscExplorerFlow({
                   </div>
 
                   {/* All Tests inside Selected Horizontal Section */}
-                  <motion.div
-                    key={`${resolvedCategoryId}-${activeSubjectTag}`}
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  >
+                  <div key={`${resolvedCategoryId}-${activeSubjectTag}`}>
                     {renderTestRows(
                       displayedSectionTests,
                       `No tests published in ${activeCategoryNode?.title || 'this section'} yet.`
                     )}
-                  </motion.div>
+                  </div>
                 </div>
               )}
 
@@ -1265,9 +1334,9 @@ export function UpscExplorerFlow({
                     </p>
                   </div>
                 )}
-            </motion.div>
+            </div>
           )}
-        </AnimatePresence>
+        </>
       )}
     </section>
   );

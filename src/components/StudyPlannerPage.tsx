@@ -29,10 +29,15 @@ import { loadStudyGoal } from '../lib/studyVault';
 import {
   EXAM_CATEGORY_LABELS,
   getActivePassScopes,
+  type Exam,
+  type MockTest,
   type PassPurchase,
+  type ScheduledTestEvent,
   type TestAttempt,
+  type UpscTreeNode,
   type UserProfile,
 } from '../types/platform';
+import { GoogleCalendarHubSection } from './GoogleCalendarHubSection';
 
 interface StudyPlannerPageProps {
   user: User | null;
@@ -40,6 +45,14 @@ interface StudyPlannerPageProps {
   userPasses: PassPurchase[];
   userAttempts: TestAttempt[];
   isAdmin: boolean;
+  scheduledTests: ScheduledTestEvent[];
+  testNodes: UpscTreeNode[];
+  legacyTests?: MockTest[];
+  legacyExams?: Exam[];
+  doubtSolverEnabled?: boolean;
+  onStartTestById: (testId: string) => void;
+  onEditCalendar?: () => void;
+  onNotify: (msg: string) => void;
   onOpenRevision: () => void;
   onOpenFormulaSheet: () => void;
   onOpenDoubtSolver: (initialPrompt?: string) => void;
@@ -89,6 +102,14 @@ export function StudyPlannerPage({
   userPasses,
   userAttempts,
   isAdmin,
+  scheduledTests,
+  testNodes,
+  legacyTests = [],
+  legacyExams = [],
+  doubtSolverEnabled = true,
+  onStartTestById,
+  onEditCalendar,
+  onNotify,
   onOpenRevision,
   onOpenFormulaSheet,
   onOpenDoubtSolver,
@@ -347,7 +368,7 @@ export function StudyPlannerPage({
           </p>
         </div>
 
-        {hasCourseAccess && (
+        {hasCourseAccess && doubtSolverEnabled && (
           <button
             type="button"
             onClick={() => onOpenDoubtSolver()}
@@ -358,6 +379,24 @@ export function StudyPlannerPage({
           </button>
         )}
       </div>
+
+      {/* SECTION 0: OFFICIAL TEST CALENDAR (STRICTLY FILTERED TO PAID EXAMS) */}
+      <GoogleCalendarHubSection
+        scheduledTests={scheduledTests}
+        userId={user?.uid}
+        userEmail={user?.email}
+        profile={profile}
+        userPasses={userPasses}
+        isAdmin={isAdmin}
+        upscNodes={testNodes}
+        legacyTests={legacyTests}
+        legacyExams={legacyExams}
+        onStartTestById={onStartTestById}
+        onEditCalendar={onEditCalendar}
+        onNavigatePasses={onNavigatePasses}
+        onSignIn={onSignIn}
+        onNotify={onNotify}
+      />
 
       {/* SECTION 1: PERSONALIZED AI WEAKNESS/STRENGTH COACH & 7-DAY TIMETABLE */}
       <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">

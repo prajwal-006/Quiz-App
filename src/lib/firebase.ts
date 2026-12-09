@@ -9,14 +9,43 @@ import {
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
-  signInWithPopup,
   updateProfile,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const configuredDatabaseId = (
+  firebaseConfig as { firestoreDatabaseId?: string }
+).firestoreDatabaseId?.trim();
+
+function initOptimizedFirestore(): Firestore {
+  try {
+    const settings = {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+      experimentalAutoDetectLongPolling: true,
+    };
+    return configuredDatabaseId
+      ? initializeFirestore(app, settings, configuredDatabaseId)
+      : initializeFirestore(app, settings);
+  } catch {
+    return configuredDatabaseId
+      ? getFirestore(app, configuredDatabaseId)
+      : getFirestore(app);
+  }
+}
+
+export const db = initOptimizedFirestore();
 export const auth = getAuth(app);
 auth.useDeviceLanguage();
 void setPersistence(auth, browserLocalPersistence).catch((err) => {
@@ -49,72 +78,6 @@ export async function getAppCheckTokenHeader(): Promise<Record<string, string>> 
   }
 }
 
-const WORKSPACE_TOKEN_KEY = 'scorevault_google_workspace_token';
-const WORKSPACE_EMAIL_KEY = 'scorevault_google_workspace_email';
-
-export function getWorkspaceAccessToken(): string | null {
-  try {
-    return window.sessionStorage.getItem(WORKSPACE_TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function getWorkspaceConnectedEmail(): string | null {
-  try {
-    return window.sessionStorage.getItem(WORKSPACE_EMAIL_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function clearWorkspaceAccessToken(): void {
-  try {
-    window.sessionStorage.removeItem(WORKSPACE_TOKEN_KEY);
-    window.sessionStorage.removeItem(WORKSPACE_EMAIL_KEY);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-const WORKSPACE_CONSENTED_KEY = 'scorevault_workspace_consented_v1';
-
-export async function connectGoogleWorkspace(): Promise<{ accessToken: string; email: string }> {
-  const provider = new GoogleAuthProvider();
-  provider.addScope('https://www.googleapis.com/auth/calendar.events');
-  provider.addScope('https://www.googleapis.com/auth/tasks');
-  provider.addScope('https://www.googleapis.com/auth/forms.body');
-  provider.addScope('https://www.googleapis.com/auth/forms.responses.readonly');
-  provider.addScope('https://www.googleapis.com/auth/contacts');
-  let previouslyConsented = false;
-  try {
-    previouslyConsented = window.localStorage.getItem(WORKSPACE_CONSENTED_KEY) === '1';
-  } catch {
-    previouslyConsented = false;
-  }
-  provider.setCustomParameters(
-    previouslyConsented
-      ? { include_granted_scopes: 'true' }
-      : { include_granted_scopes: 'true', prompt: 'select_account' }
-  );
-
-  const result = await signInWithPopup(auth, provider);
-  const cred = GoogleAuthProvider.credentialFromResult(result);
-  const accessToken = cred?.accessToken || '';
-  const email = result.user.email || '';
-  if (!accessToken) {
-    throw new Error('Google did not return a Workspace access token. Please retry.');
-  }
-  try {
-    window.sessionStorage.setItem(WORKSPACE_TOKEN_KEY, accessToken);
-    if (email) window.sessionStorage.setItem(WORKSPACE_EMAIL_KEY, email);
-    window.localStorage.setItem(WORKSPACE_CONSENTED_KEY, '1');
-  } catch {
-    // Ignore storage errors
-  }
-  return { accessToken, email };
-}
-
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -127,7 +90,7 @@ export {
 };
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const FIRESTORE_DATABASE_ID = configuredDatabaseId || '(default)';
 
 export enum OperationType {
   CREATE = 'create',
@@ -191,4 +154,10 @@ async function testConnection() {
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  window.setTimeout(() => {
+    void testConnection();
+  }, 1500);
+} else {
+  void testConnection();
+}

@@ -4,12 +4,10 @@ import {
   ArrowRight,
   ArrowRightLeft,
   CheckCircle2,
-  Gift,
   KeyRound,
   Loader2,
   LogOut,
   Save,
-  Ticket,
   User as UserIcon,
 } from 'lucide-react';
 import { auth, sendPasswordResetEmail, updateProfile } from '../lib/firebase';
@@ -565,25 +563,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   ₹{walletBalanceInr}
                 </span>
               </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => onNavigate({ view: 'passes' })}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl cursor-pointer transition-colors"
-              >
-                <Ticket className="w-4 h-4" />
-                {activePass ? 'Extend Pass' : 'View Passes'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate({ view: 'refer' })}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F172A] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl cursor-pointer transition-colors"
-              >
-                <Gift className="w-4 h-4 text-[#FACC15]" />
-                Refer &amp; Earn
-              </button>
             </div>
           </div>
 

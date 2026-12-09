@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Flame, Megaphone, Mic, Save } from 'lucide-react';
+import {
+  AlertTriangle,
+  Flame,
+  LayoutTemplate,
+  Megaphone,
+  Mic,
+  Save,
+  Sliders,
+} from 'lucide-react';
+import { DEFAULT_SITE_SETTINGS } from '../../data/seedPlatform';
 import { saveSiteSettings } from '../../lib/platformService';
 import type { MockTest, SiteSettings, UpscTreeNode } from '../../types/platform';
 
@@ -20,41 +29,47 @@ export function AdminAppearanceTab({
   upscNodes = [],
   onNotify,
 }: AdminAppearanceTabProps) {
-  const [form, setForm] = useState({
-    siteTitle: siteSettings.siteTitle,
-    domain: siteSettings.domain || 'scorevault.in',
-    heroHeadline: siteSettings.heroHeadline,
-    heroSubtitle: siteSettings.heroSubtitle,
-    announcementText: siteSettings.announcementText,
-    showAnnouncement: siteSettings.showAnnouncement,
-    freeTrialLimit: siteSettings.freeTrialLimit,
-    maintenanceMode: siteSettings.maintenanceMode,
-    dailyQuizEnabled: siteSettings.dailyQuizEnabled !== false,
-    dailyQuizTestId: siteSettings.dailyQuizTestId || '',
-    dailyQuizTitle: siteSettings.dailyQuizTitle || DEFAULT_DAILY_QUIZ_TITLE,
-    dailyQuizSubtitle: siteSettings.dailyQuizSubtitle || DEFAULT_DAILY_QUIZ_SUBTITLE,
-    voiceInputEnabled: siteSettings.voiceInputEnabled !== false,
-    requireMicPrePrompt: siteSettings.requireMicPrePrompt !== false,
+  const buildFormState = (s: SiteSettings) => ({
+    siteTitle: s.siteTitle || DEFAULT_SITE_SETTINGS.siteTitle,
+    domain: s.domain || DEFAULT_SITE_SETTINGS.domain || 'scorevault.in',
+    heroKicker:
+      s.heroKicker ?? DEFAULT_SITE_SETTINGS.heroKicker ?? 'Guided Coaching for All Competitive Exams',
+    heroHeadline: s.heroHeadline || DEFAULT_SITE_SETTINGS.heroHeadline,
+    heroSubtitle: s.heroSubtitle || DEFAULT_SITE_SETTINGS.heroSubtitle,
+    heroCtaLabel: s.heroCtaLabel ?? DEFAULT_SITE_SETTINGS.heroCtaLabel ?? 'Explore Exams',
+    heroCtaNote:
+      s.heroCtaNote ??
+      DEFAULT_SITE_SETTINGS.heroCtaNote ??
+      'Step inside to browse exams, sections, and tests',
+    footerDisclaimer:
+      s.footerDisclaimer ??
+      DEFAULT_SITE_SETTINGS.footerDisclaimer ??
+      'Independent UPSC CBT exam preparation & mock test platform. Not affiliated with UPSC or any government body.',
+    supportEmail: s.supportEmail ?? DEFAULT_SITE_SETTINGS.supportEmail ?? 'support@scorevault.in',
+    supportPhone: s.supportPhone ?? DEFAULT_SITE_SETTINGS.supportPhone ?? '+91 98765 43210',
+    supportHours:
+      s.supportHours ?? DEFAULT_SITE_SETTINGS.supportHours ?? 'Mon–Sat, 9:00 AM – 8:00 PM IST',
+    announcementText: s.announcementText,
+    showAnnouncement: s.showAnnouncement,
+    freeTrialLimit: s.freeTrialLimit,
+    maintenanceMode: s.maintenanceMode,
+    dailyQuizEnabled: s.dailyQuizEnabled !== false,
+    dailyQuizTestId: s.dailyQuizTestId || '',
+    dailyQuizTitle: s.dailyQuizTitle || DEFAULT_DAILY_QUIZ_TITLE,
+    dailyQuizSubtitle: s.dailyQuizSubtitle || DEFAULT_DAILY_QUIZ_SUBTITLE,
+    calendarEnabled: s.calendarEnabled !== false,
+    leaderboardEnabled: s.leaderboardEnabled !== false,
+    passesEnabled: s.passesEnabled !== false,
+    doubtSolverEnabled: s.doubtSolverEnabled !== false,
+    voiceInputEnabled: s.voiceInputEnabled !== false,
+    requireMicPrePrompt: s.requireMicPrePrompt !== false,
   });
+
+  const [form, setForm] = useState(() => buildFormState(siteSettings));
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setForm({
-      siteTitle: siteSettings.siteTitle,
-      domain: siteSettings.domain || 'scorevault.in',
-      heroHeadline: siteSettings.heroHeadline,
-      heroSubtitle: siteSettings.heroSubtitle,
-      announcementText: siteSettings.announcementText,
-      showAnnouncement: siteSettings.showAnnouncement,
-      freeTrialLimit: siteSettings.freeTrialLimit,
-      maintenanceMode: siteSettings.maintenanceMode,
-      dailyQuizEnabled: siteSettings.dailyQuizEnabled !== false,
-      dailyQuizTestId: siteSettings.dailyQuizTestId || '',
-      dailyQuizTitle: siteSettings.dailyQuizTitle || DEFAULT_DAILY_QUIZ_TITLE,
-      dailyQuizSubtitle: siteSettings.dailyQuizSubtitle || DEFAULT_DAILY_QUIZ_SUBTITLE,
-      voiceInputEnabled: siteSettings.voiceInputEnabled !== false,
-      requireMicPrePrompt: siteSettings.requireMicPrePrompt !== false,
-    });
+    setForm(buildFormState(siteSettings));
   }, [siteSettings]);
 
   const examTreeTestOptions = useMemo(() => {
@@ -93,6 +108,14 @@ export function AdminAppearanceTab({
       onNotify('Website name must be at least 2 characters.', 'error');
       return;
     }
+    if (form.heroHeadline.trim().length < 5) {
+      onNotify('Hero headline must be at least 5 characters.', 'error');
+      return;
+    }
+    if (form.heroSubtitle.trim().length < 10) {
+      onNotify('Hero description must be at least 10 characters.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       await saveSiteSettings({
@@ -101,7 +124,7 @@ export function AdminAppearanceTab({
         dailyQuizTitle: form.dailyQuizTitle.trim() || DEFAULT_DAILY_QUIZ_TITLE,
         dailyQuizSubtitle: form.dailyQuizSubtitle.trim().slice(0, 180),
       });
-      onNotify('First Page Daily Quiz and website controls saved live.');
+      onNotify('Website text, hero, footer, and feature switches saved live!');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not save website settings.', 'error');
     } finally {
@@ -109,15 +132,47 @@ export function AdminAppearanceTab({
     }
   };
 
+  const renderToggle = (
+    checked: boolean,
+    label: string,
+    onToggle: () => void,
+    amberTrack = false
+  ) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onToggle}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+        checked
+          ? amberTrack
+            ? 'bg-[#D97706]'
+            : 'bg-[#0F172A] dark:bg-[#FACC15]'
+          : 'bg-slate-300 dark:bg-slate-700'
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+          checked
+            ? amberTrack
+              ? 'translate-x-6 bg-white'
+              : 'translate-x-6 bg-[#FACC15] dark:bg-[#0F172A]'
+            : 'translate-x-1 bg-white'
+        }`}
+      />
+    </button>
+  );
+
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
         <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-          Site Controls &amp; First Page Daily Quiz
+          Site Look, Copy &amp; Live Features
         </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-          Control the Daily Quiz shown below Explore Exams on your first page, plus basic website
-          details and switches.
+          Edit your homepage hero, footer text, contact details, Daily Quiz, and turn platform
+          modules on or off live for all users.
         </p>
       </div>
 
@@ -138,7 +193,140 @@ export function AdminAppearanceTab({
         onSubmit={(e) => void handleSubmit(e)}
         className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-6"
       >
-        {/* 1. First Page Daily Quiz Controls */}
+        {/* 1. First Page Hero & Branding */}
+        <div className="space-y-4">
+          <div className="flex items-start gap-2.5">
+            <LayoutTemplate className="w-4 h-4 text-[#CA8A04] dark:text-[#FACC15] shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Homepage Hero &amp; Website Identity
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Updates the live header, home banner text, primary button, and default free test
+                limit immediately.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Website Name
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                value={form.siteTitle}
+                onChange={(e) => setForm({ ...form, siteTitle: e.target.value })}
+                className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Website Domain
+              </label>
+              <input
+                type="text"
+                maxLength={100}
+                value={form.domain}
+                onChange={(e) => setForm({ ...form, domain: e.target.value })}
+                placeholder="scorevault.in"
+                className="w-full px-3.5 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Free Tests Before Pass
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={form.freeTrialLimit}
+                onChange={(e) => setForm({ ...form, freeTrialLimit: Number(e.target.value) })}
+                className="w-full px-3.5 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Top Motto Line (Gold Kicker Above Headline)
+            </label>
+            <input
+              type="text"
+              maxLength={100}
+              value={form.heroKicker}
+              onChange={(e) => setForm({ ...form, heroKicker: e.target.value })}
+              placeholder="Guided Coaching for All Competitive Exams"
+              className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Main Hero Headline (add a period to highlight the second part in gold)
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={160}
+              value={form.heroHeadline}
+              onChange={(e) => setForm({ ...form, heroHeadline: e.target.value })}
+              placeholder="Prepare with Purpose. Rise with Clarity."
+              className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Hero Supporting Description
+            </label>
+            <textarea
+              rows={2}
+              required
+              maxLength={400}
+              value={form.heroSubtitle}
+              onChange={(e) => setForm({ ...form, heroSubtitle: e.target.value })}
+              className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Primary Hero Button Text
+              </label>
+              <input
+                type="text"
+                maxLength={48}
+                value={form.heroCtaLabel}
+                onChange={(e) => setForm({ ...form, heroCtaLabel: e.target.value })}
+                placeholder="Explore Exams"
+                className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Short Note Beside Primary Button
+              </label>
+              <input
+                type="text"
+                maxLength={140}
+                value={form.heroCtaNote}
+                onChange={(e) => setForm({ ...form, heroCtaNote: e.target.value })}
+                placeholder="Step inside to browse exams, sections, and tests"
+                className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* 2. First Page Daily Quiz Controls */}
         <div className="rounded-xl border border-[#EAB308]/35 bg-[#FEFCE8]/60 dark:bg-slate-950/70 dark:border-[#FACC15]/25 p-5 space-y-4">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-2.5">
@@ -153,24 +341,9 @@ export function AdminAppearanceTab({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={form.dailyQuizEnabled}
-              aria-label="Show Daily Quiz on First Page"
-              onClick={() => setForm({ ...form, dailyQuizEnabled: !form.dailyQuizEnabled })}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                form.dailyQuizEnabled ? 'bg-[#0F172A] dark:bg-[#FACC15]' : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
-                  form.dailyQuizEnabled
-                    ? 'translate-x-6 bg-[#FACC15] dark:bg-[#0F172A]'
-                    : 'translate-x-1 bg-white'
-                }`}
-              />
-            </button>
+            {renderToggle(form.dailyQuizEnabled, 'Show Daily Quiz on First Page', () =>
+              setForm({ ...form, dailyQuizEnabled: !form.dailyQuizEnabled })
+            )}
           </div>
 
           <div
@@ -246,87 +419,146 @@ export function AdminAppearanceTab({
           </div>
         </div>
 
-        {/* 2. Basic Website Info */}
-        <div className="space-y-4">
+        {/* 3. Live Platform Feature Switches */}
+        <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
+          <div className="flex items-center gap-2">
+            <Sliders className="w-4 h-4 text-[#CA8A04] dark:text-[#FACC15]" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Platform Modules &amp; Visibility Switches
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Turn major sections on or off across the navigation bar and sidebar instantly.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  Test Calendar &amp; Planner
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Show Test Calendar in sidebar &amp; home banner
+                </p>
+              </div>
+              {renderToggle(form.calendarEnabled, 'Enable Test Calendar', () =>
+                setForm({ ...form, calendarEnabled: !form.calendarEnabled })
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  All-India Leaderboard
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Show student rankings in sidebar
+                </p>
+              </div>
+              {renderToggle(form.leaderboardEnabled, 'Enable Leaderboard', () =>
+                setForm({ ...form, leaderboardEnabled: !form.leaderboardEnabled })
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  Pro Passes &amp; Pricing
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Show Passes link in top navigation
+                </p>
+              </div>
+              {renderToggle(form.passesEnabled, 'Enable Pro Passes', () =>
+                setForm({ ...form, passesEnabled: !form.passesEnabled })
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  AI Doubt Solver
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Show AI Doubt Solver tab &amp; shortcuts
+                </p>
+              </div>
+              {renderToggle(form.doubtSolverEnabled, 'Enable AI Doubt Solver', () =>
+                setForm({ ...form, doubtSolverEnabled: !form.doubtSolverEnabled })
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 4. Footer Text & Support Desk Info */}
+        <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Website Name &amp; Basic Details
+              Footer &amp; Support Desk Details
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Shown in the website header, domain footer, and default access limits.
+              Appears in the website footer, legal compliance pages, and support widget.
             </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Footer Disclaimer / About Line
+            </label>
+            <textarea
+              rows={2}
+              maxLength={300}
+              value={form.footerDisclaimer}
+              onChange={(e) => setForm({ ...form, footerDisclaimer: e.target.value })}
+              className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Website Name
+                Support Email
               </label>
               <input
-                type="text"
-                required
-                value={form.siteTitle}
-                onChange={(e) => setForm({ ...form, siteTitle: e.target.value })}
+                type="email"
+                maxLength={120}
+                value={form.supportEmail}
+                onChange={(e) => setForm({ ...form, supportEmail: e.target.value })}
                 className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
               />
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Website Domain
+                Support Phone
               </label>
               <input
                 type="text"
-                value={form.domain}
-                onChange={(e) => setForm({ ...form, domain: e.target.value })}
-                placeholder="scorevault.in"
-                className="w-full px-3.5 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+                maxLength={40}
+                value={form.supportPhone}
+                onChange={(e) => setForm({ ...form, supportPhone: e.target.value })}
+                className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
               />
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Free Tests Before Pass
+                Support Hours
               </label>
               <input
-                type="number"
-                min={0}
-                max={50}
-                value={form.freeTrialLimit}
-                onChange={(e) => setForm({ ...form, freeTrialLimit: Number(e.target.value) })}
-                className="w-full px-3.5 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
+                type="text"
+                maxLength={120}
+                value={form.supportHours}
+                onChange={(e) => setForm({ ...form, supportHours: e.target.value })}
+                className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
               />
             </div>
           </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Main Motto / Tagline
-            </label>
-            <input
-              type="text"
-              required
-              value={form.heroHeadline}
-              onChange={(e) => setForm({ ...form, heroHeadline: e.target.value })}
-              className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Short Supporting Description
-            </label>
-            <textarea
-              rows={2}
-              required
-              value={form.heroSubtitle}
-              onChange={(e) => setForm({ ...form, heroSubtitle: e.target.value })}
-              className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#EAB308]"
-            />
-          </div>
         </div>
 
-        {/* 3. Top Notice Bar */}
+        {/* 5. Top Notice Bar */}
         <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
           <div className="flex items-center justify-between gap-4">
             <div>
@@ -337,24 +569,9 @@ export function AdminAppearanceTab({
                 Displays a thin announcement strip above the header that students can dismiss.
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={form.showAnnouncement}
-              aria-label="Show Top Notice Bar"
-              onClick={() => setForm({ ...form, showAnnouncement: !form.showAnnouncement })}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                form.showAnnouncement ? 'bg-[#0F172A] dark:bg-[#FACC15]' : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
-                  form.showAnnouncement
-                    ? 'translate-x-6 bg-[#FACC15] dark:bg-[#0F172A]'
-                    : 'translate-x-1 bg-white'
-                }`}
-              />
-            </button>
+            {renderToggle(form.showAnnouncement, 'Show Top Notice Bar', () =>
+              setForm({ ...form, showAnnouncement: !form.showAnnouncement })
+            )}
           </div>
 
           <div>
@@ -363,6 +580,7 @@ export function AdminAppearanceTab({
             </label>
             <input
               type="text"
+              maxLength={240}
               value={form.announcementText}
               onChange={(e) => setForm({ ...form, announcementText: e.target.value })}
               placeholder="e.g., New UPSC Prelims Full-Length Mock Test is now live!"
@@ -371,7 +589,7 @@ export function AdminAppearanceTab({
           </div>
         </div>
 
-        {/* 4. Student Permission Switches */}
+        {/* 6. Student Permission Switches */}
         <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
           <div className="flex items-center gap-2">
             <Mic className="w-4 h-4 text-[#CA8A04] dark:text-[#FACC15]" />
@@ -390,24 +608,9 @@ export function AdminAppearanceTab({
                 website entry.
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={form.voiceInputEnabled}
-              aria-label="Allow Voice Typing in Support Chat"
-              onClick={() => setForm({ ...form, voiceInputEnabled: !form.voiceInputEnabled })}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                form.voiceInputEnabled ? 'bg-[#0F172A] dark:bg-[#FACC15]' : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
-                  form.voiceInputEnabled
-                    ? 'translate-x-6 bg-[#FACC15] dark:bg-[#0F172A]'
-                    : 'translate-x-1 bg-white'
-                }`}
-              />
-            </button>
+            {renderToggle(form.voiceInputEnabled, 'Allow Voice Typing in Support Chat', () =>
+              setForm({ ...form, voiceInputEnabled: !form.voiceInputEnabled })
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-4">
@@ -420,28 +623,15 @@ export function AdminAppearanceTab({
                 choice.
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={form.requireMicPrePrompt}
-              aria-label="Explain Before Asking for Microphone Access"
-              onClick={() => setForm({ ...form, requireMicPrePrompt: !form.requireMicPrePrompt })}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                form.requireMicPrePrompt ? 'bg-[#0F172A] dark:bg-[#FACC15]' : 'bg-slate-300 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
-                  form.requireMicPrePrompt
-                    ? 'translate-x-6 bg-[#FACC15] dark:bg-[#0F172A]'
-                    : 'translate-x-1 bg-white'
-                }`}
-              />
-            </button>
+            {renderToggle(
+              form.requireMicPrePrompt,
+              'Explain Before Asking for Microphone Access',
+              () => setForm({ ...form, requireMicPrePrompt: !form.requireMicPrePrompt })
+            )}
           </div>
         </div>
 
-        {/* 5. Maintenance Mode */}
+        {/* 7. Maintenance Mode */}
         <div className="pt-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4">
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
@@ -455,22 +645,12 @@ export function AdminAppearanceTab({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={form.maintenanceMode}
-            aria-label="Pause Student Access Temporarily"
-            onClick={() => setForm({ ...form, maintenanceMode: !form.maintenanceMode })}
-            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-              form.maintenanceMode ? 'bg-[#D97706]' : 'bg-slate-300 dark:bg-slate-700'
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                form.maintenanceMode ? 'translate-x-6' : 'translate-x-1'
-              }`}
-            />
-          </button>
+          {renderToggle(
+            form.maintenanceMode,
+            'Pause Student Access Temporarily',
+            () => setForm({ ...form, maintenanceMode: !form.maintenanceMode }),
+            true
+          )}
         </div>
 
         <div className="pt-5 border-t border-slate-100 dark:border-slate-800 flex justify-end">

@@ -7,8 +7,12 @@
       "properties": {
         "siteTitle": { "type": "string", "minLength": 2, "maxLength": 60 },
         "domain": { "type": "string", "maxLength": 100 },
+        "heroKicker": { "type": "string", "maxLength": 100 },
         "heroHeadline": { "type": "string", "minLength": 5, "maxLength": 160 },
         "heroSubtitle": { "type": "string", "minLength": 10, "maxLength": 400 },
+        "heroCtaLabel": { "type": "string", "maxLength": 48 },
+        "heroCtaNote": { "type": "string", "maxLength": 140 },
+        "footerDisclaimer": { "type": "string", "maxLength": 300 },
         "announcementText": { "type": "string", "maxLength": 240 },
         "showAnnouncement": { "type": "boolean" },
         "freeTrialLimit": { "type": "number" },
@@ -17,6 +21,10 @@
         "dailyQuizTestId": { "type": "string", "maxLength": 128 },
         "dailyQuizTitle": { "type": "string", "maxLength": 120 },
         "dailyQuizSubtitle": { "type": "string", "maxLength": 180 },
+        "calendarEnabled": { "type": "boolean" },
+        "leaderboardEnabled": { "type": "boolean" },
+        "passesEnabled": { "type": "boolean" },
+        "doubtSolverEnabled": { "type": "boolean" },
         "chatbotEnabled": { "type": "boolean" },
         "chatbotWelcome": { "type": "string", "maxLength": 300 },
         "supportPhone": { "type": "string", "maxLength": 40 },
@@ -582,6 +590,75 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "questionId", "examTag", "topic", "testTitle", "prompt", "options", "correctIndex", "explanation", "confidenceTag", "wrongCount", "lastOutcome", "mastered", "createdAt", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Web Push subscription registered by any visitor's phone or desktop browser (works logged out or signed in). Admin-readable only.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "endpoint": { "type": "string", "minLength": 12, "maxLength": 1200, "pattern": "^https://.*" },
+        "p256dh": { "type": "string", "minLength": 16, "maxLength": 256 },
+        "auth": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "deviceType": { "type": "string", "enum": ["mobile", "desktop", "tablet", "unknown"] },
+        "platformLabel": { "type": "string", "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "endpoint", "p256dh", "auth", "userId", "userEmail", "deviceType", "platformLabel", "isActive", "createdAt", "updatedAt"]
+    },
+    "PushNotification": {
+      "title": "PushNotification",
+      "description": "Admin-sent website & phone push notification broadcast. Active broadcasts are readable by guests and signed-in users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 320 },
+        "actionUrl": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^/.*" },
+        "actionLabel": { "type": "string", "maxLength": 40 },
+        "examCategory": { "type": "string", "enum": ["upsc_psc", "banking", "ssc", "capf_ac", "state_psc", "railways_insurance", "defence", "other"] },
+        "audience": { "type": "string", "enum": ["all", "signed_in", "mobile_only"] },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "ttlSeconds": { "type": "number" },
+        "sentByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sentByEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "totalTargets": { "type": "number" },
+        "deliveredCount": { "type": "number" },
+        "failedCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "body", "actionUrl", "audience", "priority", "ttlSeconds", "sentByUid", "sentByEmail", "totalTargets", "deliveredCount", "failedCount", "isActive", "createdAt"]
+    },
+    "ScheduledTest": {
+      "title": "ScheduledTest",
+      "description": "Official admin-scheduled mock test date synced with Google Calendar so students can mark it on their calendar with one tap.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "maxLength": 128 },
+        "testTitle": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "examLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "examCategory": { "type": "string", "enum": ["upsc_psc", "banking", "ssc", "capf_ac", "state_psc", "railways_insurance", "defence", "other"] },
+        "description": { "type": "string", "maxLength": 400 },
+        "scheduledStartIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "durationMinutes": { "type": "number" },
+        "reminderMinutes": { "type": "number" },
+        "audience": { "type": "string", "enum": ["all", "pass_holders", "selected"] },
+        "invitedCount": { "type": "number" },
+        "googleCalendarEventId": { "type": "string", "maxLength": 200 },
+        "googleCalendarLink": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "testId", "testTitle", "examLabel", "description", "scheduledStartIso", "durationMinutes", "reminderMinutes", "audience", "invitedCount", "googleCalendarEventId", "googleCalendarLink", "isActive", "createdByUid", "createdByEmail", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -664,6 +741,18 @@
     "/test_comments/{commentId}": {
       "schema": { "$ref": "#/entities/TestComment" },
       "description": "Publicly readable learner comments, exam tips, doubts, and educator replies (zero PII)."
+    },
+    "/push_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Device Web Push endpoints for both logged-out visitors and signed-in learners; readable only by manage_banners admins."
+    },
+    "/push_notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/PushNotification" },
+      "description": "Admin-sent push broadcasts & website notification bell inbox; active notices publicly readable, writable only by manage_banners admins."
+    },
+    "/scheduled_tests/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduledTest" },
+      "description": "Official admin-scheduled mock test dates & Google Calendar events; active schedules publicly readable, writable only by authorized admins."
     }
   }
 }

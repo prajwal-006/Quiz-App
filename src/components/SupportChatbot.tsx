@@ -733,8 +733,8 @@ export function SupportChatbot({
   const scheduleDelayedFollowUp = (replyText: string, followUp: ParsedFollowUp, anchorBotId: string) => {
     clearPendingFollowUp();
     const wordCount = replyText.split(/\s+/).filter(Boolean).length;
-    // Quick, natural reading pause (~2.2s to 3.8s) scaled to answer length
-    const readingPauseMs = Math.min(3800, Math.max(2200, Math.round(wordCount * 75)));
+    // Snappy reading pause (~0.9s to 1.8s) scaled to answer length
+    const readingPauseMs = Math.min(1800, Math.max(900, Math.round(wordCount * 35)));
 
     followUpReadTimerRef.current = window.setTimeout(() => {
       followUpReadTimerRef.current = null;
@@ -755,7 +755,7 @@ export function SupportChatbot({
         },
       ]);
 
-      // Snappy human typing beat (~450ms) before showing the crisp follow-up question
+      // Snappy human typing beat (~250ms) before showing the crisp follow-up question
       followUpTypingTimerRef.current = window.setTimeout(() => {
         followUpTypingTimerRef.current = null;
         setMessages((prev) =>
@@ -772,7 +772,7 @@ export function SupportChatbot({
               : m
           )
         );
-      }, 450);
+      }, 250);
     }, readingPauseMs);
   };
 
@@ -813,11 +813,19 @@ export function SupportChatbot({
 
     const apiMessages = nextHistory
       .filter((m) => !m.isError && m.text.trim().length > 0)
-      .slice(-14)
+      .slice(-8)
       .map((m) => ({
         role: m.sender === 'user' ? 'user' : 'model',
         text: m.text.replace(/\[\[SHOW_SUPPORT_CARD\]\]/g, '').trim(),
       }));
+
+    let streamRafId: number | null = null;
+    const cancelStreamRaf = () => {
+      if (streamRafId !== null) {
+        window.cancelAnimationFrame(streamRafId);
+        streamRafId = null;
+      }
+    };
 
     try {
       const response = await fetch('/api/chat/stream', {
@@ -835,12 +843,12 @@ export function SupportChatbot({
             userName: firstName || undefined,
             hasActivePass: hasActivePass(profile),
             passDaysLeft: getDaysRemaining(profile),
-            plans: activePlans.map((p) => ({
+            plans: activePlans.slice(0, 8).map((p) => ({
               name: p.name,
               priceInr: p.priceInr,
               durationDays: p.durationDays,
             })),
-            exams: examContextSummary,
+            exams: examContextSummary.slice(0, 12),
           },
         }),
       });
@@ -863,6 +871,19 @@ export function SupportChatbot({
       let buffer = '';
       let accumulated = '';
 
+      const flushAccumulatedToUi = () => {
+        streamRafId = null;
+        const wantsSupportCard = accumulated.includes(SUPPORT_CARD_TOKEN);
+        const visibleText = sanitizeStreamingText(accumulated);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === botMsgId
+              ? { ...m, text: visibleText, showContactCard: wantsSupportCard }
+              : m
+          )
+        );
+      };
+
       const processSseLine = (rawLine: string) => {
         const line = rawLine.trim();
         if (!line.startsWith('data:')) return;
@@ -881,15 +902,9 @@ export function SupportChatbot({
         }
         if (parsed.delta) {
           accumulated += parsed.delta;
-          const wantsSupportCard = accumulated.includes(SUPPORT_CARD_TOKEN);
-          const visibleText = sanitizeStreamingText(accumulated);
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === botMsgId
-                ? { ...m, text: visibleText, showContactCard: wantsSupportCard }
-                : m
-            )
-          );
+          if (streamRafId === null) {
+            streamRafId = window.requestAnimationFrame(flushAccumulatedToUi);
+          }
         }
       };
 
@@ -912,6 +927,8 @@ export function SupportChatbot({
           processSseLine(tail);
         }
       }
+
+      cancelStreamRaf();
 
       const finalWantsCard = accumulated.includes(SUPPORT_CARD_TOKEN);
       const parsedFollowUp = !finalWantsCard ? parseFollowUpTag(accumulated) : null;
@@ -938,6 +955,7 @@ export function SupportChatbot({
         scheduleDelayedFollowUp(finalClean, parsedFollowUp, botMsgId);
       }
     } catch (err) {
+      cancelStreamRaf();
       if ((err as Error).name === 'AbortError') return;
       const errMsg = err instanceof Error ? err.message : 'Something interrupted the connection.';
       setMessages((prev) =>
@@ -955,6 +973,7 @@ export function SupportChatbot({
         )
       );
     } finally {
+      cancelStreamRaf();
       abortRef.current = null;
       setIsStreaming(false);
     }
