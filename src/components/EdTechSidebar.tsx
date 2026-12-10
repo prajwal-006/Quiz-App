@@ -1,4 +1,3 @@
-import { useMemo } from 'react';
 import {
   BarChart3,
   Bell,
@@ -18,7 +17,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  getActivePassScopes,
   type AppRoute,
   type Exam,
   type PassPurchase,
@@ -68,8 +66,6 @@ interface SidebarActionItem {
 export function EdTechSidebar({
   siteSettings,
   route,
-  profile,
-  userPasses,
   unreadNotificationsCount = 0,
   totalNotificationsCount = 0,
   isAdmin,
@@ -88,13 +84,6 @@ export function EdTechSidebar({
   const leaderboardEnabled = siteSettings.leaderboardEnabled !== false;
   const doubtSolverEnabled = siteSettings.doubtSolverEnabled !== false;
   const passesEnabled = siteSettings.passesEnabled !== false;
-
-  const passScopes = useMemo(
-    () => getActivePassScopes(profile, userPasses),
-    [profile, userPasses]
-  );
-
-  const hasCourseAccess = isAdmin || passScopes.hasAnyActive;
 
   const go = (target: AppRoute) => {
     onNavigate(target);
@@ -120,7 +109,7 @@ export function EdTechSidebar({
       onClick: () => go({ view: 'home' }),
     },
   ];
-  if (hasCourseAccess && doubtSolverEnabled) {
+  if (doubtSolverEnabled) {
     mobilePrimaryItems.push({
       id: 'doubt_solver',
       label: 'AI Doubt Solver',
@@ -129,22 +118,20 @@ export function EdTechSidebar({
       onClick: () => go({ view: 'doubt_solver' }),
     });
   }
-  if (hasCourseAccess) {
-    mobilePrimaryItems.push({
-      id: 'revision',
-      label: 'Revision Notebook',
-      icon: BookMarked,
-      active: route.view === 'revision',
-      onClick: () => go({ view: 'revision' }),
-    });
-    mobilePrimaryItems.push({
-      id: 'history',
-      label: 'Analytics',
-      icon: BarChart3,
-      active: route.view === 'history',
-      onClick: () => go({ view: 'history' }),
-    });
-  }
+  mobilePrimaryItems.push({
+    id: 'revision',
+    label: 'Revision Notebook',
+    icon: BookMarked,
+    active: route.view === 'revision',
+    onClick: () => go({ view: 'revision' }),
+  });
+  mobilePrimaryItems.push({
+    id: 'history',
+    label: 'Analytics',
+    icon: BarChart3,
+    active: route.view === 'history',
+    onClick: () => go({ view: 'history' }),
+  });
   if (passesEnabled) {
     mobilePrimaryItems.push({
       id: 'passes',
@@ -195,7 +182,7 @@ export function EdTechSidebar({
     metaTone: unreadNotificationsCount > 0 ? 'alert' : 'muted',
     onClick: () => go({ view: 'notifications' }),
   });
-  if (hasCourseAccess && leaderboardEnabled) {
+  if (leaderboardEnabled) {
     studyItems.push({
       id: 'leaderboard',
       label: 'Leaderboard',

@@ -101,41 +101,32 @@ export function Navbar({
     .split(' ')[0]
     .slice(0, 16);
 
-  const hasUnlockedCourse = isAdmin || activePass;
   const doubtSolverEnabled = siteSettings.doubtSolverEnabled !== false;
   const passesEnabled = siteSettings.passesEnabled !== false;
 
-  const navItems: { id: AppRoute['view']; label: string; target: AppRoute }[] = hasUnlockedCourse
-    ? [
-        { id: 'home', label: 'Exams', target: { view: 'home' } },
-        ...(doubtSolverEnabled
-          ? [
-              {
-                id: 'doubt_solver' as const,
-                label: 'AI Doubt Solver',
-                target: { view: 'doubt_solver' as const },
-              },
-            ]
-          : []),
-        { id: 'revision', label: 'Revision Notebook', target: { view: 'revision' } },
-        { id: 'history', label: 'Analytics', target: { view: 'history' } },
-        ...(passesEnabled
-          ? [{ id: 'passes' as const, label: 'Passes', target: { view: 'passes' as const } }]
-          : []),
-      ]
-    : [
-        { id: 'home', label: 'Exams', target: { view: 'home' } },
-        ...(passesEnabled
-          ? [{ id: 'passes' as const, label: 'Passes', target: { view: 'passes' as const } }]
-          : []),
-      ];
+  const navItems: { id: AppRoute['view']; label: string; target: AppRoute }[] = [
+    { id: 'home', label: 'Exams', target: { view: 'home' } },
+    ...(doubtSolverEnabled
+      ? [
+          {
+            id: 'doubt_solver' as const,
+            label: 'AI Doubt Solver',
+            target: { view: 'doubt_solver' as const },
+          },
+        ]
+      : []),
+    { id: 'revision', label: 'Revision Notebook', target: { view: 'revision' } },
+    { id: 'history', label: 'Analytics', target: { view: 'history' } },
+    ...(passesEnabled
+      ? [{ id: 'passes' as const, label: 'Passes', target: { view: 'passes' as const } }]
+      : []),
+  ];
 
   if (isAdmin) {
     navItems.push({ id: 'admin', label: 'Admin', target: { view: 'admin' } });
   }
 
   const showAnnouncement =
-    Boolean(user) &&
     siteSettings.showAnnouncement &&
     siteSettings.announcementText.trim().length > 0 &&
     !bannerDismissed &&
@@ -169,16 +160,14 @@ export function Navbar({
         <div className="max-w-[1600px] mx-auto px-3 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
           {/* Zone 1: Mobile/Tablet Menu + Back Button (on sub-pages) + Brand Wordmark */}
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
-            {user && (
-              <button
-                type="button"
-                onClick={onOpenMobileMenu}
-                aria-label="Open navigation menu"
-                className="lg:hidden h-10 w-10 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-              >
-                <Menu className="w-4 h-4" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onOpenMobileMenu}
+              aria-label="Open navigation menu"
+              className="lg:hidden h-10 w-10 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
 
             {canGoBack && onBack && (
               <button
@@ -206,40 +195,38 @@ export function Navbar({
           </div>
 
           {/* Zone 2: Desktop Primary Navigation Links (on Phone & Tablet, all links live cleanly in the Slide-Over Drawer & Bottom Bar) */}
-          {user && (
-            <nav
-              aria-label="Primary navigation"
-              className="hidden lg:flex items-center justify-center gap-6 xl:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto"
-            >
-              {navItems.map((item) => {
-                const isActive =
-                  route.view === item.id ||
-                  (item.id === 'home' &&
-                    (route.view === 'exam' || route.view === 'analysis' || route.view === 'blitz'));
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onNavigate(item.target)}
-                    className={`relative h-16 inline-flex items-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'text-slate-950 dark:text-white font-bold'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
-                    }`}
-                  >
-                    {item.label}
-                    {isActive && (
-                      <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-[#EAB308] transition-opacity duration-150" />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          )}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden lg:flex items-center justify-center gap-6 xl:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto"
+          >
+            {navItems.map((item) => {
+              const isActive =
+                route.view === item.id ||
+                (item.id === 'home' &&
+                  (route.view === 'exam' || route.view === 'analysis' || route.view === 'blitz'));
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.target)}
+                  className={`relative h-16 inline-flex items-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'text-slate-950 dark:text-white font-bold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                  {isActive && (
+                    <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-[#EAB308] transition-opacity duration-150" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
           {/* Zone 3: Symmetrical Utility Buttons (all h-9) + Account Menu */}
           <div className="flex items-center gap-2 shrink-0" ref={menuRef}>
-            {route.view !== 'runner' && (!user || route.view === 'admin') && (
+            {route.view === 'admin' && (
               <NotificationBellMenu
                 userId={user?.uid}
                 userEmail={user?.email}
@@ -256,13 +243,13 @@ export function Navbar({
                 }}
               />
             )}
-            {user && onToggleTheme && (
+            {onToggleTheme && (
               <button
                 type="button"
                 onClick={onToggleTheme}
                 aria-label={effectiveTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
                 title={effectiveTheme === 'dark' ? 'Light Mode' : 'Dark Mode'}
-                className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-[#FACC15] hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+                className="h-10 lg:h-9 w-10 lg:w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-[#FACC15] hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
               >
                 {effectiveTheme === 'dark' ? (
                   <Sun className="w-4 h-4" />
@@ -271,7 +258,7 @@ export function Navbar({
                 )}
               </button>
             )}
-            {user && canInstallApp && onInstallApp && (
+            {canInstallApp && onInstallApp && (
               <button
                 type="button"
                 onClick={onInstallApp}

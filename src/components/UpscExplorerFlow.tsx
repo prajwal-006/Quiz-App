@@ -714,7 +714,7 @@ export function UpscExplorerFlow({
           {view === 'portal' && (
             <div
               key="screen-portal"
-              className="w-full max-w-4xl mx-auto space-y-6"
+              className="w-full max-w-5xl mx-auto space-y-6"
             >
               {/* 1. UP TOP: SIGNATURE THEME + EXPLORE EXAMS CENTERPIECE */}
               <div className="relative rounded-[2rem] bg-[#0F172A] text-white border border-slate-800 overflow-hidden shadow-xl">
@@ -969,6 +969,78 @@ export function UpscExplorerFlow({
                     <Play className="w-4 h-4 fill-current" />
                     <span>Resume Now</span>
                   </button>
+                </div>
+              )}
+
+              {/* 4. EXAM TRACKS DIRECTLY ON PAGE 1 SO ALL EXAMS ARE IMMEDIATELY VISIBLE */}
+              {topExamNodes.length > 0 && (
+                <div className="pt-2 space-y-4">
+                  <div className="flex items-end justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[#0F172A] dark:text-white">
+                        Available Exam Tracks
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                        Jump straight into any exam series or browse all sub-exams and practice papers.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={goToExams}
+                      className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-amber-700 dark:text-[#FACC15] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>View All ({topExamNodes.length})</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {topExamNodes.map((exam, idx) => {
+                      const testCount = countDescendantTests(exam.id);
+                      const trackCount = countDirectTracks(exam.id);
+                      const indexLabel = String(idx + 1).padStart(2, '0');
+                      return (
+                        <button
+                          key={exam.id}
+                          type="button"
+                          onClick={() => enterNode(exam.id)}
+                          className="group text-left rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-[#0F172A] dark:hover:border-[#FACC15] bg-white dark:bg-slate-900 p-5 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99] hover:shadow-md flex flex-col justify-between gap-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]"
+                        >
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="w-10 h-10 rounded-xl bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] flex items-center justify-center shrink-0">
+                                <Landmark className="w-5 h-5" />
+                              </div>
+                              <span className="text-xs font-mono tabular-nums font-semibold text-slate-400">
+                                {indexLabel}
+                              </span>
+                            </div>
+                            <div className="space-y-1">
+                              <h3 className="font-display text-base sm:text-lg font-extrabold text-[#0F172A] dark:text-white group-hover:text-amber-700 dark:group-hover:text-[#FACC15] transition-colors">
+                                {exam.title}
+                              </h3>
+                              {exam.description && (
+                                <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                                  {exam.description}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              {trackCount} {trackCount === 1 ? 'track' : 'tracks'} · {testCount}{' '}
+                              {testCount === 1 ? 'test' : 'tests'}
+                            </span>
+                            <span className="inline-flex items-center gap-1 font-bold text-[#0F172A] dark:text-[#FACC15]">
+                              Open
+                              <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

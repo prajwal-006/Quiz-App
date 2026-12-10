@@ -1805,10 +1805,9 @@ export default function App() {
           </div>
         )}
 
-        {/* Modern EdTech Shell: Sticky Left Sidebar (shown ONLY after login; hidden pre-login so legal/extra links stay hidden) */}
+        {/* Modern EdTech Shell: Sticky Left Sidebar + Complete Mobile/Tablet Drawer */}
         <div className="flex-1 flex items-start min-w-0">
-          {Boolean(user) &&
-            route.view !== 'runner' &&
+          {route.view !== 'runner' &&
             route.view !== 'blitz' &&
             !isMaintenanceBlocked && (
             <EdTechSidebar
@@ -1836,7 +1835,6 @@ export default function App() {
 
           <div
             className={`flex-1 min-w-0 flex flex-col min-h-[calc(100vh-3.5rem)] lg:min-h-[calc(100vh-4rem)] ${
-              Boolean(user) &&
               route.view !== 'runner' &&
               route.view !== 'blitz' &&
               !isMaintenanceBlocked
@@ -2304,12 +2302,9 @@ export default function App() {
           )}
         </div>
 
-          {/* Legal & Compliance Footer (shown ONLY after user logs in, omitted on Home & Profile to keep them minimal) */}
-          {Boolean(user) &&
-            route.view !== 'runner' &&
-            route.view !== 'home' &&
-            route.view !== 'exam' &&
-            route.view !== 'profile' &&
+          {/* Legal & Compliance Footer */}
+          {route.view !== 'runner' &&
+            route.view !== 'blitz' &&
             !(route.view === 'admin' && isAdmin) && (
             <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 mt-12">
               <div className="max-w-7xl mx-auto px-4 sm:px-6 py-7 space-y-5">
@@ -2398,8 +2393,7 @@ export default function App() {
         </div>
 
         {/* Thumb-zone Bottom Navigation for Phone & Tablet (< lg) */}
-        {Boolean(user) &&
-          route.view !== 'runner' &&
+        {route.view !== 'runner' &&
           route.view !== 'blitz' &&
           !isMaintenanceBlocked && (
             <MobileBottomNav
@@ -2537,8 +2531,8 @@ export default function App() {
             </Suspense>
           )}
 
-        {/* Floating Support Assistant (shown only after login, lazy loaded & isolated) */}
-        {Boolean(user) && route.view !== 'runner' && !(route.view === 'admin' && isAdmin) && (
+        {/* Floating Support Assistant (lazy loaded & isolated) */}
+        {route.view !== 'runner' && route.view !== 'blitz' && !(route.view === 'admin' && isAdmin) && (
           <ErrorBoundary silent>
             <Suspense fallback={null}>
               <SupportChatbot
