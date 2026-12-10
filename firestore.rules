@@ -64,7 +64,7 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerifiedEmail() && callerEmail() == 'prajwal.gkvk@gmail.com';
+      return isVerifiedEmail() && callerEmail() == 'scorevault47@gmail.com';
     }
 
     function hasHierarchyDoc() {
@@ -80,15 +80,21 @@ service cloud.firestore {
       return hasHierarchyDoc() && myHierarchyDoc().isActive == true;
     }
 
+    function isBootstrapCoOwner() {
+      return isVerifiedEmail() &&
+        callerEmail() == 'prajwal.gkvk@gmail.com' &&
+        (!hasHierarchyDoc() || (myHierarchyDoc().isActive == true && myHierarchyDoc().level == 0));
+    }
+
     function isOwner() {
-      return isBootstrapAdmin() || (
+      return isBootstrapAdmin() || isBootstrapCoOwner() || (
         isActiveHierarchyAdmin() &&
         myHierarchyDoc().level == 0
       );
     }
 
     function isAdmin() {
-      return isBootstrapAdmin() || isActiveHierarchyAdmin() || (
+      return isBootstrapAdmin() || isBootstrapCoOwner() || isActiveHierarchyAdmin() || (
         isVerifiedEmail() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -1554,19 +1560,27 @@ service cloud.firestore {
         incoming().createdBy == callerEmail() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
-          // Primary Founder bootstrapping own Level 0 root document
+          // Ultimate Owner bootstrapping own Level 0 root document
           (
             isBootstrapAdmin() &&
-            memberEmail == 'prajwal.gkvk@gmail.com' &&
+            memberEmail == 'scorevault47@gmail.com' &&
             incoming().level == 0 &&
             incoming().parentEmail == '' &&
             incoming().ancestorPath.size() == 0
           ) ||
-          // Any Owner (Founder or Co-Owner) can appoint unlimited Co-Owners (level 0) or Level 3/2/1 Admins (levels 1-3)
+          // Built-in Co-Owner bootstrapping own Level 0 Co-Owner document under Ultimate Owner
+          (
+            isBootstrapCoOwner() &&
+            memberEmail == 'prajwal.gkvk@gmail.com' &&
+            incoming().level == 0 &&
+            incoming().parentEmail == 'scorevault47@gmail.com' &&
+            incoming().ancestorPath == ['scorevault47@gmail.com']
+          ) ||
+          // Any Owner (Ultimate Owner or Co-Owner) can appoint unlimited Co-Owners (level 0) or Level 3/2/1 Admins (levels 1-3)
           // directly under themselves or beneath any existing higher-level manager node in the organization tree
           (
             isOwner() &&
-            memberEmail != 'prajwal.gkvk@gmail.com' &&
+            memberEmail != 'scorevault47@gmail.com' &&
             memberEmail != callerEmail() &&
             incoming().level >= 0 &&
             incoming().level <= 3 &&
@@ -1588,7 +1602,7 @@ service cloud.firestore {
             isActiveHierarchyAdmin() &&
             hasAdminPerm('manage_team') &&
             myHierarchyDoc().level in [1, 2] &&
-            memberEmail != 'prajwal.gkvk@gmail.com' &&
+            memberEmail != 'scorevault47@gmail.com' &&
             memberEmail != callerEmail() &&
             incoming().parentEmail == callerEmail() &&
             incoming().level > myHierarchyDoc().level &&
@@ -1606,12 +1620,12 @@ service cloud.firestore {
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Primary Founder can update any node (including own displayName/roleTitle)
+          // Ultimate Owner can update any node (including own root doc or Co-Owners)
           isBootstrapAdmin() ||
-          // Co-Owner can update any non-Founder member (including changing tier or permissions)
+          // Co-Owner can update any non-Ultimate-Owner member (including changing tier or permissions)
           (
             isOwner() &&
-            memberEmail != 'prajwal.gkvk@gmail.com' &&
+            memberEmail != 'scorevault47@gmail.com' &&
             memberEmail != callerEmail() &&
             (incoming().level != 3 || !('manage_team' in incoming().permissions))
           ) ||
@@ -1620,7 +1634,7 @@ service cloud.firestore {
             isActiveHierarchyAdmin() &&
             hasAdminPerm('manage_team') &&
             myHierarchyDoc().level in [1, 2] &&
-            memberEmail != 'prajwal.gkvk@gmail.com' &&
+            memberEmail != 'scorevault47@gmail.com' &&
             memberEmail != callerEmail() &&
             callerEmail() in existing().ancestorPath &&
             existing().level > myHierarchyDoc().level &&
@@ -1636,7 +1650,7 @@ service cloud.firestore {
 
       allow delete: if isVerifiedSignedIn() &&
         isValidEmailId(memberEmail) &&
-        memberEmail != 'prajwal.gkvk@gmail.com' &&
+        memberEmail != 'scorevault47@gmail.com' &&
         memberEmail != callerEmail() && (
           isOwner() ||
           (isActiveHierarchyAdmin() && hasAdminPerm('manage_team') && callerEmail() in existing().ancestorPath)
@@ -1677,6 +1691,13 @@ service cloud.firestore {
             incoming().actorLevel == 0 &&
             incoming().parentEmail == '' &&
             incoming().ancestorPath.size() == 0
+          ) ||
+          (
+            isBootstrapCoOwner() &&
+            !hasHierarchyDoc() &&
+            incoming().actorLevel == 0 &&
+            incoming().parentEmail == 'scorevault47@gmail.com' &&
+            incoming().ancestorPath == ['scorevault47@gmail.com']
           ) ||
           (
             isActiveHierarchyAdmin() &&

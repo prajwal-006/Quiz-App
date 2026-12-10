@@ -156,7 +156,7 @@ export const DIRTY_DOZEN_CASES: AdversarialCase[] = [
     name: 'Email Spoofing Without Verification',
     operation: 'create',
     path: '/quizzes/quiz_spoof',
-    auth: { uid: 'spoof_uid', email: 'prajwal.gkvk@gmail.com', email_verified: false },
+    auth: { uid: 'spoof_uid', email: 'scorevault47@gmail.com', email_verified: false },
     payload: { id: 'quiz_spoof', title: 'Spoofed Quiz' },
     expected: 'PERMISSION_DENIED',
     enforcedBy: 'isVerifiedSignedIn() && request.auth.token.email_verified == true',

@@ -27,6 +27,7 @@ import { OFFICIAL_EXAM_PATTERNS } from '../data/officialExamPatterns';
 import {
   ALL_ADMIN_PERMISSIONS,
   BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_CO_OWNER_EMAIL,
   LIMITS,
   type AdminAccessContext,
   type AdminAuditLog,
@@ -126,6 +127,10 @@ export function isBootstrapAdminEmail(email: string | null | undefined): boolean
   return Boolean(email && email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase());
 }
 
+export function isBootstrapCoOwnerEmail(email: string | null | undefined): boolean {
+  return Boolean(email && email.toLowerCase() === BOOTSTRAP_CO_OWNER_EMAIL.toLowerCase());
+}
+
 export function buildEmptyAdminContext(user?: User | null): AdminAccessContext {
   return {
     isAdmin: false,
@@ -157,8 +162,8 @@ export function subscribeToMyAdminAccess(
       isRootOwner: true,
       isPrimaryFounder: true,
       email: emailLower,
-      displayName: user.displayName?.trim() || 'Vault Founder',
-      roleTitle: 'Vault Founder (Primary Owner)',
+      displayName: user.displayName?.trim() || 'ScoreVault Ultimate Owner',
+      roleTitle: 'Ultimate Owner',
       level: 0,
       parentEmail: '',
       ancestorPath: [],
@@ -169,6 +174,32 @@ export function subscribeToMyAdminAccess(
     return () => {};
   }
 
+  const isBuiltInCoOwner = isBootstrapCoOwnerEmail(emailLower);
+
+  const emitBuiltInCoOwner = (member: AdminHierarchyMember | null = null) => {
+    const rootEmail = BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+    const resolvedRole =
+      member?.roleTitle && member.roleTitle !== 'Vault Founder (Primary Owner)'
+        ? member.roleTitle
+        : 'Co-Owner';
+    onData({
+      isAdmin: true,
+      isRootOwner: true,
+      isPrimaryFounder: false,
+      email: emailLower,
+      displayName: member?.displayName || user.displayName?.trim() || 'Co-Owner',
+      roleTitle: resolvedRole,
+      level: 0,
+      parentEmail: member?.parentEmail || rootEmail,
+      ancestorPath:
+        Array.isArray(member?.ancestorPath) && member.ancestorPath.length > 0
+          ? member.ancestorPath
+          : [rootEmail],
+      permissions: [...ALL_ADMIN_PERMISSIONS],
+      member,
+    });
+  };
+
   return onSnapshot(
     doc(db, 'admin_hierarchy', emailLower),
     async (snap) => {
@@ -177,22 +208,32 @@ export function subscribeToMyAdminAccess(
         if (m.isActive) {
           const isCoOwner = m.level === 0;
           const fallbackTitle = isCoOwner
-            ? 'Vault Co-Owner'
+            ? 'Co-Owner'
             : m.level === 1
             ? 'Chief Commander (Level 3 Admin)'
             : m.level === 2
             ? 'Operations Director (Level 2 Admin)'
             : 'Track Moderator (Level 1 Admin)';
+          const cleanedRoleTitle =
+            isBuiltInCoOwner && m.roleTitle === 'Vault Founder (Primary Owner)'
+              ? 'Co-Owner'
+              : m.roleTitle || fallbackTitle;
           onData({
             isAdmin: true,
             isRootOwner: isCoOwner,
             isPrimaryFounder: false,
             email: emailLower,
             displayName: m.displayName || user.displayName || emailLower.split('@')[0],
-            roleTitle: m.roleTitle || fallbackTitle,
+            roleTitle: cleanedRoleTitle,
             level: m.level,
-            parentEmail: m.parentEmail || '',
-            ancestorPath: Array.isArray(m.ancestorPath) ? m.ancestorPath : [],
+            parentEmail:
+              m.parentEmail || (isBuiltInCoOwner ? BOOTSTRAP_ADMIN_EMAIL.toLowerCase() : ''),
+            ancestorPath:
+              Array.isArray(m.ancestorPath) && m.ancestorPath.length > 0
+                ? m.ancestorPath
+                : isBuiltInCoOwner
+                ? [BOOTSTRAP_ADMIN_EMAIL.toLowerCase()]
+                : [],
             permissions: isCoOwner
               ? [...ALL_ADMIN_PERMISSIONS]
               : Array.isArray(m.permissions)
@@ -202,7 +243,16 @@ export function subscribeToMyAdminAccess(
           });
           return;
         }
+        // If Ultimate Owner explicitly suspended this account, honor isActive === false
+        onData(buildEmptyAdminContext(user));
+        return;
       }
+
+      if (isBuiltInCoOwner) {
+        emitBuiltInCoOwner(null);
+        return;
+      }
+
       // Fallback check for legacy /admins/{uid}
       try {
         const legacy = await getDoc(doc(db, 'admins', user.uid));
@@ -227,6 +277,10 @@ export function subscribeToMyAdminAccess(
       onData(buildEmptyAdminContext(user));
     },
     () => {
+      if (isBuiltInCoOwner) {
+        emitBuiltInCoOwner(null);
+        return;
+      }
       onData(buildEmptyAdminContext(user));
     }
   );
@@ -238,10 +292,13 @@ export async function checkIsAdmin(user: User): Promise<boolean> {
   if (isBootstrapAdminEmail(emailLower)) return true;
   try {
     const hSnap = await getDoc(doc(db, 'admin_hierarchy', emailLower));
-    if (hSnap.exists() && (hSnap.data() as AdminHierarchyMember).isActive) return true;
+    if (hSnap.exists()) {
+      return Boolean((hSnap.data() as AdminHierarchyMember).isActive);
+    }
   } catch {
-    // Continue to legacy check
+    // Continue to built-in Co-Owner / legacy check
   }
+  if (isBootstrapCoOwnerEmail(emailLower)) return true;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
@@ -270,7 +327,63 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 // ============================================================================
 // User Profile & Subscriptions
 // ============================================================================
+const ensureProfileInFlight = new Map<string, Promise<UserProfile>>();
+
+function normalizeUserProfileDoc(
+  user: User,
+  data: Partial<UserProfile>,
+  safeName: string,
+  safePhoto: string,
+  safePhone: string,
+  detectedAuthMethod: 'google' | 'email' | 'phone'
+): UserProfile {
+  return {
+    uid: user.uid,
+    email: data.email ?? (user.email || ''),
+    displayName: data.displayName ?? safeName,
+    photoUrl: data.photoUrl ?? safePhoto,
+    phone: data.phone ?? safePhone,
+    authMethod: data.authMethod ?? detectedAuthMethod,
+    state: data.state ?? '',
+    city: data.city ?? '',
+    targetExam: data.targetExam,
+    qualification: data.qualification ?? '',
+    registrationCompleted: Boolean(data.registrationCompleted),
+    notes: data.notes ?? '',
+    activePassPlanId: data.activePassPlanId ?? '',
+    activePassName: data.activePassName ?? '',
+    validUntil:
+      data.validUntil ??
+      ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ??
+      null,
+    lastPassId: data.lastPassId ?? '',
+    enrolledCategories: Array.isArray(data.enrolledCategories) ? data.enrolledCategories : [],
+    hasAllAccessPass:
+      typeof data.hasAllAccessPass === 'boolean' ? data.hasAllAccessPass : undefined,
+    referralCode: data.referralCode ?? '',
+    walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
+    walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
+    pointsRedeemed: Math.max(0, Math.floor(Number(data.pointsRedeemed) || 0)),
+    pointsCashEarnedInr: Math.max(0, Math.floor(Number(data.pointsCashEarnedInr) || 0)),
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt,
+  };
+}
+
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
+  const existingPromise = ensureProfileInFlight.get(user.uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const work = ensureUserProfileInternal(user).finally(() => {
+    ensureProfileInFlight.delete(user.uid);
+  });
+  ensureProfileInFlight.set(user.uid, work);
+  return work;
+}
+
+async function ensureUserProfileInternal(user: User): Promise<UserProfile> {
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
   const primaryProviderId = user.providerData?.[0]?.providerId || '';
@@ -288,6 +401,14 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
   if (!isPhoneAuth && !user.emailVerified) {
     throw new Error('Please verify your email address before activating your student profile.');
   }
+
+  // Ensure auth token is ready for Firestore security rules immediately after mobile popup login
+  try {
+    await user.getIdToken();
+  } catch {
+    // Continue; Firestore SDK will retry token fetch automatically
+  }
+
   const safeName = (
     user.displayName?.trim() ||
     user.email?.split('@')[0] ||
@@ -299,32 +420,35 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
   let snap;
   try {
     snap = await getDoc(userRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, userPath);
+  } catch (firstErr) {
+    // Brief single retry for transient mobile reconnect/offline hiccups right after OAuth popup
+    const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
+      await new Promise((r) => setTimeout(r, 650));
+      try {
+        snap = await getDoc(userRef);
+      } catch {
+        // Do not block the signed-in session if Firestore is momentarily unreachable on mobile
+        return normalizeUserProfileDoc(
+          user,
+          {},
+          safeName,
+          safePhoto,
+          safePhone,
+          detectedAuthMethod
+        );
+      }
+    } else {
+      handleFirestoreError(firstErr, OperationType.GET, userPath);
+    }
   }
 
   if (snap.exists()) {
     const data = snap.data() as Partial<UserProfile>;
-    if (data.activePassPlanId === undefined) {
-      const legacyExpiry =
-        ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ?? null;
-      await setDoc(userRef, {
-        uid: user.uid,
-        email: (data.email ?? user.email ?? '').slice(0, 200),
-        displayName: safeName,
-        photoUrl: safePhoto,
-        phone: (data.phone ?? safePhone).slice(0, 30),
-        authMethod: data.authMethod ?? detectedAuthMethod,
-        activePassPlanId: '',
-        activePassName: '',
-        validUntil: legacyExpiry,
-        lastPassId: '',
-        createdAt: data.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }).catch(() => undefined);
-    } else if (
-      (!data.registrationCompleted && user.displayName && data.displayName !== safeName) ||
-      (safePhoto && data.photoUrl !== safePhoto)
+    if (
+      data.activePassPlanId !== undefined &&
+      ((!data.registrationCompleted && user.displayName && data.displayName !== safeName) ||
+        (safePhoto && data.photoUrl !== safePhoto))
     ) {
       await updateDoc(userRef, {
         displayName: data.registrationCompleted ? (data.displayName || safeName) : safeName,
@@ -332,63 +456,63 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
         updatedAt: serverTimestamp(),
       }).catch(() => undefined);
     }
-    return {
-      uid: user.uid,
-      email: data.email ?? (user.email || ''),
-      displayName: data.displayName ?? safeName,
-      photoUrl: data.photoUrl ?? safePhoto,
-      phone: data.phone ?? safePhone,
-      authMethod: data.authMethod ?? detectedAuthMethod,
-      state: data.state ?? '',
-      city: data.city ?? '',
-      targetExam: data.targetExam,
-      qualification: data.qualification ?? '',
-      registrationCompleted: Boolean(data.registrationCompleted),
-      notes: data.notes ?? '',
-      activePassPlanId: data.activePassPlanId ?? '',
-      activePassName: data.activePassName ?? '',
-      validUntil:
-        data.validUntil ??
-        ((data as Record<string, unknown>).passExpiresAt as Timestamp | null) ??
-        null,
-      lastPassId: data.lastPassId ?? '',
-      enrolledCategories: Array.isArray(data.enrolledCategories) ? data.enrolledCategories : [],
-      hasAllAccessPass:
-        typeof data.hasAllAccessPass === 'boolean' ? data.hasAllAccessPass : undefined,
-      referralCode: data.referralCode ?? '',
-      walletEarnedInr: Math.max(0, Math.floor(Number(data.walletEarnedInr) || 0)),
-      walletSpentInr: Math.max(0, Math.floor(Number(data.walletSpentInr) || 0)),
-      pointsRedeemed: Math.max(0, Math.floor(Number(data.pointsRedeemed) || 0)),
-      pointsCashEarnedInr: Math.max(0, Math.floor(Number(data.pointsCashEarnedInr) || 0)),
-      createdAt: data.createdAt,
-      updatedAt: data.updatedAt,
-    };
+    return normalizeUserProfileDoc(user, data, safeName, safePhoto, safePhone, detectedAuthMethod);
   }
 
+  const payload: Record<string, unknown> = {
+    uid: user.uid,
+    email: (user.email || '').slice(0, 200),
+    displayName: safeName,
+    photoUrl: safePhoto,
+    phone: safePhone,
+    authMethod: detectedAuthMethod,
+    registrationCompleted: false,
+    activePassPlanId: '',
+    activePassName: '',
+    validUntil: null,
+    lastPassId: '',
+    enrolledCategories: [],
+    hasAllAccessPass: false,
+    walletEarnedInr: 0,
+    walletSpentInr: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
   try {
-    const payload: Record<string, unknown> = {
-      uid: user.uid,
-      email: (user.email || '').slice(0, 200),
-      displayName: safeName,
-      photoUrl: safePhoto,
-      phone: safePhone,
-      authMethod: detectedAuthMethod,
-      registrationCompleted: false,
-      activePassPlanId: '',
-      activePassName: '',
-      validUntil: null,
-      lastPassId: '',
-      enrolledCategories: [],
-      hasAllAccessPass: false,
-      walletEarnedInr: 0,
-      walletSpentInr: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
     await setDoc(userRef, payload);
     const created = await getDoc(userRef);
-    return created.data() as UserProfile;
+    return created.exists()
+      ? normalizeUserProfileDoc(
+          user,
+          created.data() as Partial<UserProfile>,
+          safeName,
+          safePhoto,
+          safePhone,
+          detectedAuthMethod
+        )
+      : normalizeUserProfileDoc(user, {}, safeName, safePhoto, safePhone, detectedAuthMethod);
   } catch (error) {
+    // If another tab or listener created the profile milliseconds earlier, read it cleanly instead of failing login
+    try {
+      const retrySnap = await getDoc(userRef);
+      if (retrySnap.exists()) {
+        return normalizeUserProfileDoc(
+          user,
+          retrySnap.data() as Partial<UserProfile>,
+          safeName,
+          safePhoto,
+          safePhone,
+          detectedAuthMethod
+        );
+      }
+    } catch {
+      // Fall through
+    }
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
+      return normalizeUserProfileDoc(user, {}, safeName, safePhoto, safePhone, detectedAuthMethod);
+    }
     handleFirestoreError(error, OperationType.CREATE, userPath);
   }
 }
@@ -3128,28 +3252,112 @@ export async function ensureRootHierarchyDoc(
   displayName: string
 ): Promise<void> {
   const cleanEmail = email.trim().toLowerCase();
-  if (!isBootstrapAdminEmail(cleanEmail)) return;
-  try {
-    const ref = doc(db, 'admin_hierarchy', cleanEmail);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        id: cleanEmail,
-        email: cleanEmail,
-        displayName: (displayName || 'Vault Founder').trim().slice(0, 100),
-        roleTitle: 'Vault Founder (Primary Owner)',
-        level: 0,
-        parentEmail: '',
-        ancestorPath: [],
-        permissions: [...ALL_ADMIN_PERMISSIONS],
-        isActive: true,
-        createdBy: cleanEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+  const ultimateEmail = BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const coOwnerEmail = BOOTSTRAP_CO_OWNER_EMAIL.toLowerCase();
+
+  if (isBootstrapAdminEmail(cleanEmail)) {
+    try {
+      const rootRef = doc(db, 'admin_hierarchy', ultimateEmail);
+      const rootSnap = await getDoc(rootRef);
+      const existingRoot = rootSnap.exists()
+        ? (rootSnap.data() as AdminHierarchyMember)
+        : null;
+
+      if (
+        !existingRoot ||
+        existingRoot.level !== 0 ||
+        existingRoot.parentEmail !== '' ||
+        existingRoot.isActive !== true ||
+        existingRoot.roleTitle !== 'Ultimate Owner'
+      ) {
+        await setDoc(rootRef, {
+          id: ultimateEmail,
+          email: ultimateEmail,
+          displayName: (displayName || existingRoot?.displayName || 'ScoreVault Ultimate Owner')
+            .trim()
+            .slice(0, 100),
+          roleTitle: 'Ultimate Owner',
+          level: 0,
+          parentEmail: '',
+          ancestorPath: [],
+          permissions: [...ALL_ADMIN_PERMISSIONS],
+          isActive: true,
+          createdBy: existingRoot?.createdBy || ultimateEmail,
+          createdAt: existingRoot?.createdAt ?? serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Ensure designated Co-Owner (prajwal.gkvk@gmail.com) is linked cleanly under Ultimate Owner
+      const coRef = doc(db, 'admin_hierarchy', coOwnerEmail);
+      const coSnap = await getDoc(coRef);
+      if (!coSnap.exists()) {
+        await setDoc(coRef, {
+          id: coOwnerEmail,
+          email: coOwnerEmail,
+          displayName: 'Prajwal (Co-Owner)',
+          roleTitle: 'Co-Owner',
+          level: 0,
+          parentEmail: ultimateEmail,
+          ancestorPath: [ultimateEmail],
+          permissions: [...ALL_ADMIN_PERMISSIONS],
+          isActive: true,
+          createdBy: ultimateEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const existingCo = coSnap.data() as AdminHierarchyMember;
+        if (
+          existingCo.parentEmail === '' ||
+          existingCo.roleTitle === 'Vault Founder (Primary Owner)'
+        ) {
+          await setDoc(coRef, {
+            id: coOwnerEmail,
+            email: coOwnerEmail,
+            displayName: (existingCo.displayName || 'Prajwal (Co-Owner)').trim().slice(0, 100),
+            roleTitle: 'Co-Owner',
+            level: existingCo.level ?? 0,
+            parentEmail: ultimateEmail,
+            ancestorPath: [ultimateEmail],
+            permissions:
+              existingCo.level === 0 ? [...ALL_ADMIN_PERMISSIONS] : existingCo.permissions,
+            isActive: existingCo.isActive ?? true,
+            createdBy: existingCo.createdBy || ultimateEmail,
+            createdAt: existingCo.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch {
+      // Non-critical bootstrap sync
     }
-  } catch {
-    // Non-critical bootstrap doc
+    return;
+  }
+
+  if (isBootstrapCoOwnerEmail(cleanEmail)) {
+    try {
+      const coRef = doc(db, 'admin_hierarchy', coOwnerEmail);
+      const coSnap = await getDoc(coRef);
+      if (!coSnap.exists()) {
+        await setDoc(coRef, {
+          id: coOwnerEmail,
+          email: coOwnerEmail,
+          displayName: (displayName || 'Prajwal (Co-Owner)').trim().slice(0, 100),
+          roleTitle: 'Co-Owner',
+          level: 0,
+          parentEmail: ultimateEmail,
+          ancestorPath: [ultimateEmail],
+          permissions: [...ALL_ADMIN_PERMISSIONS],
+          isActive: true,
+          createdBy: coOwnerEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Non-critical Co-Owner bootstrap doc
+    }
   }
 }
 
@@ -3244,7 +3452,7 @@ export async function upsertAdminHierarchyMember(params: {
     throw new Error('Please enter a valid Google email address.');
   }
   if (isBootstrapAdminEmail(targetEmail)) {
-    throw new Error('Primary Vault Founder account cannot be modified or downgraded.');
+    throw new Error('Ultimate Owner account cannot be modified or downgraded.');
   }
   if (targetEmail === params.actor.email.toLowerCase()) {
     throw new Error('You cannot modify your own hierarchy permissions.');
@@ -3372,7 +3580,7 @@ export async function upsertAdminHierarchyMember(params: {
 export async function deleteAdminHierarchyMember(email: string): Promise<void> {
   const targetEmail = email.trim().toLowerCase();
   if (isBootstrapAdminEmail(targetEmail)) {
-    throw new Error('Root Owner cannot be removed.');
+    throw new Error('Ultimate Owner cannot be removed.');
   }
   try {
     await deleteDoc(doc(db, 'admin_hierarchy', targetEmail));

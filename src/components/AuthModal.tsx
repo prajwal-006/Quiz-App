@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  authPersistenceReady,
   createUserWithEmailAndPassword,
   FIREBASE_PROJECT_ID,
   googleProvider,
@@ -165,6 +166,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const formatCleanAuthError = (err: unknown, fallback: string): string => {
+    const raw = err instanceof Error ? err.message : '';
+    if (!raw) return fallback;
+    if (raw.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw) as { error?: string };
+        if (parsed.error) {
+          if (parsed.error.toLowerCase().includes('offline')) {
+            return 'Connection looks slow or offline. Check your internet and try again.';
+          }
+          if (parsed.error.toLowerCase().includes('permission')) {
+            return 'Could not initialize your account profile right now. Please tap Try Again.';
+          }
+          return parsed.error;
+        }
+      } catch {
+        // Ignore parse failures
+      }
+      return fallback;
+    }
+    return raw;
+  };
+
   // METHOD 1: Instant 1-Click Google Sign-In (Zero Extra Form Friction)
   const handleGoogleAuth = async () => {
     setError(null);
@@ -172,13 +196,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setProviderHint(null);
     setBusy(true);
     try {
+      await authPersistenceReady;
       const cred = await signInWithPopup(auth, googleProvider);
-      const profile = await ensureUserProfile(cred.user);
+      let profile: UserProfile;
+      try {
+        profile = await ensureUserProfile(cred.user);
+      } catch {
+        // Auth already succeeded; provide a clean local profile fallback while Firestore reconnects
+        profile = {
+          uid: cred.user.uid,
+          email: cred.user.email || '',
+          displayName:
+            sanitizeNameInput(cred.user.displayName || '').trim() ||
+            cred.user.email?.split('@')[0] ||
+            'Learner',
+          photoUrl: cred.user.photoURL || '',
+          phone: cred.user.phoneNumber || '',
+          authMethod: 'google',
+          registrationCompleted: true,
+          activePassPlanId: '',
+          activePassName: '',
+          validUntil: null,
+          lastPassId: '',
+        };
+      }
       if (!profile.registrationCompleted) {
         try {
           const cleanName =
             sanitizeNameInput(profile.displayName || cred.user.displayName || '').trim() ||
-            'UPSC Aspirant';
+            'Learner';
           await completeStudentRegistration(cred.user.uid, {
             displayName: cleanName,
             authMethod: 'google',
@@ -198,15 +244,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-blocked') {
-        setError('Please allow popups in your browser and try Google Sign-In again.');
+        setError(
+          'Your browser blocked the Google sign-in window. Allow popups for this site and tap Continue with Google again.'
+        );
       } else if (code === 'auth/unauthorized-domain') {
         setProviderHint('domain');
         setError(`Add "${currentHost}" to Authorized Domains in Firebase Authentication.`);
+      } else if (code === 'auth/network-request-failed') {
+        setError('Network error during sign-in. Check your mobile data or Wi-Fi and try again.');
+      } else if (code === 'auth/web-storage-unsupported') {
+        setError('Enable browser cookies / storage (or exit private mode) to sign in.');
       } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
         setError(
-          err instanceof Error && err.message
-            ? err.message
-            : 'Google Sign-In could not complete. Please try again.'
+          formatCleanAuthError(err, 'Google Sign-In could not complete. Please try again.')
         );
       }
     } finally {
@@ -245,6 +295,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setBusy(true);
     try {
+      await authPersistenceReady;
       if (tab === 'register') {
         const cleanName = sanitizeNameInput(fullName).trim();
         const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, passwordInput);
@@ -278,19 +329,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/operation-not-allowed') {
         setProviderHint('email');
-        setError('Enable Email/Password in Firebase Console → Authentication.');
+        setError(
+          'Email/Password login is not enabled yet. Please tap "Continue with Google" above for instant sign-in.'
+        );
       } else if (code === 'auth/email-already-in-use') {
-        setError('Account already exists. Switch to Sign In.');
+        setError('Account already exists. Switch to Sign In or use Continue with Google.');
       } else if (
         code === 'auth/invalid-credential' ||
         code === 'auth/wrong-password' ||
         code === 'auth/user-not-found'
       ) {
-        setError('Incorrect email or password.');
+        setError('Incorrect email or password. If you signed up with Google, use Continue with Google.');
       } else if (code === 'auth/too-many-requests') {
         setError('Too many attempts. Wait a moment or continue with Google.');
+      } else if (code === 'auth/network-request-failed') {
+        setError('Network error during sign-in. Check your internet and try again.');
       } else {
-        setError(err instanceof Error && err.message ? err.message : 'Unable to sign in.');
+        setError(formatCleanAuthError(err, 'Unable to sign in. Please try Continue with Google.'));
       }
     } finally {
       setBusy(false);
@@ -378,49 +433,49 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4"
+        className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto"
       >
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 12 }}
+          initial={{ opacity: 0, scale: 0.96, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 8 }}
+          exit={{ opacity: 0, scale: 0.96, y: 12 }}
           transition={{ duration: 0.18 }}
-          className="relative w-full max-w-md rounded-3xl border-2 border-[#FACC15] bg-white shadow-2xl overflow-hidden"
+          className="relative w-full max-w-md max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl border-2 border-[#FACC15] bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
         >
           {/* Compact Charcoal Header */}
-          <div className="bg-[#0F172A] px-5 py-4 text-white flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+          <div className="bg-[#0F172A] px-5 py-4 text-white flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FACC15] text-[#0F172A]">
                 <GraduationCap className="h-5 w-5" />
               </div>
-              <div>
-                <h2 className="text-base font-extrabold tracking-tight">
+              <div className="min-w-0">
+                <h2 className="text-base font-extrabold tracking-tight truncate">
                   {step === 'verify_email'
                     ? 'Verify Your Email'
                     : tab === 'register'
                     ? `Join ${siteTitle}`
                     : `Sign In to ${siteTitle}`}
                 </h2>
-                <p className="text-[11px] text-slate-300">
+                <p className="text-[11px] text-slate-300 truncate">
                   {step === 'verify_email'
                     ? signedInUser?.email || emailInput.trim()
-                    : 'UPSC CBT Mock Test Arena'}
+                    : 'Competitive Exam Practice Platform'}
                 </p>
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer shrink-0"
               aria-label="Close sign in"
             >
               <X className="h-5 w-5" />
             </button>
           </div>
 
-          <div className="p-5 space-y-4">
+          <div className="p-5 pb-6 sm:pb-5 space-y-4 overflow-y-auto overscroll-contain">
             {error && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 space-y-2">
+              <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200 space-y-2">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
                   <p className="font-medium">{error}</p>
@@ -467,7 +522,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {step === 'entry' ? (
               <div className="space-y-4">
                 {/* Sign In / Create Account Tabs */}
-                <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1">
+                <div className="grid grid-cols-2 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
                   <button
                     type="button"
                     onClick={() => {
@@ -475,10 +530,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       setError(null);
                       setInfoBanner(null);
                     }}
-                    className={`rounded-lg py-2 text-xs font-extrabold transition-all cursor-pointer ${
+                    className={`min-h-[40px] rounded-lg py-2 text-xs font-extrabold transition-all cursor-pointer ${
                       tab === 'login'
-                        ? 'bg-[#0F172A] text-[#FACC15]'
-                        : 'text-slate-600 hover:text-[#0F172A]'
+                        ? 'bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A]'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
                     }`}
                   >
                     Sign In
@@ -490,10 +545,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       setError(null);
                       setInfoBanner(null);
                     }}
-                    className={`rounded-lg py-2 text-xs font-extrabold transition-all cursor-pointer ${
+                    className={`min-h-[40px] rounded-lg py-2 text-xs font-extrabold transition-all cursor-pointer ${
                       tab === 'register'
-                        ? 'bg-[#0F172A] text-[#FACC15]'
-                        : 'text-slate-600 hover:text-[#0F172A]'
+                        ? 'bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A]'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white'
                     }`}
                   >
                     Create Account
@@ -505,7 +560,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleGoogleAuth()}
-                  className="w-full flex items-center justify-between px-4 py-3 rounded-2xl border-2 border-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] text-[#0F172A] font-extrabold text-sm transition-colors cursor-pointer disabled:opacity-60"
+                  className="w-full min-h-[48px] flex items-center justify-between px-4 py-3 rounded-2xl border-2 border-[#0F172A] dark:border-[#FACC15] bg-[#FACC15] hover:bg-[#EAB308] text-[#0F172A] font-extrabold text-sm transition-colors cursor-pointer disabled:opacity-60"
                 >
                   <span className="flex items-center gap-3">
                     <span className="w-7 h-7 rounded-lg bg-white flex items-center justify-center">
@@ -523,18 +578,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </button>
 
                 <div className="relative flex items-center justify-center">
-                  <div className="w-full border-t border-slate-200" />
-                  <span className="bg-white px-3 text-[11px] font-bold uppercase text-slate-400 whitespace-nowrap">
+                  <div className="w-full border-t border-slate-200 dark:border-slate-700" />
+                  <span className="bg-white dark:bg-slate-900 px-3 text-[11px] font-bold uppercase text-slate-400 whitespace-nowrap">
                     or email
                   </span>
-                  <div className="w-full border-t border-slate-200" />
+                  <div className="w-full border-t border-slate-200 dark:border-slate-700" />
                 </div>
 
                 {/* Essential-Only Email & Password Form */}
                 <form onSubmit={(e) => void handleEmailPasswordSubmit(e)} className="space-y-3">
                   {tab === 'register' && (
                     <div>
-                      <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                      <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200 mb-1">
                         Full Name
                       </label>
                       <div className="relative">
@@ -548,37 +603,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           onKeyDown={blockDigitsKeyDown}
                           onChange={(e) => setFullName(sanitizeNameInput(e.target.value))}
                           placeholder="Letters only (no numbers)"
-                          className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F172A]"
+                          className="w-full min-h-[44px] pl-9 pr-3 py-2.5 text-base sm:text-sm bg-white dark:bg-slate-950 text-[#0F172A] dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#0F172A] dark:focus:border-[#FACC15]"
                         />
                       </div>
                     </div>
                   )}
 
                   <div>
-                    <label className="block text-xs font-bold text-[#0F172A] mb-1">Email</label>
+                    <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200 mb-1">Email</label>
                     <div className="relative">
                       <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="email"
+                        inputMode="email"
                         required
                         autoComplete="email"
                         value={emailInput}
                         onChange={(e) => setEmailInput(e.target.value)}
                         placeholder="you@example.com"
-                        className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F172A]"
+                        className="w-full min-h-[44px] pl-9 pr-3 py-2.5 text-base sm:text-sm bg-white dark:bg-slate-950 text-[#0F172A] dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#0F172A] dark:focus:border-[#FACC15]"
                       />
                     </div>
                   </div>
 
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-[#0F172A]">Password</label>
+                      <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200">Password</label>
                       {tab === 'login' && (
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() => void handlePasswordReset()}
-                          className="text-[11px] font-bold text-[#CA8A04] hover:text-[#0F172A] cursor-pointer"
+                          className="text-xs font-bold text-[#CA8A04] dark:text-[#FACC15] hover:underline cursor-pointer"
                         >
                           Forgot?
                         </button>
@@ -594,13 +650,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         value={passwordInput}
                         onChange={(e) => setPasswordInput(e.target.value)}
                         placeholder="Min. 6 characters"
-                        className="w-full pl-9 pr-10 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F172A]"
+                        className="w-full min-h-[44px] pl-9 pr-11 py-2.5 text-base sm:text-sm bg-white dark:bg-slate-950 text-[#0F172A] dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#0F172A] dark:focus:border-[#FACC15]"
                       />
                       <button
                         type="button"
                         onClick={() => setShowPassword((prev) => !prev)}
                         aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] inline-flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
                       >
                         {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
@@ -610,7 +666,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-extrabold text-[#FACC15] bg-[#0F172A] hover:bg-slate-800 rounded-2xl transition-colors cursor-pointer disabled:opacity-60"
+                    className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-extrabold text-[#FACC15] bg-[#0F172A] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-2xl transition-colors cursor-pointer disabled:opacity-60"
                   >
                     {busy ? (
                       <Loader2 className="w-4 h-4 animate-spin" />

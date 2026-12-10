@@ -204,7 +204,8 @@ function consumeHourlyTestStartQuota(uid: string): { allowed: boolean; remaining
 
 // Port 3000 in AI Studio preview dev mode; process.env.PORT or 8080 in Cloud Run production
 const PORT = Number(process.env.PORT) || (process.env.NODE_ENV === 'production' ? 8080 : 3000);
-const BOOTSTRAP_ADMIN_EMAIL = 'prajwal.gkvk@gmail.com';
+const BOOTSTRAP_ADMIN_EMAIL = 'scorevault47@gmail.com';
+const BOOTSTRAP_CO_OWNER_EMAIL = 'prajwal.gkvk@gmail.com';
 
 function getConfiguredAdminEmails(): Set<string> {
   const list = (process.env.ADMIN_EMAILS || '')
@@ -546,7 +547,14 @@ async function verifyAdminBearer(
 
   // Check delegated multi-level admin_hierarchy doc using caller's own verified token
   const member = await fetchFirestoreDocAsCaller('admin_hierarchy', emailLower, user.rawToken);
-  if (!member || member.isActive !== true) return null;
+  if (!member) {
+    // Built-in Co-Owner (prajwal.gkvk@gmail.com) is active by default unless explicitly deactivated by Ultimate Owner
+    if (emailLower === BOOTSTRAP_CO_OWNER_EMAIL.toLowerCase()) {
+      return { uid: user.uid, email: user.email, rawToken: user.rawToken };
+    }
+    return null;
+  }
+  if (member.isActive !== true) return null;
   if (member.level === 0) {
     return { uid: user.uid, email: user.email, rawToken: user.rawToken };
   }
@@ -3852,7 +3860,11 @@ ${safeHistory ? `THREAD:\n${safeHistory}\n` : ''}FOLLOW-UP: ${userMessage}`;
       queryUserPassesAsCaller(caller.uid, caller.rawToken),
     ]);
 
-    if (adminMemberDoc && adminMemberDoc.isActive === true) {
+    if (adminMemberDoc) {
+      if (adminMemberDoc.isActive === true) {
+        isAdmin = true;
+      }
+    } else if (caller.emailVerified && emailLower === BOOTSTRAP_CO_OWNER_EMAIL.toLowerCase()) {
       isAdmin = true;
     }
 

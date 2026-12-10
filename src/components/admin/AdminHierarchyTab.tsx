@@ -28,6 +28,7 @@ import {
   ADMIN_PERMISSION_META,
   ALL_ADMIN_PERMISSIONS,
   BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_CO_OWNER_EMAIL,
   GOVERNANCE_TIERS,
   formatDateShort,
   getGovernanceTierMeta,
@@ -117,25 +118,43 @@ export function AdminHierarchyTab({
     return ALL_ADMIN_PERMISSIONS.filter((p) => mine.has(p));
   }, [adminAccess, myGovernanceLevel]);
 
-  // Normalized hierarchy map ensuring Primary Founder sits cleanly at Root
+  // Normalized hierarchy map ensuring Ultimate Owner sits cleanly at Root and Co-Owner under them
   const normalizedMembers = useMemo(() => {
+    const rootEmail = BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+    const coOwnerEmail = BOOTSTRAP_CO_OWNER_EMAIL.toLowerCase();
     const map = new Map<string, AdminHierarchyMember>();
     for (const m of members) {
-      map.set(m.email.toLowerCase(), {
+      const emailLower = m.email.toLowerCase();
+      const isUltimate = emailLower === rootEmail;
+      const isBuiltInCo = emailLower === coOwnerEmail;
+      const rawParent = (m.parentEmail || '').toLowerCase();
+      const rawAncestors = (m.ancestorPath || []).map((e) => e.toLowerCase());
+      map.set(emailLower, {
         ...m,
-        email: m.email.toLowerCase(),
-        parentEmail: (m.parentEmail || '').toLowerCase(),
-        ancestorPath: (m.ancestorPath || []).map((e) => e.toLowerCase()),
+        email: emailLower,
+        level: isUltimate ? 0 : m.level,
+        roleTitle: isUltimate
+          ? 'Ultimate Owner'
+          : isBuiltInCo && m.roleTitle === 'Vault Founder (Primary Owner)'
+          ? 'Co-Owner'
+          : m.roleTitle,
+        parentEmail: isUltimate ? '' : isBuiltInCo && !rawParent ? rootEmail : rawParent,
+        ancestorPath: isUltimate
+          ? []
+          : isBuiltInCo && rawAncestors.length === 0
+          ? [rootEmail]
+          : rawAncestors,
       });
     }
-    const rootEmail = BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
     if ((adminAccess.isRootOwner || myGovernanceLevel === 0) && !map.has(rootEmail)) {
       map.set(rootEmail, {
         id: rootEmail,
         email: rootEmail,
         displayName:
-          myEmail === rootEmail ? adminAccess.displayName || 'Vault Founder' : 'Vault Founder',
-        roleTitle: 'Vault Founder (Primary Owner)',
+          myEmail === rootEmail
+            ? adminAccess.displayName || 'ScoreVault Ultimate Owner'
+            : 'ScoreVault Ultimate Owner',
+        roleTitle: 'Ultimate Owner',
         level: 0,
         parentEmail: '',
         ancestorPath: [],
@@ -144,10 +163,35 @@ export function AdminHierarchyTab({
         createdBy: rootEmail,
       });
     }
+    if ((adminAccess.isRootOwner || myGovernanceLevel === 0) && !map.has(coOwnerEmail)) {
+      map.set(coOwnerEmail, {
+        id: coOwnerEmail,
+        email: coOwnerEmail,
+        displayName:
+          myEmail === coOwnerEmail
+            ? adminAccess.displayName || 'Prajwal (Co-Owner)'
+            : 'Prajwal (Co-Owner)',
+        roleTitle: 'Co-Owner',
+        level: 0,
+        parentEmail: rootEmail,
+        ancestorPath: [rootEmail],
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+        isActive: true,
+        createdBy: rootEmail,
+      });
+    }
     return Array.from(map.values()).sort(
       (a, b) =>
         a.level - b.level ||
-        (a.email === rootEmail ? -1 : b.email === rootEmail ? 1 : a.email.localeCompare(b.email))
+        (a.email === rootEmail
+          ? -1
+          : b.email === rootEmail
+          ? 1
+          : a.email === coOwnerEmail
+          ? -1
+          : b.email === coOwnerEmail
+          ? 1
+          : a.email.localeCompare(b.email))
     );
   }, [members, adminAccess, myGovernanceLevel, myEmail]);
 

@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. **Identity & PII Isolation**: `/users/{userId}` documents contain user email and pass metadata and are readable/writable strictly by the owning verified user (`request.auth.uid == userId`) or a verified admin.
-2. **No Self-Assigned Roles**: Users cannot create or update `/admins/{adminId}`, and `/users/{userId}` holds no RBAC role field. Admin access is anchored to the verified bootstrap admin email (`prajwal.gkvk@gmail.com` with `email_verified == true`) or an existing `/admins/{uid}` document.
+2. **No Self-Assigned Roles**: Users cannot create or update `/admins/{adminId}`, and `/users/{userId}` holds no RBAC role field. Admin access is anchored to the verified Ultimate Owner email (`scorevault47@gmail.com` with `email_verified == true`), built-in Co-Owner (`prajwal.gkvk@gmail.com`), active `/admin_hierarchy/{email}` docs, or an existing `/admins/{uid}` document.
 3. **Monotonic Free Quiz Allowance (Max 2)**: `freeQuizIds` on `/users/{userId}` must start empty (`[]`) on profile creation, grow by at most 1 element per update, never shrink or replace existing entries (`hasAll(existing().freeQuizIds)`), and never exceed size 2.
 4. **Atomic Pass Activation & Plan Bounds**: Activating a pass on `/users/{userId}` requires creating a matching `/passes/{passId}` receipt atomically (`existsAfter` / `getAfter`) with exact INR plan pricing (`pass_15d` = 100 INR / 15 days; `pass_30d` = 200 INR / 30 days) and bounded `expiresAt` relative to `request.time` (or current active `passExpiresAt`).
 5. **Relational Integrity on Subcollections**: `/quizzes/{quizId}/questions/{questionId}` requires a parent `/quizzes/{quizId}` document, exact `quizId` binding, exactly 4 valid options, and admin authorization for all mutations. `/users/{userId}/attempts/{attemptId}` requires existing user and quiz documents, `score <= totalQuestions`, and is immutable once created.
@@ -18,6 +18,6 @@
 7. **Mismatched Pass Plan & Price**: User attempts to create `/passes/{passId}` with `planId: "pass_30d"` and `amountInr: 1` -> MUST return `PERMISSION_DENIED`.
 8. **Cross-User PII Read**: Authenticated user A attempts `get` on `/users/{userB}` -> MUST return `PERMISSION_DENIED`.
 9. **Non-Admin Question Injection**: Regular user attempts `create` on `/quizzes/{quizId}/questions/{questionId}` -> MUST return `PERMISSION_DENIED`.
-10. **Email Spoofing Without Verification**: Token claims `email: "prajwal.gkvk@gmail.com"` with `email_verified: false` attempting admin write -> MUST return `PERMISSION_DENIED`.
+10. **Email Spoofing Without Verification**: Token claims `email: "scorevault47@gmail.com"` with `email_verified: false` attempting admin write -> MUST return `PERMISSION_DENIED`.
 11. **Attempt Tampering After Completion**: User attempts `update` on `/users/{uid}/attempts/{attemptId}` to inflate `score` -> MUST return `PERMISSION_DENIED`.
 12. **ID Poisoning & Payload Bloat**: User attempts `create` with a 200-char invalid document ID or 2000-char `displayName` -> MUST return `PERMISSION_DENIED`.

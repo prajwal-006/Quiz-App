@@ -1,6 +1,7 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'prajwal.gkvk@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAIL = 'scorevault47@gmail.com';
+export const BOOTSTRAP_CO_OWNER_EMAIL = 'prajwal.gkvk@gmail.com';
 
 export const LIMITS = {
   siteTitleMin: 2,
@@ -180,14 +181,14 @@ export function getGovernanceTierMeta(
   if (clamped === 0 && isPrimaryFounder) {
     return {
       ...base,
-      uniqueName: 'Vault Founder (Primary Owner)',
-      shortBadge: 'Primary Owner',
+      uniqueName: 'Ultimate Owner',
+      shortBadge: 'Ultimate Owner',
     };
   }
   if (clamped === 0) {
     return {
       ...base,
-      uniqueName: 'Vault Co-Owner',
+      uniqueName: 'Co-Owner',
       shortBadge: 'Co-Owner',
     };
   }

@@ -353,7 +353,7 @@ export function AdminCalendarScheduleTab({
           googleCalendarEventId: googleEventId,
           googleCalendarLink: googleLink,
           createdByUid: currentUser.uid,
-          createdByEmail: currentUser.email || 'prajwal.gkvk@gmail.com',
+          createdByEmail: currentUser.email || 'scorevault47@gmail.com',
         });
       }
 

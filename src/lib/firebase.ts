@@ -2,9 +2,11 @@ import { initializeApp } from 'firebase/app';
 import { getToken as getAppCheckToken, initializeAppCheck, ReCaptchaV3Provider, type AppCheck } from 'firebase/app-check';
 import {
   browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  inMemoryPersistence,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
@@ -48,9 +50,14 @@ function initOptimizedFirestore(): Firestore {
 export const db = initOptimizedFirestore();
 export const auth = getAuth(app);
 auth.useDeviceLanguage();
-void setPersistence(auth, browserLocalPersistence).catch((err) => {
-  console.warn('Auth persistence fallback:', err);
-});
+
+// Resilient persistence chain so iOS Safari private mode & strict mobile WebViews still sign in cleanly
+export const authPersistenceReady: Promise<void> = setPersistence(auth, browserLocalPersistence)
+  .catch(() => setPersistence(auth, browserSessionPersistence))
+  .catch(() => setPersistence(auth, inMemoryPersistence))
+  .catch((err) => {
+    console.warn('Auth persistence fallback:', err);
+  });
 
 let appCheckInstance: AppCheck | null = null;
 const recaptchaSiteKey =

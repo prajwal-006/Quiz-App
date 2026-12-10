@@ -27,6 +27,7 @@ import {
   Send,
   ShieldAlert,
   Shrink,
+  SlidersHorizontal,
   Strikethrough,
   Sun,
   Timer,
@@ -155,6 +156,7 @@ export function ExamRunner({
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [restoredDraftBanner, setRestoredDraftBanner] = useState(false);
   const [lockedPaywallOpen, setLockedPaywallOpen] = useState(false);
@@ -1275,7 +1277,7 @@ export function ExamRunner({
 
             {/* Paper Hall Mode Toggle (CBT | Prelims Paper | Mains QCAB) */}
             <div
-              className={`inline-flex items-center rounded-lg border overflow-hidden ${
+              className={`hidden sm:inline-flex items-center rounded-lg border overflow-hidden ${
                 dark ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-slate-50'
               }`}
               role="group"
@@ -1335,7 +1337,7 @@ export function ExamRunner({
 
             {/* Explicit A- / A / A+ Text Zoom Controls */}
             <div
-              className={`inline-flex items-center rounded-lg border overflow-hidden ${
+              className={`hidden md:inline-flex items-center rounded-lg border overflow-hidden ${
                 dark ? 'border-slate-700 bg-slate-800/60' : 'border-slate-200 bg-slate-50'
               }`}
               role="group"
@@ -1423,6 +1425,22 @@ export function ExamRunner({
               )}
             </button>
 
+            {/* Phone & Tablet Exam Tools Drawer Toggle (exposes all tools hidden below xl) */}
+            <button
+              type="button"
+              onClick={() => setMobileToolsOpen(true)}
+              className={`xl:hidden relative inline-flex items-center gap-1 px-2.5 py-2 border rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                calculatorOpen || scratchpadOpen || autoAdvance || isFullscreen
+                  ? 'bg-[#FACC15] text-[#0F172A] border-[#EAB308]'
+                  : toolBtnCls
+              }`}
+              aria-label="Open exam tools"
+              title="All Exam Tools (Calculator, Rough Sheet, Paper View, Mode, Zoom & More)"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span className="hidden sm:inline">Tools</span>
+            </button>
+
             {/* Mobile Palette Toggle */}
             <button
               type="button"
@@ -1437,17 +1455,18 @@ export function ExamRunner({
               type="button"
               disabled={submitting}
               onClick={() => setConfirmOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer shadow-xs"
             >
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Grading...
+                  <span className="hidden sm:inline">Grading...</span>
                 </>
               ) : (
                 <>
                   <Send className="w-3.5 h-3.5" />
-                  Submit Test
+                  <span>Submit</span>
+                  <span className="hidden sm:inline">Test</span>
                 </>
               )}
             </button>
@@ -2376,19 +2395,282 @@ export function ExamRunner({
 
       {/* Mobile Palette Drawer */}
       {mobilePaletteOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex justify-end lg:hidden">
-          <div className={`w-80 max-w-full h-full p-6 overflow-y-auto space-y-4 ${dark ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-900'}`}>
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 flex justify-end lg:hidden"
+          onClick={() => setMobilePaletteOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-80 max-w-full h-full p-5 pb-safe overflow-y-auto space-y-4 ${dark ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-900'}`}
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold">Question Palette</h3>
               <button
                 type="button"
                 onClick={() => setMobilePaletteOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-500/15 cursor-pointer"
+                className="p-2 rounded-lg hover:bg-slate-500/15 cursor-pointer"
+                aria-label="Close question palette"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             {renderPaletteBody()}
+          </div>
+        </div>
+      )}
+
+      {/* Phone & Tablet Exam Tools Bottom Sheet (unlocks every exam feature cleanly) */}
+      {mobileToolsOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4 xl:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Exam Tools"
+          onClick={() => setMobileToolsOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-lg max-h-[88dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border shadow-2xl p-5 pb-safe space-y-4 ${
+              dark
+                ? 'bg-slate-900 border-slate-700 text-slate-100'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold">Exam Tools &amp; View</h3>
+                <p className={`text-xs ${mutedText}`}>
+                  All test utilities available on phone &amp; tablet
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileToolsOpen(false)}
+                className="p-2 rounded-lg hover:bg-slate-500/15 cursor-pointer"
+                aria-label="Close exam tools"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Paper Hall Mode */}
+            <div className="space-y-2">
+              <p className={`text-[11px] font-bold uppercase tracking-wider ${mutedText}`}>
+                Paper Mode
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'cbt' as ExamHallStyle, label: 'CBT Screen' },
+                    { id: 'paper_prelims' as ExamHallStyle, label: 'Prelims Paper' },
+                    { id: 'paper_mains' as ExamHallStyle, label: 'Mains QCAB' },
+                  ]
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setHallStyle(item.id);
+                      if (item.id === 'paper_prelims') setSealOpen(false);
+                      setMobileToolsOpen(false);
+                    }}
+                    className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                      hallStyle === item.id
+                        ? 'bg-[#0F172A] text-[#FACC15] border-[#0F172A] dark:bg-[#FACC15] dark:text-[#0F172A] dark:border-[#FACC15]'
+                        : toolBtnCls
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              {isPrelimsPaper && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileToolsOpen(false);
+                    setPrintableOmrOpen(true);
+                  }}
+                  className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold rounded-xl border cursor-pointer ${
+                    dark
+                      ? 'border-[#FACC15]/40 bg-amber-500/15 text-[#FACC15]'
+                      : 'border-amber-300 bg-[#FEF9C3] text-[#0F172A]'
+                  }`}
+                >
+                  <FileDown className="w-4 h-4" />
+                  Download Printable OMR Sheet
+                </button>
+              )}
+            </div>
+
+            {/* Text Zoom */}
+            <div className="space-y-2">
+              <p className={`text-[11px] font-bold uppercase tracking-wider ${mutedText}`}>
+                Text Size
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'sm', label: 'A- Compact' },
+                    { id: 'md', label: 'A Default' },
+                    { id: 'lg', label: 'A+ Large' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setFontScale(item.id)}
+                    className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                      fontScale === item.id
+                        ? 'bg-[#FACC15] text-[#0F172A] border-[#EAB308]'
+                        : toolBtnCls
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Utility Actions Grid */}
+            <div className="space-y-2">
+              <p className={`text-[11px] font-bold uppercase tracking-wider ${mutedText}`}>
+                Study &amp; Hall Utilities
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScratchpadOpen(false);
+                    setCalculatorOpen((p) => !p);
+                    setMobileToolsOpen(false);
+                  }}
+                  className={`min-h-[46px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold text-left cursor-pointer ${
+                    calculatorOpen
+                      ? 'bg-[#FACC15] text-[#0F172A] border-[#EAB308]'
+                      : toolBtnCls
+                  }`}
+                >
+                  <Calculator className="w-4 h-4 shrink-0" />
+                  <span>Quick Calculator</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCalculatorOpen(false);
+                    setScratchpadOpen((p) => !p);
+                    setMobileToolsOpen(false);
+                  }}
+                  className={`min-h-[46px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold text-left cursor-pointer ${
+                    scratchpadOpen
+                      ? 'bg-[#FACC15] text-[#0F172A] border-[#EAB308]'
+                      : toolBtnCls
+                  }`}
+                >
+                  <PenTool className="w-4 h-4 shrink-0" />
+                  <span>Rough Sheet</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileToolsOpen(false);
+                    setPaperViewOpen(true);
+                  }}
+                  className={`min-h-[46px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold text-left cursor-pointer ${toolBtnCls}`}
+                >
+                  <FileText className="w-4 h-4 shrink-0" />
+                  <span>Full Paper View</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileToolsOpen(false);
+                    setInstructionsOpen(true);
+                  }}
+                  className={`min-h-[46px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold text-left cursor-pointer ${toolBtnCls}`}
+                >
+                  <Info className="w-4 h-4 shrink-0" />
+                  <span>Marking &amp; Rules</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAutoAdvance((p) => !p)}
+                  className={`min-h-[46px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold text-left cursor-pointer ${
+                    autoAdvance
+                      ? 'bg-[#059669] text-white border-[#059669]'
+                      : toolBtnCls
+                  }`}
+                >
+                  <FastForward className="w-4 h-4 shrink-0" />
+                  <span>Auto-Advance: {autoAdvance ? 'ON' : 'OFF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setNightExamMode((p) => !p)}
+                  className={`min-h-[46px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold text-left cursor-pointer ${toolBtnCls}`}
+                >
+                  {dark ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
+                  <span>{dark ? 'Light Paper' : 'Dark Eye-Care'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFocusMode((p) => !p);
+                    setMobileToolsOpen(false);
+                  }}
+                  className={`min-h-[46px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold text-left cursor-pointer ${
+                    focusMode
+                      ? 'bg-[#0F172A] text-[#FACC15] border-[#0F172A] dark:bg-[#FACC15] dark:text-[#0F172A]'
+                      : toolBtnCls
+                  }`}
+                >
+                  {focusMode ? (
+                    <Minimize2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <Maximize2 className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{focusMode ? 'Exit Focus' : 'Focus Mode'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void toggleFullscreen();
+                    setMobileToolsOpen(false);
+                  }}
+                  className={`min-h-[46px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold text-left cursor-pointer ${
+                    isFullscreen
+                      ? 'bg-[#0F172A] text-[#FACC15] border-[#0F172A] dark:bg-[#FACC15] dark:text-[#0F172A]'
+                      : toolBtnCls
+                  }`}
+                >
+                  {isFullscreen ? (
+                    <Shrink className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <Expand className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{isFullscreen ? 'Exit Full-Screen' : 'Full-Screen Lock'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileToolsOpen(false);
+                    setShortcutsOpen(true);
+                  }}
+                  className={`col-span-2 min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${toolBtnCls}`}
+                >
+                  <HelpCircle className="w-4 h-4 shrink-0" />
+                  <span>Keyboard Shortcuts Guide</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

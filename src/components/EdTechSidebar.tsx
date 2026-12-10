@@ -1,12 +1,18 @@
 import { useMemo } from 'react';
 import {
+  BarChart3,
   Bell,
+  BookMarked,
+  BookOpen,
   CalendarCheck,
   ChevronLeft,
   ChevronRight,
   Flame,
   Gift,
   Settings,
+  ShieldCheck,
+  Sparkles,
+  Ticket,
   Trophy,
   User as UserIcon,
   X,
@@ -32,6 +38,7 @@ interface EdTechSidebarProps {
   walletBalanceInr: number;
   collapsed: boolean;
   mobileOpen: boolean;
+  hideDesktopSidebar?: boolean;
   hasDailyQuiz: boolean;
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
@@ -53,9 +60,10 @@ interface SidebarActionItem {
 }
 
 /**
- * Symmetrical Left Sidebar:
- * Study & Tools (including a clean Notifications button opening all anonymous notifications) at top;
- * Account & Settings anchored at the bottom (Settings always last).
+ * Symmetrical Left Sidebar (Desktop) + Complete All-Features Slide-Over Drawer (Phone & Tablet).
+ * - Desktop keeps zero duplication with the top header (Study & Tools + Account, Settings last).
+ * - Phone & Tablet drawer includes ALL primary navigation links (Exams, AI Doubt Solver,
+ *   Revision Notebook, Analytics, Passes, Admin) + Study & Tools + Account so zero features are skipped.
  */
 export function EdTechSidebar({
   siteSettings,
@@ -68,6 +76,7 @@ export function EdTechSidebar({
   walletBalanceInr,
   collapsed,
   mobileOpen,
+  hideDesktopSidebar = false,
   hasDailyQuiz,
   onToggleCollapse,
   onCloseMobile,
@@ -77,6 +86,8 @@ export function EdTechSidebar({
   const referralEnabled = siteSettings.referralEnabled !== false;
   const calendarEnabled = siteSettings.calendarEnabled !== false;
   const leaderboardEnabled = siteSettings.leaderboardEnabled !== false;
+  const doubtSolverEnabled = siteSettings.doubtSolverEnabled !== false;
+  const passesEnabled = siteSettings.passesEnabled !== false;
 
   const passScopes = useMemo(
     () => getActivePassScopes(profile, userPasses),
@@ -98,6 +109,60 @@ export function EdTechSidebar({
       : totalNotificationsCount > 0
       ? String(totalNotificationsCount)
       : undefined;
+
+  // Phone & Tablet ONLY: Primary pages that live in the desktop top navbar
+  const mobilePrimaryItems: SidebarActionItem[] = [
+    {
+      id: 'home',
+      label: 'Exams',
+      icon: BookOpen,
+      active: route.view === 'home' || route.view === 'exam' || route.view === 'analysis',
+      onClick: () => go({ view: 'home' }),
+    },
+  ];
+  if (hasCourseAccess && doubtSolverEnabled) {
+    mobilePrimaryItems.push({
+      id: 'doubt_solver',
+      label: 'AI Doubt Solver',
+      icon: Sparkles,
+      active: route.view === 'doubt_solver',
+      onClick: () => go({ view: 'doubt_solver' }),
+    });
+  }
+  if (hasCourseAccess) {
+    mobilePrimaryItems.push({
+      id: 'revision',
+      label: 'Revision Notebook',
+      icon: BookMarked,
+      active: route.view === 'revision',
+      onClick: () => go({ view: 'revision' }),
+    });
+    mobilePrimaryItems.push({
+      id: 'history',
+      label: 'Analytics',
+      icon: BarChart3,
+      active: route.view === 'history',
+      onClick: () => go({ view: 'history' }),
+    });
+  }
+  if (passesEnabled) {
+    mobilePrimaryItems.push({
+      id: 'passes',
+      label: 'Passes',
+      icon: Ticket,
+      active: route.view === 'passes',
+      onClick: () => go({ view: 'passes' }),
+    });
+  }
+  if (isAdmin) {
+    mobilePrimaryItems.push({
+      id: 'admin',
+      label: 'Admin Panel',
+      icon: ShieldCheck,
+      active: route.view === 'admin',
+      onClick: () => go({ view: 'admin' }),
+    });
+  }
 
   // Top zone: Study & daily tools in neat symmetrical order
   const studyItems: SidebarActionItem[] = [];
@@ -169,7 +234,11 @@ export function EdTechSidebar({
     },
   ];
 
-  const renderActionButton = (item: SidebarActionItem, compact: boolean) => {
+  const renderActionButton = (
+    item: SidebarActionItem,
+    compact: boolean,
+    isMobileDrawer: boolean
+  ) => {
     const Icon = item.icon;
     const isUnreadAlert = item.metaTone === 'alert';
     return (
@@ -178,7 +247,9 @@ export function EdTechSidebar({
         type="button"
         onClick={item.onClick}
         title={compact ? item.label : undefined}
-        className={`relative h-10 flex items-center rounded-xl text-[13px] font-semibold transition-colors cursor-pointer group ${
+        className={`relative ${
+          isMobileDrawer ? 'h-11' : 'h-10'
+        } flex items-center rounded-xl text-[13px] font-semibold transition-colors cursor-pointer group ${
           compact ? 'w-10 mx-auto justify-center px-0' : 'w-full justify-between px-3'
         } ${
           item.active
@@ -222,72 +293,94 @@ export function EdTechSidebar({
     );
   };
 
-  const renderSidebarBody = (compact: boolean) => (
-    <div className="flex-1 flex flex-col justify-between overflow-y-auto px-3 py-4 gap-6">
-      {/* Upper group: Study & Tools */}
-      <div className="space-y-1.5">
-        {!compact && (
-          <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-            Study &amp; Tools
-          </p>
+  const renderSidebarBody = (compact: boolean, isMobileDrawer: boolean) => (
+    <div
+      className={`flex-1 flex flex-col justify-between overflow-y-auto overscroll-contain px-3 py-4 gap-5 ${
+        isMobileDrawer ? 'pb-safe' : ''
+      }`}
+    >
+      <div className="space-y-4">
+        {/* Phone & Tablet Primary Navigation Group (replaces desktop top nav links cleanly) */}
+        {isMobileDrawer && (
+          <div className="space-y-1">
+            <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+              Navigate
+            </p>
+            {mobilePrimaryItems.map((item) => renderActionButton(item, false, true))}
+          </div>
         )}
-        {studyItems.map((item) => renderActionButton(item, compact))}
+
+        {/* Study & Tools Group */}
+        <div
+          className={`space-y-1 ${
+            isMobileDrawer ? 'pt-3 border-t border-slate-100 dark:border-slate-800/80' : ''
+          }`}
+        >
+          {!compact && (
+            <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+              Study &amp; Tools
+            </p>
+          )}
+          {studyItems.map((item) => renderActionButton(item, compact, isMobileDrawer))}
+        </div>
       </div>
 
       {/* Lower group: Account — Settings always last */}
-      <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5">
+      <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
         {!compact && (
           <p className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
             Account
           </p>
         )}
-        {accountItems.map((item) => renderActionButton(item, compact))}
+        {accountItems.map((item) => renderActionButton(item, compact, isMobileDrawer))}
       </div>
     </div>
   );
 
   return (
     <>
-      {/* Desktop Sticky Left Sidebar */}
-      <aside
-        className={`hidden lg:flex flex-col shrink-0 bg-white dark:bg-slate-950 border-r border-slate-200/80 dark:border-slate-800 sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 z-20 ${
-          collapsed ? 'w-[70px]' : 'w-60'
-        }`}
-        aria-label="Account navigation"
-      >
-        {renderSidebarBody(collapsed)}
+      {/* Desktop Sticky Left Sidebar (hidden on Admin view where Admin has its own desktop sidebar) */}
+      {!hideDesktopSidebar && (
+        <aside
+          className={`hidden lg:flex flex-col shrink-0 bg-white dark:bg-slate-950 border-r border-slate-200/80 dark:border-slate-800 sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 z-20 ${
+            collapsed ? 'w-[70px]' : 'w-60'
+          }`}
+          aria-label="Account navigation"
+        >
+          {renderSidebarBody(collapsed, false)}
 
-        {/* Symmetrical Collapse Toggle */}
-        <div className="px-3 py-2.5 border-t border-slate-100 dark:border-slate-800/80 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            className={`h-9 flex items-center justify-center gap-2 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer ${
-              collapsed ? 'w-10 mx-auto px-0' : 'w-full px-3'
-            }`}
-            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {collapsed ? (
-              <ChevronRight className="w-4 h-4" />
-            ) : (
-              <>
-                <ChevronLeft className="w-4 h-4" />
-                <span className="whitespace-nowrap">Collapse Menu</span>
-              </>
-            )}
-          </button>
-        </div>
-      </aside>
+          {/* Symmetrical Collapse Toggle */}
+          <div className="px-3 py-2.5 border-t border-slate-100 dark:border-slate-800/80 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              className={`h-9 flex items-center justify-center gap-2 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer ${
+                collapsed ? 'w-10 mx-auto px-0' : 'w-full px-3'
+              }`}
+              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              {collapsed ? (
+                <ChevronRight className="w-4 h-4" />
+              ) : (
+                <>
+                  <ChevronLeft className="w-4 h-4" />
+                  <span className="whitespace-nowrap">Collapse Menu</span>
+                </>
+              )}
+            </button>
+          </div>
+        </aside>
+      )}
 
-      {/* Mobile Slide-Over Drawer */}
+      {/* Phone & Tablet Complete Slide-Over Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
             onClick={onCloseMobile}
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] transition-opacity duration-150"
+            className="fixed inset-0 bg-slate-950/55 backdrop-blur-[2px] transition-opacity duration-150"
           />
-          <aside className="relative w-72 max-w-[82vw] bg-white dark:bg-slate-950 h-full shadow-2xl flex flex-col z-10 transition-transform duration-150">
-            <div className="px-4 h-16 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+          <aside className="relative w-72 max-w-[84vw] bg-white dark:bg-slate-950 h-full shadow-2xl flex flex-col z-10 transition-transform duration-150">
+            <div className="px-4 h-14 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
               <span className="font-display text-base font-bold text-slate-950 dark:text-white">
                 {siteSettings.siteTitle || 'ScoreVault'}
               </span>
@@ -295,12 +388,12 @@ export function EdTechSidebar({
                 type="button"
                 onClick={onCloseMobile}
                 aria-label="Close menu"
-                className="h-9 w-9 inline-flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                className="h-10 w-10 inline-flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            {renderSidebarBody(false)}
+            {renderSidebarBody(false, true)}
           </aside>
         </div>
       )}

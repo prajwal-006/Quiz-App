@@ -1207,24 +1207,13 @@ export function ExamQuestTree({
           {/* NESTED TIERS 1 → 2 → 3 (DYNAMICALLY DRIVEN BY FIRESTORE) */}
           <div className="relative rounded-3xl border border-[#FDE68A] bg-gradient-to-b from-[#FFFDF7] via-white to-[#FEF9C3]/25 p-4 sm:p-6 space-y-5 shadow-xs">
             {rootCategories.length === 0 ? (
-              <div className="bg-white border border-[#FDE68A] rounded-2xl p-10 text-center space-y-3">
+              <div className="bg-white border border-[#FDE68A] rounded-2xl p-10 text-center space-y-2">
                 <p className="text-base font-bold text-[#0F172A]">
-                  Exam Catalog is ready to be populated
+                  No exams published in this catalog yet
                 </p>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Seed Banking &amp; Insurance, UPSC, SSC, Railways &amp; State PSCs in 1 click or add custom categories in Admin Panel.
+                  Add exams, sub-exams, and mock tests anytime from the Admin Panel.
                 </p>
-                {isAdmin && onSeedQuestTree && (
-                  <button
-                    type="button"
-                    disabled={seeding}
-                    onClick={onSeedQuestTree}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl cursor-pointer"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    {seeding ? 'Seeding Catalog...' : '1-Click Seed Full 4-Tier Catalog'}
-                  </button>
-                )}
               </div>
             ) : (
               treeLevels.map((lvl, depthIdx) => {

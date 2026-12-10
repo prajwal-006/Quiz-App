@@ -164,17 +164,17 @@ export function Navbar({
         </div>
       )}
 
-      {/* Balanced 3-Zone Top Bar with Symmetrical h-9 Controls */}
+      {/* Balanced 3-Zone Top Bar with Symmetrical Touch-Friendly Controls */}
       <header className="bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm border-b border-amber-200/70 dark:border-slate-800 transition-colors">
-        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-6">
-          {/* Zone 1: Mobile Menu + Back Button (on sub-pages) + Brand Wordmark */}
-          <div className="flex items-center gap-2.5 shrink-0">
+        <div className="max-w-[1600px] mx-auto px-3 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
+          {/* Zone 1: Mobile/Tablet Menu + Back Button (on sub-pages) + Brand Wordmark */}
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
             {user && (
               <button
                 type="button"
                 onClick={onOpenMobileMenu}
                 aria-label="Open navigation menu"
-                className="lg:hidden h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+                className="lg:hidden h-10 w-10 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
               >
                 <Menu className="w-4 h-4" />
               </button>
@@ -186,7 +186,7 @@ export function Navbar({
                 onClick={onBack}
                 aria-label="Go back"
                 title="Go back to previous page"
-                className="h-9 px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-slate-800 hover:text-slate-950 dark:hover:text-[#FACC15] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-10 lg:h-9 px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-slate-800 hover:text-slate-950 dark:hover:text-[#FACC15] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">Back</span>
@@ -196,20 +196,20 @@ export function Navbar({
             <button
               type="button"
               onClick={() => onNavigate({ view: 'home' })}
-              className="h-9 inline-flex items-center gap-2 font-display text-lg sm:text-xl font-bold tracking-tight text-slate-950 dark:text-white hover:text-amber-700 dark:hover:text-[#FACC15] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-10 lg:h-9 inline-flex items-center gap-2 font-display text-base sm:text-lg lg:text-xl font-bold tracking-tight text-slate-950 dark:text-white hover:text-amber-700 dark:hover:text-[#FACC15] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span className="w-8 h-8 rounded-xl bg-[#FACC15] text-[#0F172A] font-display font-extrabold text-sm inline-flex items-center justify-center shadow-xs shrink-0">
                 SV
               </span>
-              <span>{siteSettings.siteTitle || 'ScoreVault'}</span>
+              <span className="truncate max-w-[125px] sm:max-w-none">{siteSettings.siteTitle || 'ScoreVault'}</span>
             </button>
           </div>
 
-          {/* Zone 2: Evenly Spaced Navigation Links (centered between left & right zones) */}
+          {/* Zone 2: Desktop Primary Navigation Links (on Phone & Tablet, all links live cleanly in the Slide-Over Drawer & Bottom Bar) */}
           {user && (
             <nav
               aria-label="Primary navigation"
-              className="flex items-center justify-center gap-5 sm:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto"
+              className="hidden lg:flex items-center justify-center gap-6 xl:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto"
             >
               {navItems.map((item) => {
                 const isActive =
@@ -275,19 +275,21 @@ export function Navbar({
               <button
                 type="button"
                 onClick={onInstallApp}
-                className="h-9 inline-flex items-center gap-1.5 px-3 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FEF08A] border border-amber-300 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Install App"
+                aria-label="Install App"
+                className="h-10 lg:h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] hover:bg-[#FEF08A] border border-amber-300 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>Install App</span>
+                <span className="hidden sm:inline">Install App</span>
               </button>
             )}
             {authLoading ? (
-              <div className="h-9 w-28 rounded-xl bg-amber-50 dark:bg-slate-800 animate-pulse" />
+              <div className="h-10 lg:h-9 w-24 sm:w-28 rounded-xl bg-amber-50 dark:bg-slate-800 animate-pulse" />
             ) : !user ? (
               <button
                 type="button"
                 onClick={onSignIn}
-                className="h-9 px-4 inline-flex items-center justify-center text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-10 lg:h-9 px-4 inline-flex items-center justify-center text-sm font-bold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Sign In
               </button>
@@ -297,7 +299,7 @@ export function Navbar({
                   type="button"
                   onClick={() => setMenuOpen((prev) => !prev)}
                   aria-expanded={menuOpen}
-                  className="h-9 inline-flex items-center gap-2 px-3 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 bg-[#FFFBEB] dark:bg-slate-900 hover:bg-[#FEF9C3] dark:hover:bg-slate-800 border border-amber-200 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-10 lg:h-9 inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 bg-[#FFFBEB] dark:bg-slate-900 hover:bg-[#FEF9C3] dark:hover:bg-slate-800 border border-amber-200 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {user.photoURL ? (
                     <img
@@ -311,7 +313,7 @@ export function Navbar({
                       {firstName.charAt(0).toUpperCase()}
                     </span>
                   )}
-                  <span className="max-w-[110px] truncate">{firstName}</span>
+                  <span className="hidden xs:inline sm:inline max-w-[90px] sm:max-w-[110px] truncate">{firstName}</span>
                   {activePass && (
                     <>
                       <span aria-hidden="true" className="text-amber-300 hidden sm:inline">

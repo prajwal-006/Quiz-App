@@ -6,6 +6,7 @@ import { EdTechSidebar } from './components/EdTechSidebar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { ExamSubmissionPayload } from './components/ExamRunner';
 import { HomePage } from './components/HomePage';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { Navbar } from './components/Navbar';
 import { QuickSubExamSearch } from './components/QuickSubExamSearch';
 import type { ExplorerScreenView } from './components/UpscExplorerFlow';
@@ -750,8 +751,8 @@ export default function App() {
   // Auth listener (Google Sign-In and Email & Password only)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
       if (!nextUser) {
+        setUser(null);
         setProfile(null);
         const empty = buildEmptyAdminContext(null);
         setAdminAccess(empty);
@@ -771,13 +772,16 @@ export default function App() {
         return;
       }
 
-      wasSignedInRef.current = true;
-
-      if (!nextUser.emailVerified) {
+      const isVerifiedAuth = Boolean(nextUser.emailVerified || nextUser.phoneNumber);
+      if (!isVerifiedAuth) {
+        setUser(null);
         setProfile(null);
         setAuthLoading(false);
         return;
       }
+
+      wasSignedInRef.current = true;
+      setUser(nextUser);
 
       try {
         const ensured = await ensureUserProfile(nextUser);
@@ -1806,7 +1810,6 @@ export default function App() {
           {Boolean(user) &&
             route.view !== 'runner' &&
             route.view !== 'blitz' &&
-            !(route.view === 'admin' && isAdmin) &&
             !isMaintenanceBlocked && (
             <EdTechSidebar
               siteSettings={siteSettings}
@@ -1820,6 +1823,7 @@ export default function App() {
               walletBalanceInr={walletBalanceInr}
               collapsed={sidebarCollapsed}
               mobileOpen={mobileSidebarOpen}
+              hideDesktopSidebar={route.view === 'admin' && isAdmin}
               hasDailyQuiz={siteSettings.dailyQuizEnabled !== false}
               onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
               onCloseMobile={() => setMobileSidebarOpen(false)}
@@ -1830,7 +1834,16 @@ export default function App() {
             />
           )}
 
-          <div className="flex-1 min-w-0 flex flex-col min-h-[calc(100vh-4rem)]">
+          <div
+            className={`flex-1 min-w-0 flex flex-col min-h-[calc(100vh-3.5rem)] lg:min-h-[calc(100vh-4rem)] ${
+              Boolean(user) &&
+              route.view !== 'runner' &&
+              route.view !== 'blitz' &&
+              !isMaintenanceBlocked
+                ? 'pb-16 lg:pb-0'
+                : ''
+            }`}
+          >
             {showTopQuickSearch && !isMaintenanceBlocked && (
               <QuickSubExamSearch
                 upscNodes={upscNodes}
@@ -2384,6 +2397,22 @@ export default function App() {
           </div>
         </div>
 
+        {/* Thumb-zone Bottom Navigation for Phone & Tablet (< lg) */}
+        {Boolean(user) &&
+          route.view !== 'runner' &&
+          route.view !== 'blitz' &&
+          !isMaintenanceBlocked && (
+            <MobileBottomNav
+              siteSettings={siteSettings}
+              route={route}
+              profile={profile}
+              isAdmin={isAdmin}
+              unreadNotificationsCount={unreadNotificationsCount}
+              onNavigate={navigate}
+              onOpenDrawer={() => setMobileSidebarOpen(true)}
+            />
+          )}
+
         {/* Rapid Quant & Reasoning Formula Reference Sheet — lazy mounted only when open */}
         {formulaSheetOpen && (
           <Suspense fallback={null}>
@@ -2441,7 +2470,8 @@ export default function App() {
                 }
                 setAuthModalOpen(false);
               }}
-              onAuthComplete={(_authedUser, updatedProfile, msg) => {
+              onAuthComplete={(authedUser, updatedProfile, msg) => {
+                setUser(authedUser);
                 setProfile(updatedProfile);
                 setAuthModalOpen(false);
                 setProfilePromptDismissed(false);
