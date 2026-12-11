@@ -119,6 +119,58 @@ export function resolveOfficialIdentityForUserEmail(
   };
 }
 
+/**
+ * Strict Governance Authority Rank (lower number = higher authority):
+ * 0 = Ultimate Owner (scorevault47@gmail.com)
+ * 1 = Co-Owner (Level 0 Owner)
+ * 2 = Level 3 Admin (Chief Commander)
+ * 3 = Level 2 Admin (Operations Director)
+ * 4 = Level 1 Admin (Track Moderator)
+ * 5 = Standard Learner / User
+ */
+export function getAuthorityRankFromIdentity(
+  identity?: OfficialAdminIdentity | null
+): number {
+  if (!identity || !identity.isOfficialAdmin) return 5;
+  if (identity.isPrimaryFounder) return 0;
+  if (identity.adminTierLevel <= 0) return 1;
+  if (identity.adminTierLevel === 1) return 2;
+  if (identity.adminTierLevel === 2) return 3;
+  return 4;
+}
+
+export function getAuthorityRankFromAdminAccess(
+  access?: AdminAccessContext | null
+): number {
+  if (!access || !access.isAdmin) return 5;
+  if (access.isPrimaryFounder || isFounderEmail(access.email)) return 0;
+  if (access.isRootOwner || access.level <= 0) return 1;
+  if (access.level === 1) return 2;
+  if (access.level === 2) return 3;
+  return 4;
+}
+
+/**
+ * Strict Downward-Only Supervision Rule:
+ * - Anyone can view their own full details.
+ * - A higher tier can view ALL details of every tier strictly below them (viewerRank < targetRank).
+ * - A lower or peer tier CANNOT view private/full details of anyone above or at their tier.
+ */
+export function canViewerInspectTarget(
+  viewerAccess: AdminAccessContext | null | undefined,
+  targetIdentity: OfficialAdminIdentity | null | undefined,
+  targetEmail?: string | null
+): boolean {
+  const viewerEmail = (viewerAccess?.email || '').trim().toLowerCase();
+  const cleanTargetEmail = (targetEmail || '').trim().toLowerCase();
+  if (viewerEmail && cleanTargetEmail && viewerEmail === cleanTargetEmail) {
+    return true;
+  }
+  const viewerRank = getAuthorityRankFromAdminAccess(viewerAccess);
+  const targetRank = getAuthorityRankFromIdentity(targetIdentity);
+  return viewerRank < targetRank;
+}
+
 export function getOfficialTierTheme(identity: OfficialAdminIdentity): OfficialTierTheme {
   if (identity.isPrimaryFounder) {
     return {
@@ -126,7 +178,7 @@ export function getOfficialTierTheme(identity: OfficialAdminIdentity): OfficialT
       badgeLabel: 'Ultimate Owner',
       roleSubtitle: 'Founder & Sovereign Platform Authority',
       authorityLine:
-        'Official ScoreVault Founder handle. Verified root governance identity — separate from aspirant mock scores and duel leaderboards.',
+        'Official Score Vault Ultimate Owner account.',
       handlePillClass:
         'bg-gradient-to-r from-[#0F172A] via-[#1E293B] to-[#0F172A] text-[#FACC15] border border-[#FACC15] shadow-xs',
       roleBadgeClass:
@@ -148,7 +200,7 @@ export function getOfficialTierTheme(identity: OfficialAdminIdentity): OfficialT
       badgeLabel: identity.adminRoleTitle || 'Co-Owner',
       roleSubtitle: 'Official Platform Co-Owner',
       authorityLine:
-        'Verified ScoreVault Co-Owner handle. Official leadership account — excluded from student test scores and rival rankings.',
+        'Official Score Vault Co-Owner account.',
       handlePillClass:
         'bg-gradient-to-r from-[#1E1B4B] to-[#312E81] text-[#FDE047] border border-amber-400/80 shadow-xs',
       roleBadgeClass:
@@ -170,7 +222,7 @@ export function getOfficialTierTheme(identity: OfficialAdminIdentity): OfficialT
       badgeLabel: identity.adminRoleTitle || 'Chief Commander · L3 Admin',
       roleSubtitle: 'Executive Platform Administrator (Level 3)',
       authorityLine:
-        'Verified ScoreVault Executive Admin handle. Official administrative identity — does not display aspirant scores or duel ratings.',
+        'Official Score Vault Level 3 Administrator.',
       handlePillClass:
         'bg-emerald-950 text-emerald-300 border border-emerald-400/70 shadow-xs',
       roleBadgeClass:
@@ -192,7 +244,7 @@ export function getOfficialTierTheme(identity: OfficialAdminIdentity): OfficialT
       badgeLabel: identity.adminRoleTitle || 'Operations Director · L2 Admin',
       roleSubtitle: 'Operations Administrator (Level 2)',
       authorityLine:
-        'Verified ScoreVault Operations Admin handle. Official staff account — separate from student mock scores and competitive duels.',
+        'Official Score Vault Level 2 Administrator.',
       handlePillClass:
         'bg-sky-950 text-sky-200 border border-sky-400/70 shadow-xs',
       roleBadgeClass:
@@ -213,7 +265,7 @@ export function getOfficialTierTheme(identity: OfficialAdminIdentity): OfficialT
     badgeLabel: identity.adminRoleTitle || 'Track Moderator · L1 Admin',
     roleSubtitle: 'Official Track Moderator (Level 1)',
     authorityLine:
-      'Verified ScoreVault Moderator handle. Official platform staff identity — separate from aspirant mock test scores and duel rankings.',
+      'Official Score Vault Level 1 Administrator.',
     handlePillClass:
       'bg-violet-950 text-violet-200 border border-violet-400/70 shadow-xs',
     roleBadgeClass:

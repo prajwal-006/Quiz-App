@@ -261,7 +261,7 @@ export const RivalsPage: React.FC<RivalsPageProps> = ({
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                  {rival.displayName}
+                  {theme.badgeLabel}
                   {isMe && (
                     <span className="ml-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                       (You)
@@ -272,6 +272,7 @@ export const RivalsPage: React.FC<RivalsPageProps> = ({
               <OfficialHandlePill
                 handle={rival.usernameLower}
                 identity={officialIdentity}
+                showRole={false}
                 size="xs"
               />
             </div>

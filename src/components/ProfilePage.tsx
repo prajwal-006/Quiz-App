@@ -731,11 +731,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           </div>
                           <div className="min-w-0 space-y-1">
                             <p className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                              {rival.displayName}
+                              {rTheme.badgeLabel}
                             </p>
                             <OfficialHandlePill
                               handle={rival.usernameLower}
                               identity={rivalOfficial}
+                              showRole={false}
                               size="xs"
                             />
                           </div>

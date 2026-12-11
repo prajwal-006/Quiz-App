@@ -128,7 +128,7 @@ export const RivalProfileModal: React.FC<RivalProfileModalProps> = ({
           className={`w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 shadow-2xl overflow-hidden ${theme.cardBorderClass}`}
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Bespoke Official Tier Banner Header */}
+          {/* Bespoke Official Tier Banner Header — Designation & @username Only */}
           <div className={`p-6 ${theme.cardHeaderClass}`}>
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-4 min-w-0">
@@ -139,10 +139,10 @@ export const RivalProfileModal: React.FC<RivalProfileModalProps> = ({
                 </div>
                 <div className="min-w-0 space-y-1.5">
                   <p className="text-[11px] font-bold uppercase tracking-widest opacity-80">
-                    Verified Official Account
+                    Official Account
                   </p>
                   <h2 className="text-xl font-extrabold tracking-tight text-white truncate">
-                    {rival.displayName}
+                    {theme.badgeLabel}
                   </h2>
                   <OfficialHandlePill
                     handle={rival.usernameLower}
@@ -164,12 +164,12 @@ export const RivalProfileModal: React.FC<RivalProfileModalProps> = ({
             </div>
           </div>
 
-          {/* Official Role & Governance Verification Body (Zero Scores / Zero Ratings / Zero Duels) */}
+          {/* Designation-Only Verification Body (Zero Personal Details / Zero Scores) */}
           <div className="p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Official Designation
+                  Designation
                 </p>
                 <p className="text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
                   {theme.badgeLabel}
@@ -182,13 +182,9 @@ export const RivalProfileModal: React.FC<RivalProfileModalProps> = ({
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold ${theme.roleBadgeClass}`}
               >
                 <BadgeCheck className="w-4 h-4 shrink-0" />
-                Official
+                Verified
               </span>
             </div>
-
-            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              {theme.authorityLine}
-            </p>
 
             <div className="pt-1 flex justify-end">
               <button

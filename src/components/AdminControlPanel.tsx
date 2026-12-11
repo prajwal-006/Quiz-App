@@ -1033,6 +1033,7 @@ export function AdminControlPanel({
 
               {activeTab === 'users' && (
                 <AdminUsersTab
+                  adminAccess={adminAccess}
                   users={users}
                   plans={passPlans}
                   passes={passes}

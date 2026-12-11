@@ -14,6 +14,12 @@ import {
 } from 'lucide-react';
 import { normalizeUsernameInput, searchPublicProfilesByPrefix } from '../lib/rivalsService';
 import {
+  getOfficialTierTheme,
+  OfficialHandlePill,
+  OfficialTierIcon,
+  resolveOfficialIdentityFromPublicProfile,
+} from './OfficialHandleBadge';
+import {
   buildSubExamSearchIndex,
   formatRecentSearchAge,
   loadRecentSubExamSearches,
@@ -594,42 +600,89 @@ export function QuickSubExamSearch({
                       No users matched @{normalizeUsernameInput(queryText)}.
                     </div>
                   ) : (
-                    rivalHits.map((rival) => (
-                      <button
-                        key={rival.usernameLower}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setQueryText('');
-                          setOpen(false);
-                          inputRef.current?.blur();
-                          onSelectRival?.(rival);
-                        }}
-                        className="w-full px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between gap-3 hover:bg-[#FEFCE8] dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-9 h-9 rounded-xl bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] flex items-center justify-center text-xs font-extrabold shrink-0">
-                            {rival.avatarInitials}
+                    rivalHits.map((rival) => {
+                      const officialIdentity = resolveOfficialIdentityFromPublicProfile(rival);
+                      if (officialIdentity) {
+                        const theme = getOfficialTierTheme(officialIdentity);
+                        return (
+                          <button
+                            key={rival.usernameLower}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setQueryText('');
+                              setOpen(false);
+                              inputRef.current?.blur();
+                              onSelectRival?.(rival);
+                            }}
+                            className="w-full px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${theme.avatarBoxClass}`}
+                              >
+                                <OfficialTierIcon identity={officialIdentity} className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0 space-y-1">
+                                <p className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                                  {theme.badgeLabel}
+                                </p>
+                                <OfficialHandlePill
+                                  handle={rival.usernameLower}
+                                  identity={officialIdentity}
+                                  showRole={false}
+                                  size="xs"
+                                />
+                              </div>
+                            </div>
+                            <span className={`text-xs font-bold shrink-0 ${theme.accentTextClass}`}>
+                              Official
+                            </span>
+                          </button>
+                        );
+                      }
+
+                      return (
+                        <button
+                          key={rival.usernameLower}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setQueryText('');
+                            setOpen(false);
+                            inputRef.current?.blur();
+                            onSelectRival?.(rival);
+                          }}
+                          className="w-full px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between gap-3 hover:bg-[#FEFCE8] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] flex items-center justify-center text-xs font-extrabold shrink-0">
+                              {rival.avatarInitials}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                {rival.displayName}{' '}
+                                <span className="font-mono text-xs text-[#CA8A04] dark:text-[#FACC15]">
+                                  @{rival.usernameLower}
+                                </span>
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                {rival.targetExam} · {rival.tier} · {rival.rating} Rating
+                              </p>
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                              {rival.displayName}{' '}
-                              <span className="font-mono text-xs text-[#CA8A04] dark:text-[#FACC15]">
-                                @{rival.usernameLower}
-                              </span>
-                            </p>
-                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {rival.targetExam} · {rival.tier} · {rival.rating} Rating
-                            </p>
-                          </div>
-                        </div>
-                        <Swords className="w-4 h-4 text-slate-400 shrink-0" />
-                      </button>
-                    ))
+                          <Swords className="w-4 h-4 text-slate-400 shrink-0" />
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               ) : (

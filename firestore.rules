@@ -107,6 +107,26 @@ service cloud.firestore {
       );
     }
 
+    // Strict downward-only authority check for a target email:
+    // - Ultimate Owner (scorevault47@gmail.com) is above everyone.
+    // - Co-Owner (level 0) is above Level 3/2/1 Admins (level > 0) and standard Learners, never above Ultimate Owner or peer Co-Owners.
+    // - Level 3 / 2 / 1 Admins are strictly above lower levels (level > myLevel) and standard Learners.
+    function isStrictlyAboveTargetEmail(targetEmailLower) {
+      return isBootstrapAdmin() || (
+        targetEmailLower != 'scorevault47@gmail.com' && (
+          !exists(/databases/$(database)/documents/admin_hierarchy/$(targetEmailLower)) ||
+          (
+            isOwner() &&
+            get(/databases/$(database)/documents/admin_hierarchy/$(targetEmailLower)).data.level > 0
+          ) ||
+          (
+            isActiveHierarchyAdmin() &&
+            get(/databases/$(database)/documents/admin_hierarchy/$(targetEmailLower)).data.level > myHierarchyDoc().level
+          )
+        )
+      );
+    }
+
     function existingWalletEarned(d) {
       return ('walletEarnedInr' in d && d.walletEarnedInr is int) ? d.walletEarnedInr : 0;
     }
@@ -1172,7 +1192,12 @@ service cloud.firestore {
     // =========================================================================
     match /users/{userId} {
       allow get: if isVerifiedSignedIn() && isValidId(userId) && (
-        request.auth.uid == userId || hasAdminPerm('manage_users') || hasAdminPerm('view_overview')
+        request.auth.uid == userId ||
+        isBootstrapAdmin() ||
+        (
+          (hasAdminPerm('manage_users') || hasAdminPerm('view_overview')) &&
+          isStrictlyAboveTargetEmail(existing().email.lower())
+        )
       );
       allow list: if hasAdminPerm('manage_users') || hasAdminPerm('view_overview') || hasAdminPerm('manage_calendar') || hasAdminPerm('manage_push');
 
@@ -1313,9 +1338,10 @@ service cloud.firestore {
             )
           ) ||
           // Action 4: Admin Edit Customer Account Details, Grant, Extend, or Revoke Pass
-          // Permanently protect Ultimate Owner (scorevault47@gmail.com) from being edited or tampered with by anyone else
+          // Strict downward-only supervision: lower or peer admins can never modify anyone above/at their tier; Ultimate Owner is permanently protected
           (
             hasAdminPerm('manage_users') &&
+            isStrictlyAboveTargetEmail(existing().email.lower()) &&
             (
               existing().email.lower() != 'scorevault47@gmail.com' ||
               (isBootstrapAdmin() && incoming().email.lower() == 'scorevault47@gmail.com')
@@ -1366,7 +1392,8 @@ service cloud.firestore {
       allow delete: if isVerifiedSignedIn() &&
         isValidId(userId) &&
         hasAdminPerm('manage_users') &&
-        existing().email.lower() != 'scorevault47@gmail.com';
+        existing().email.lower() != 'scorevault47@gmail.com' &&
+        isStrictlyAboveTargetEmail(existing().email.lower());
 
       // Subcollection: /users/{userId}/errorNotebook/{questionId} (Owner-Only Auto Error Notebook)
       match /errorNotebook/{questionId} {
@@ -1583,7 +1610,15 @@ service cloud.firestore {
     match /admin_hierarchy/{memberEmail} {
       allow get: if isVerifiedSignedIn() && isValidEmailId(memberEmail) && (
         callerEmail() == memberEmail ||
-        isOwner() ||
+        isBootstrapAdmin() ||
+        (
+          isOwner() &&
+          memberEmail != 'scorevault47@gmail.com' && (
+            existing().level > 0 ||
+            callerEmail() in existing().ancestorPath ||
+            existing().parentEmail == callerEmail()
+          )
+        ) ||
         (
           isActiveHierarchyAdmin() && (
             callerEmail() in existing().ancestorPath ||
@@ -1593,7 +1628,14 @@ service cloud.firestore {
       );
 
       allow list: if isVerifiedSignedIn() && (
-        isOwner() ||
+        isBootstrapAdmin() ||
+        (
+          isOwner() && (
+            existing().email == callerEmail() ||
+            existing().level > 0 ||
+            callerEmail() in existing().ancestorPath
+          )
+        ) ||
         (
           isActiveHierarchyAdmin() && (
             existing().email == callerEmail() ||
@@ -1676,11 +1718,12 @@ service cloud.firestore {
               (incoming().isActive == true && incoming().level == 0)
             )
           ) ||
-          // Co-Owner can update any non-Ultimate-Owner member (including changing tier or permissions)
+          // Co-Owner can update only subordinate admins (level > 0) or nodes strictly beneath them
           (
             isOwner() &&
             memberEmail != 'scorevault47@gmail.com' &&
             memberEmail != callerEmail() &&
+            (existing().level > 0 || callerEmail() in existing().ancestorPath) &&
             (incoming().level != 3 || !('manage_team' in incoming().permissions))
           ) ||
           // Delegated Level 3 / Level 2 Admin with manage_team can manage descendants strictly below them within their own permission subset
@@ -1706,7 +1749,8 @@ service cloud.firestore {
         isValidEmailId(memberEmail) &&
         memberEmail != 'scorevault47@gmail.com' &&
         memberEmail != callerEmail() && (
-          isOwner() ||
+          isBootstrapAdmin() ||
+          (isOwner() && (existing().level > 0 || callerEmail() in existing().ancestorPath)) ||
           (isActiveHierarchyAdmin() && hasAdminPerm('manage_team') && callerEmail() in existing().ancestorPath)
         );
     }
@@ -1716,7 +1760,15 @@ service cloud.firestore {
     // =========================================================================
     match /admin_audit_logs/{logId} {
       allow get: if isVerifiedSignedIn() && isValidId(logId) && (
-        isOwner() ||
+        isBootstrapAdmin() ||
+        (
+          isOwner() &&
+          existing().actorEmail != 'scorevault47@gmail.com' && (
+            existing().actorEmail == callerEmail() ||
+            existing().actorLevel > 0 ||
+            callerEmail() in existing().ancestorPath
+          )
+        ) ||
         (
           isActiveHierarchyAdmin() && (
             existing().actorEmail == callerEmail() ||
@@ -1726,7 +1778,14 @@ service cloud.firestore {
       );
 
       allow list: if isVerifiedSignedIn() && (
-        isOwner() ||
+        isBootstrapAdmin() ||
+        (
+          isOwner() && (
+            existing().actorEmail == callerEmail() ||
+            existing().actorLevel > 0 ||
+            callerEmail() in existing().ancestorPath
+          )
+        ) ||
         (
           isActiveHierarchyAdmin() && (
             existing().actorEmail == callerEmail() ||

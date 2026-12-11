@@ -1202,13 +1202,17 @@ export default function App() {
       setAuditLogs([]);
       return;
     }
+    const isFounder = Boolean(adminAccess.isPrimaryFounder);
+    const isCoOwner = !isFounder && (adminAccess.isRootOwner || adminAccess.level === 0);
     const unsubTree = subscribeToAdminHierarchyTree(
-      adminAccess.isRootOwner,
+      isFounder,
+      isCoOwner,
       adminAccess.email,
       setHierarchyMembers
     );
     const unsubLogs = subscribeToAdminAuditLogs(
-      adminAccess.isRootOwner,
+      isFounder,
+      isCoOwner,
       adminAccess.email,
       setAuditLogs
     );
@@ -1216,7 +1220,14 @@ export default function App() {
       unsubTree();
       unsubLogs();
     };
-  }, [inAdminView, canReadAdminHierarchy, adminAccess.isRootOwner, adminAccess.email]);
+  }, [
+    inAdminView,
+    canReadAdminHierarchy,
+    adminAccess.isPrimaryFounder,
+    adminAccess.isRootOwner,
+    adminAccess.level,
+    adminAccess.email,
+  ]);
 
   // Sync document.title with live siteSettings.siteTitle
   useEffect(() => {

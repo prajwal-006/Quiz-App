@@ -709,8 +709,8 @@ export function UpscExplorerFlow({
 
                   {/* Quiet Centered Metadata Line */}
                   <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-300">
-                    <span className="text-[#FACC15] font-semibold">
-                      {siteSettings?.heroKicker?.trim() || 'Precision Mock Tests'}
+                    <span className="text-[#FACC15] font-semibold tracking-wide">
+                      {siteSettings?.heroKicker?.trim() || 'One Vault · Every Competitive Exam'}
                     </span>
                     <span aria-hidden="true" className="text-slate-600">
                       ·
@@ -718,18 +718,18 @@ export function UpscExplorerFlow({
                     <span className="font-mono tabular-nums text-slate-400">{todayFormatted}</span>
                   </div>
 
-                  {/* Balanced Centered Display Headline */}
+                  {/* Balanced Centered Display Headline & All-Exam Tagline */}
                   {(() => {
                     const rawHeadline =
                       siteSettings?.heroHeadline?.trim() ||
-                      'Prepare with Purpose. Rise with Clarity.';
+                      'Every Exam. One Unstoppable Score.';
                     const dotIdx = rawHeadline.indexOf('. ');
                     const hasSplit = dotIdx > 0 && dotIdx < rawHeadline.length - 3;
                     const primaryPart = hasSplit ? rawHeadline.slice(0, dotIdx + 1) : rawHeadline;
                     const accentPart = hasSplit ? rawHeadline.slice(dotIdx + 2) : '';
                     return (
-                      <div className="max-w-2xl mx-auto space-y-3.5">
-                        <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.1] text-balance">
+                      <div className="max-w-2xl mx-auto space-y-4">
+                        <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08] text-balance">
                           {primaryPart}
                           {accentPart ? (
                             <>
@@ -738,48 +738,55 @@ export function UpscExplorerFlow({
                             </>
                           ) : null}
                         </h1>
-                        <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-lg mx-auto">
+                        <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl mx-auto">
                           {siteSettings?.heroSubtitle?.trim() ||
-                            'Focused exam series, realistic test hall modes, and instant analytics in one calm workspace.'}
+                            'From UPSC, Banking, and SSC to State PSC, Railways, and Defence — crack every test with real exam-hall mocks, instant analytics, and live rival duels.'}
+                        </p>
+                        <p className="pt-1 font-mono text-[11px] sm:text-xs tracking-wide text-slate-400">
+                          UPSC · Banking · SSC · State PSC · Railways · Defence · More
                         </p>
                       </div>
                     );
                   })()}
 
                   {/* Single Centered Primary Action */}
-                  <div className="pt-2 flex items-center justify-center w-full sm:w-auto">
+                  <div className="pt-1 flex flex-col items-center justify-center gap-2.5 w-full sm:w-auto">
                     <button
                       type="button"
                       onClick={goToExams}
-                      className="group w-full sm:w-auto min-w-[220px] inline-flex items-center justify-center gap-2.5 px-8 py-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] hover:-translate-y-0.5 active:scale-[0.99] text-[#0F172A] font-extrabold text-sm sm:text-base shadow-lg shadow-[#FACC15]/15 transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F172A]"
+                      className="group w-full sm:w-auto min-w-[230px] inline-flex items-center justify-center gap-2.5 px-8 py-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] hover:-translate-y-0.5 active:scale-[0.99] text-[#0F172A] font-extrabold text-sm sm:text-base shadow-lg shadow-[#FACC15]/15 transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F172A]"
                     >
                       <Landmark className="w-4 h-4 shrink-0" />
-                      <span>{siteSettings?.heroCtaLabel?.trim() || 'Explore Exams'}</span>
+                      <span>{siteSettings?.heroCtaLabel?.trim() || 'Explore All Exams'}</span>
                       <ArrowRight className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
                     </button>
+                    <p className="text-[11px] sm:text-xs text-slate-400">
+                      {siteSettings?.heroCtaNote?.trim() ||
+                        'Free sample mocks ready across every exam track'}
+                    </p>
                   </div>
 
-                  {/* Symmetrical 3-Column Hairline Pillar Strip */}
-                  <div className="w-full max-w-xl pt-7 mt-2 border-t border-white/10 grid grid-cols-3 divide-x divide-white/10">
+                  {/* Symmetrical 3-Column All-Exam Hairline Pillar Strip */}
+                  <div className="w-full max-w-xl pt-7 mt-1 border-t border-white/10 grid grid-cols-3 divide-x divide-white/10">
                     <div className="px-2 sm:px-4 space-y-0.5">
                       <p className="font-mono text-sm sm:text-base font-bold text-white tabular-nums">
-                        {topExamNodes.length > 0 ? `${topExamNodes.length}` : 'All'}
+                        All Exams
                       </p>
                       <p className="text-[11px] sm:text-xs text-slate-400">
-                        {topExamNodes.length === 1 ? 'Exam Track' : 'Exam Tracks'}
+                        Full, Sectional &amp; PYQs
                       </p>
                     </div>
                     <div className="px-2 sm:px-4 space-y-0.5">
                       <p className="font-mono text-sm sm:text-base font-bold text-white">
                         CBT &amp; OMR
                       </p>
-                      <p className="text-[11px] sm:text-xs text-slate-400">Test Modes</p>
+                      <p className="text-[11px] sm:text-xs text-slate-400">Real Exam-Hall Modes</p>
                     </div>
                     <div className="px-2 sm:px-4 space-y-0.5">
                       <p className="font-mono text-sm sm:text-base font-bold text-[#FACC15]">
-                        Instant
+                        Instant AIR
                       </p>
-                      <p className="text-[11px] sm:text-xs text-slate-400">Score Analysis</p>
+                      <p className="text-[11px] sm:text-xs text-slate-400">Analytics &amp; Duels</p>
                     </div>
                   </div>
                 </div>

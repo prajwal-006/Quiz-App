@@ -713,7 +713,61 @@ export function subscribeToSiteSettings(
           rawTitle.toLowerCase() === 'scorevault'
             ? 'Score Vault'
             : rawTitle;
-        onData({ ...DEFAULT_SITE_SETTINGS, ...raw, siteTitle: normalizedTitle });
+
+        const rawKicker = (raw.heroKicker || '').trim();
+        const normalizedKicker =
+          !rawKicker ||
+          rawKicker.toLowerCase() === 'guided coaching for all competitive exams' ||
+          rawKicker.toLowerCase() === 'precision mock tests'
+            ? DEFAULT_SITE_SETTINGS.heroKicker
+            : rawKicker;
+
+        const rawHeadline = (raw.heroHeadline || '').trim();
+        const normalizedHeadline =
+          !rawHeadline ||
+          rawHeadline.toLowerCase() === 'prepare with purpose. rise with clarity.' ||
+          rawHeadline.toLowerCase().startsWith('master competitive exams with precision mock tests')
+            ? DEFAULT_SITE_SETTINGS.heroHeadline
+            : rawHeadline;
+
+        const rawSubtitle = (raw.heroSubtitle || '').trim();
+        const normalizedSubtitle =
+          !rawSubtitle ||
+          rawSubtitle.toLowerCase().startsWith('structured coaching, disciplined practice') ||
+          rawSubtitle.toLowerCase().startsWith('attempt free sample mocks right away')
+            ? DEFAULT_SITE_SETTINGS.heroSubtitle
+            : rawSubtitle;
+
+        const rawCta = (raw.heroCtaLabel || '').trim();
+        const normalizedCta =
+          !rawCta || rawCta.toLowerCase() === 'explore exams'
+            ? DEFAULT_SITE_SETTINGS.heroCtaLabel
+            : rawCta;
+
+        const rawCtaNote = (raw.heroCtaNote || '').trim();
+        const normalizedCtaNote =
+          !rawCtaNote ||
+          rawCtaNote.toLowerCase() === 'step inside to browse exams, sections, and tests'
+            ? DEFAULT_SITE_SETTINGS.heroCtaNote
+            : rawCtaNote;
+
+        const rawDisclaimer = (raw.footerDisclaimer || '').trim();
+        const normalizedDisclaimer =
+          !rawDisclaimer || rawDisclaimer.toLowerCase().includes('independent upsc cbt')
+            ? DEFAULT_SITE_SETTINGS.footerDisclaimer
+            : rawDisclaimer;
+
+        onData({
+          ...DEFAULT_SITE_SETTINGS,
+          ...raw,
+          siteTitle: normalizedTitle,
+          heroKicker: normalizedKicker,
+          heroHeadline: normalizedHeadline,
+          heroSubtitle: normalizedSubtitle,
+          heroCtaLabel: normalizedCta,
+          heroCtaNote: normalizedCtaNote,
+          footerDisclaimer: normalizedDisclaimer,
+        });
       } else {
         onData(DEFAULT_SITE_SETTINGS);
       }
@@ -3421,7 +3475,8 @@ export async function ensureRootHierarchyDoc(
 }
 
 export function subscribeToAdminHierarchyTree(
-  isRootOwner: boolean,
+  isPrimaryFounder: boolean,
+  isCoOwner: boolean,
   myEmail: string,
   onData: (members: AdminHierarchyMember[]) => void
 ): Unsubscribe {
@@ -3431,7 +3486,8 @@ export function subscribeToAdminHierarchyTree(
     return () => {};
   }
 
-  if (isRootOwner) {
+  // Ultimate Owner (scorevault47@gmail.com) sees every level below them across the entire hierarchy
+  if (isPrimaryFounder) {
     return onSnapshot(
       collection(db, 'admin_hierarchy'),
       (snap) => {
@@ -3447,14 +3503,20 @@ export function subscribeToAdminHierarchyTree(
     );
   }
 
-  // Non-root sub-admin: fetch own doc + all descendants where ancestorPath contains myEmail
+  // Co-Owner & lower-tier admins: strictly downward-only supervision (never fetch Ultimate Owner or superiors)
   let ownMember: AdminHierarchyMember | null = null;
   let descendants: AdminHierarchyMember[] = [];
+  let lowerTierAdmins: AdminHierarchyMember[] = [];
 
   const emit = () => {
     const map = new Map<string, AdminHierarchyMember>();
-    if (ownMember) map.set(ownMember.email, ownMember);
-    for (const d of descendants) map.set(d.email, d);
+    if (ownMember) map.set(ownMember.email.toLowerCase(), ownMember);
+    for (const d of descendants) {
+      if (!isBootstrapAdminEmail(d.email)) map.set(d.email.toLowerCase(), d);
+    }
+    for (const d of lowerTierAdmins) {
+      if (!isBootstrapAdminEmail(d.email)) map.set(d.email.toLowerCase(), d);
+    }
     const list = Array.from(map.values()).sort(
       (a, b) => a.level - b.level || a.email.localeCompare(b.email)
     );
@@ -3489,9 +3551,30 @@ export function subscribeToAdminHierarchyTree(
     }
   );
 
+  // Co-Owners can view ALL Level 3/2/1 Admins (level > 0) strictly below them
+  let unsubLower: Unsubscribe | null = null;
+  if (isCoOwner) {
+    const qLower = query(
+      collection(db, 'admin_hierarchy'),
+      where('level', '>', 0)
+    );
+    unsubLower = onSnapshot(
+      qLower,
+      (snap) => {
+        lowerTierAdmins = snap.docs.map((d) => d.data() as AdminHierarchyMember);
+        emit();
+      },
+      () => {
+        lowerTierAdmins = [];
+        emit();
+      }
+    );
+  }
+
   return () => {
     unsubSelf();
     unsubSub();
+    if (unsubLower) unsubLower();
   };
 }
 
@@ -3654,7 +3737,8 @@ export async function deleteAdminHierarchyMember(email: string): Promise<void> {
 }
 
 export function subscribeToAdminAuditLogs(
-  isRootOwner: boolean,
+  isPrimaryFounder: boolean,
+  isCoOwner: boolean,
   myEmail: string,
   onData: (logs: AdminAuditLog[]) => void
 ): Unsubscribe {
@@ -3664,7 +3748,8 @@ export function subscribeToAdminAuditLogs(
     return () => {};
   }
 
-  if (isRootOwner) {
+  // Only the Ultimate Owner (scorevault47@gmail.com) can read the entire audit trail across all tiers
+  if (isPrimaryFounder) {
     return onSnapshot(
       query(collection(db, 'admin_audit_logs'), limit(200)),
       (snap) => {
@@ -3679,14 +3764,16 @@ export function subscribeToAdminAuditLogs(
 
   let subLogs: AdminAuditLog[] = [];
   let myLogs: AdminAuditLog[] = [];
+  let lowerTierLogs: AdminAuditLog[] = [];
 
   const emit = () => {
     const map = new Map<string, AdminAuditLog>();
+    for (const l of lowerTierLogs) map.set(l.id, l);
     for (const l of subLogs) map.set(l.id, l);
     for (const l of myLogs) map.set(l.id, l);
-    const list = Array.from(map.values()).sort(
-      (a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0)
-    );
+    const list = Array.from(map.values())
+      .filter((l) => !isBootstrapAdminEmail(l.actorEmail))
+      .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
     onData(list);
   };
 
@@ -3722,9 +3809,26 @@ export function subscribeToAdminAuditLogs(
     }
   );
 
+  // Co-Owners can inspect all lower admin tiers (Level 3, 2, 1 => actorLevel > 0) below them,
+  // never the Ultimate Owner or peer Co-Owners above/beside them
+  const unsubLowerTiers = isCoOwner
+    ? onSnapshot(
+        query(collection(db, 'admin_audit_logs'), where('actorLevel', '>', 0), limit(150)),
+        (snap) => {
+          lowerTierLogs = snap.docs.map((d) => d.data() as AdminAuditLog);
+          emit();
+        },
+        () => {
+          lowerTierLogs = [];
+          emit();
+        }
+      )
+    : () => {};
+
   return () => {
     unsubSub();
     unsubMine();
+    unsubLowerTiers();
   };
 }
 

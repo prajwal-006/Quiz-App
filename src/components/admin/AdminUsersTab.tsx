@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AtSign,
   CheckCircle2,
@@ -15,7 +15,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { getEffectiveUsername } from '../../lib/rivalsService';
+import { fetchOfficialPublicProfiles, getEffectiveUsername } from '../../lib/rivalsService';
 import {
   adminCreateUserAccount,
   adminDeleteUserAccount,
@@ -36,17 +36,21 @@ import {
   formatDateShort,
   getDaysRemaining,
   hasActivePass,
+  type AdminAccessContext,
   type AdminHierarchyMember,
+  type OfficialAdminIdentity,
   type PassPlan,
   type PassPurchase,
   type TestAttempt,
   type UserProfile,
 } from '../../types/platform';
 import {
+  canViewerInspectTarget,
   getOfficialTierTheme,
   OfficialHandlePill,
   OfficialTierIcon,
   resolveOfficialIdentityForUserEmail,
+  resolveOfficialIdentityFromPublicProfile,
 } from '../OfficialHandleBadge';
 import { DoubleConfirmModal, type DoubleConfirmSpec } from './DoubleConfirmModal';
 
@@ -56,6 +60,7 @@ interface AdminUsersTabProps {
   passes: PassPurchase[];
   attempts: TestAttempt[];
   hierarchyMembers?: AdminHierarchyMember[];
+  adminAccess: AdminAccessContext;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -92,6 +97,7 @@ export function AdminUsersTab({
   passes,
   attempts,
   hierarchyMembers = [],
+  adminAccess,
   onNotify,
 }: AdminUsersTabProps) {
   const [search, setSearch] = useState('');
@@ -105,16 +111,57 @@ export function AdminUsersTab({
   const [customDays, setCustomDays] = useState<number>(15);
 
   const [confirmSpec, setConfirmSpec] = useState<DoubleConfirmSpec | null>(null);
+  const [officialIdentityByUid, setOfficialIdentityByUid] = useState<
+    Record<string, OfficialAdminIdentity>
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    fetchOfficialPublicProfiles().then((profiles) => {
+      if (!active) return;
+      const map: Record<string, OfficialAdminIdentity> = {};
+      for (const p of profiles) {
+        const id = resolveOfficialIdentityFromPublicProfile(p);
+        if (id && p.uid) {
+          map[p.uid] = id;
+        }
+      }
+      setOfficialIdentityByUid(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const resolveTargetOfficialIdentity = (u: UserProfile): OfficialAdminIdentity | null => {
+    return (
+      resolveOfficialIdentityForUserEmail(u.email, hierarchyMembers) ||
+      officialIdentityByUid[u.uid] ||
+      null
+    );
+  };
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     const qNoAt = q.replace(/^@+/, '');
     return users.filter((u) => {
+      const officialIdentity =
+        resolveOfficialIdentityForUserEmail(u.email, hierarchyMembers) ||
+        officialIdentityByUid[u.uid] ||
+        null;
+      const canInspect = canViewerInspectTarget(adminAccess, officialIdentity, u.email);
       const active = hasActivePass(u);
-      if (statusFilter === 'active' && !active) return false;
-      if (statusFilter === 'none' && active) return false;
+      if (statusFilter === 'active' && (!canInspect || !active)) return false;
+      if (statusFilter === 'none' && (!canInspect || active)) return false;
       if (!q) return true;
       const handle = getEffectiveUsername(u);
+      if (!canInspect) {
+        const theme = officialIdentity ? getOfficialTierTheme(officialIdentity) : null;
+        return Boolean(
+          (handle && (handle.includes(qNoAt) || `@${handle}`.includes(q))) ||
+            (theme && theme.badgeLabel.toLowerCase().includes(q))
+        );
+      }
       return (
         u.displayName.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
@@ -123,7 +170,7 @@ export function AdminUsersTab({
         u.uid.toLowerCase().includes(q)
       );
     });
-  }, [users, search, statusFilter]);
+  }, [users, search, statusFilter, hierarchyMembers, officialIdentityByUid, adminAccess]);
 
   // 1. Add Customer Account (Protected by 2-Step Double Confirmation)
   const handleAddUserSubmit = (e: React.FormEvent) => {
@@ -191,6 +238,11 @@ export function AdminUsersTab({
 
   // 2. Edit Customer Account & Pass Details (Protected by 2-Step Double Confirmation)
   const openEditUser = (u: UserProfile) => {
+    const targetIdentity = resolveTargetOfficialIdentity(u);
+    if (!canViewerInspectTarget(adminAccess, targetIdentity, u.email)) {
+      onNotify('You cannot inspect or modify an account at a higher or equal authority level.', 'error');
+      return;
+    }
     setGrantUser(null);
     setNewUserDraft(null);
     const defaultDate = u.validUntil
@@ -344,6 +396,11 @@ export function AdminUsersTab({
       onNotify('Ultimate Owner (scorevault47@gmail.com) is permanently protected.', 'error');
       return;
     }
+    const targetIdentity = resolveTargetOfficialIdentity(target);
+    if (!canViewerInspectTarget(adminAccess, targetIdentity, target.email)) {
+      onNotify('You cannot modify a higher or equal authority account.', 'error');
+      return;
+    }
     setConfirmSpec({
       tone: 'danger',
       step1Title: 'Cancel Customer Active Pass',
@@ -379,6 +436,11 @@ export function AdminUsersTab({
   const requestDeleteUser = (target: UserProfile) => {
     if (isBootstrapAdminEmail(target.email)) {
       onNotify('Ultimate Owner (scorevault47@gmail.com) cannot be removed by anyone.', 'error');
+      return;
+    }
+    const targetIdentity = resolveTargetOfficialIdentity(target);
+    if (!canViewerInspectTarget(adminAccess, targetIdentity, target.email)) {
+      onNotify('You cannot delete a higher or equal authority account.', 'error');
       return;
     }
     setConfirmSpec({
@@ -919,13 +981,52 @@ export function AdminUsersTab({
               const userPasses = passes.filter((p) => p.userId === u.uid);
               const isExpanded = expandedUid === u.uid;
               const effectiveHandle = getEffectiveUsername(u);
-              const officialIdentity = resolveOfficialIdentityForUserEmail(
-                u.email,
-                hierarchyMembers
-              );
+              const officialIdentity = resolveTargetOfficialIdentity(u);
               const officialTheme = officialIdentity
                 ? getOfficialTierTheme(officialIdentity)
                 : null;
+              const canInspect = canViewerInspectTarget(adminAccess, officialIdentity, u.email);
+
+              if (!canInspect && officialIdentity && officialTheme) {
+                return (
+                  <div key={u.uid} className="p-4 sm:p-5 bg-slate-50/60">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${officialTheme.avatarBoxClass}`}
+                        >
+                          <OfficialTierIcon identity={officialIdentity} className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-bold text-slate-900 truncate">
+                              {officialTheme.badgeLabel}
+                            </p>
+                            {effectiveHandle && (
+                              <OfficialHandlePill
+                                handle={effectiveHandle}
+                                identity={officialIdentity}
+                                size="xs"
+                              />
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {officialTheme.roleSubtitle}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span
+                        title="Higher or equal authority account details are restricted"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg whitespace-nowrap self-start sm:self-auto"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-slate-500" />
+                        Higher Authority · Restricted
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
 
               return (
                 <div key={u.uid} className="p-4 sm:p-5">
@@ -1100,7 +1201,7 @@ export function AdminUsersTab({
                     </div>
                   </div>
 
-                  {isExpanded && (
+                  {isExpanded && canInspect && (
                     <div className="mt-4 pt-4 border-t border-slate-100 space-y-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 border border-slate-200/80 rounded-lg">
                         <div className="flex flex-wrap items-center gap-2">

@@ -53,16 +53,16 @@ export const DEFAULT_CHATBOT_FAQS: ChatbotFaqItem[] = [
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteTitle: 'Score Vault',
   domain: 'scorevault.in',
-  heroKicker: 'Guided Coaching for All Competitive Exams',
-  heroHeadline: 'Prepare with Purpose. Rise with Clarity.',
+  heroKicker: 'One Vault · Every Competitive Exam',
+  heroHeadline: 'Every Exam. One Unstoppable Score.',
   heroSubtitle:
-    'Structured coaching, disciplined practice, and clear exam paths — built to take you from foundation to selection.',
-  heroCtaLabel: 'Explore Exams',
-  heroCtaNote: 'Step inside to browse exams, sections, and tests',
+    'From UPSC, Banking, and SSC to State PSC, Railways, and Defence — crack every test with real exam-hall mocks, instant analytics, and live rival duels.',
+  heroCtaLabel: 'Explore All Exams',
+  heroCtaNote: 'Free sample mocks ready across every exam track',
   footerDisclaimer:
-    'Independent UPSC CBT exam preparation & mock test platform. Not affiliated with UPSC or any government body.',
+    'Independent all-India competitive exam mock test & analytics platform. Not affiliated with any government body or recruitment board.',
   announcementText:
-    'UPSC CSE, CAPF (AC) & CDS 2026 Mock Series is live — Try Free Prelims Mocks now.',
+    'UPSC, Banking, SSC, Railways & State PSC 2026 Mock Series is live — Try Free Mocks now.',
   showAnnouncement: false,
   freeTrialLimit: 2,
   maintenanceMode: false,

@@ -118,7 +118,11 @@ export function AdminHierarchyTab({
     return ALL_ADMIN_PERMISSIONS.filter((p) => mine.has(p));
   }, [adminAccess, myGovernanceLevel]);
 
-  // Normalized hierarchy map ensuring Ultimate Owner sits cleanly at Root and Co-Owner under them
+  const isViewerPrimaryFounder = Boolean(adminAccess.isPrimaryFounder);
+
+  // Normalized hierarchy map enforcing strict downward-only visibility:
+  // - Ultimate Owner sees every Co-Owner and Admin below them.
+  // - Co-Owners & lower-level Admins NEVER see details of anyone above them (only self + subordinates below).
   const normalizedMembers = useMemo(() => {
     const rootEmail = BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
     const coOwnerEmail = BOOTSTRAP_CO_OWNER_EMAIL.toLowerCase();
@@ -126,6 +130,18 @@ export function AdminHierarchyTab({
     for (const m of members) {
       const emailLower = m.email.toLowerCase();
       const isUltimate = emailLower === rootEmail;
+      // Never expose Ultimate Owner details to non-founders
+      if (isUltimate && !isViewerPrimaryFounder) continue;
+      // Never expose peer/higher tiers above the viewer
+      if (
+        !isViewerPrimaryFounder &&
+        emailLower !== myEmail &&
+        m.level <= myGovernanceLevel &&
+        !(m.ancestorPath || []).map((e) => e.toLowerCase()).includes(myEmail)
+      ) {
+        continue;
+      }
+
       const isBuiltInCo = emailLower === coOwnerEmail;
       const rawParent = (m.parentEmail || '').toLowerCase();
       const rawAncestors = (m.ancestorPath || []).map((e) => e.toLowerCase());
@@ -146,14 +162,11 @@ export function AdminHierarchyTab({
           : rawAncestors,
       });
     }
-    if ((adminAccess.isRootOwner || myGovernanceLevel === 0) && !map.has(rootEmail)) {
+    if (isViewerPrimaryFounder && !map.has(rootEmail)) {
       map.set(rootEmail, {
         id: rootEmail,
         email: rootEmail,
-        displayName:
-          myEmail === rootEmail
-            ? adminAccess.displayName || 'ScoreVault Ultimate Owner'
-            : 'ScoreVault Ultimate Owner',
+        displayName: adminAccess.displayName || 'Score Vault Ultimate Owner',
         roleTitle: 'Ultimate Owner',
         level: 0,
         parentEmail: '',
@@ -163,7 +176,7 @@ export function AdminHierarchyTab({
         createdBy: rootEmail,
       });
     }
-    if ((adminAccess.isRootOwner || myGovernanceLevel === 0) && !map.has(coOwnerEmail)) {
+    if ((isViewerPrimaryFounder || myEmail === coOwnerEmail) && !map.has(coOwnerEmail)) {
       map.set(coOwnerEmail, {
         id: coOwnerEmail,
         email: coOwnerEmail,
@@ -193,7 +206,7 @@ export function AdminHierarchyTab({
           ? 1
           : a.email.localeCompare(b.email))
     );
-  }, [members, adminAccess, myGovernanceLevel, myEmail]);
+  }, [members, adminAccess, isViewerPrimaryFounder, myGovernanceLevel, myEmail]);
 
   const memberByEmail = useMemo(
     () => new Map(normalizedMembers.map((m) => [m.email, m])),
@@ -213,21 +226,28 @@ export function AdminHierarchyTab({
   const membersByParent = useMemo(() => {
     const map = new Map<string, AdminHierarchyMember[]>();
     for (const m of normalizedMembers) {
-      const parentKey = m.parentEmail || '__root__';
+      const parentKey =
+        m.parentEmail && memberByEmail.has(m.parentEmail) ? m.parentEmail : '__root__';
       const arr = map.get(parentKey) || [];
       arr.push(m);
       map.set(parentKey, arr);
     }
     return map;
-  }, [normalizedMembers]);
+  }, [normalizedMembers, memberByEmail]);
 
   // Tree roots visible to current admin:
-  // Owners see one unified organization tree rooted at Founder (plus any orphan roots);
-  // Admins see their own subtree rooted at themselves.
+  // - Ultimate Owner sees the entire organization tree starting at themselves.
+  // - Co-Owners & Admins see ONLY themselves and every subordinate strictly below them.
   const visibleRoots = useMemo(() => {
-    if (adminAccess.isRootOwner || myGovernanceLevel === 0) {
+    if (isViewerPrimaryFounder) {
       const roots = normalizedMembers.filter(
         (m) => !m.parentEmail || !memberByEmail.has(m.parentEmail) || m.parentEmail === m.email
+      );
+      return roots.length > 0 ? roots : normalizedMembers.slice(0, 1);
+    }
+    if (myGovernanceLevel === 0) {
+      const roots = normalizedMembers.filter(
+        (m) => m.email === myEmail || !m.parentEmail || !memberByEmail.has(m.parentEmail)
       );
       return roots.length > 0 ? roots : normalizedMembers.slice(0, 1);
     }
@@ -240,14 +260,14 @@ export function AdminHierarchyTab({
         displayName: adminAccess.displayName || myEmail,
         roleTitle: adminAccess.roleTitle || myTierMeta.uniqueName,
         level: myGovernanceLevel,
-        parentEmail: adminAccess.parentEmail,
-        ancestorPath: adminAccess.ancestorPath,
+        parentEmail: '',
+        ancestorPath: [],
         permissions: adminAccess.permissions,
         isActive: true,
-        createdBy: adminAccess.parentEmail || BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+        createdBy: myEmail,
       },
     ];
-  }, [normalizedMembers, memberByEmail, adminAccess, myEmail, myGovernanceLevel, myTierMeta.uniqueName]);
+  }, [normalizedMembers, memberByEmail, adminAccess, isViewerPrimaryFounder, myEmail, myGovernanceLevel, myTierMeta.uniqueName]);
 
   const directReportsCount = useMemo(
     () => normalizedMembers.filter((m) => m.parentEmail === myEmail && m.email !== myEmail).length,

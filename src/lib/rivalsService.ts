@@ -317,14 +317,21 @@ export async function claimOrChangeUsername(params: {
           }
         : computeStatsFromAttempts(params.attempts || [], existingPublicData?.stats);
 
+      const publicDisplayName = officialAdmin
+        ? (officialAdmin.isPrimaryFounder
+            ? 'Ultimate Owner'
+            : officialAdmin.adminRoleTitle || 'Official Admin'
+          ).slice(0, 100)
+        : safeDisplayName;
+
       const publicPayload: Omit<PublicCompetitiveProfile, 'updatedAt'> & {
         updatedAt: ReturnType<typeof serverTimestamp>;
       } = {
         uid: params.uid,
         username: nextLower,
         usernameLower: nextLower,
-        displayName: safeDisplayName,
-        avatarInitials: getAvatarInitials(safeDisplayName),
+        displayName: publicDisplayName,
+        avatarInitials: getAvatarInitials(publicDisplayName),
         targetExam: safeTargetExam,
         isPublic: params.isPublic ?? existingPublicData?.isPublic ?? true,
         allowChallenges: officialAdmin
@@ -396,7 +403,7 @@ export async function ensureFounderScorevaultUsername(params: {
     uid: params.uid,
     oldUsernameLower: params.oldUsernameLower,
     newUsername: FOUNDER_USERNAME,
-    displayName: params.displayName || 'ScoreVault',
+    displayName: 'Ultimate Owner',
     targetExam: 'Ultimate Owner',
     attempts: [],
     isPublic: true,
@@ -449,11 +456,22 @@ export async function syncPublicCompetitiveProfile(params: {
       : typeof existing?.rating === 'number'
       ? Math.max(400, Math.min(4000, Math.round(existing.rating)))
       : 1000;
-    const displayName =
-      (params.profile.displayName || existing?.displayName || 'Aspirant').trim().slice(0, 100) ||
-      'Aspirant';
+    const displayName = officialAdmin
+      ? (officialAdmin.isPrimaryFounder
+          ? 'Ultimate Owner'
+          : officialAdmin.adminRoleTitle || 'Official Admin'
+        )
+          .trim()
+          .slice(0, 100)
+      : (params.profile.displayName || existing?.displayName || 'Aspirant').trim().slice(0, 100) ||
+        'Aspirant';
     const targetExam = officialAdmin
-      ? (officialAdmin.adminRoleTitle || 'Official Platform Staff').trim().slice(0, 80)
+      ? (officialAdmin.isPrimaryFounder
+          ? 'Ultimate Owner'
+          : officialAdmin.adminRoleTitle || 'Official Admin'
+        )
+          .trim()
+          .slice(0, 80)
       : (params.targetExamLabel || existing?.targetExam || 'UPSC CSE 2027').trim().slice(0, 80) ||
         'UPSC CSE 2027';
 
@@ -1005,3 +1023,23 @@ export async function submitChallengeResult(params: {
 
   return { completed: true, winnerUid, ratingDelta };
 }
+
+/**
+ * Fetches non-sensitive public designation metadata for official platform accounts
+ * (Ultimate Owner, Co-Owners, Admins). Used so lower/peer admins can mask higher-tier
+ * rows in Users & Passes even when those higher-tier hierarchy records are hidden from them.
+ */
+export async function fetchOfficialPublicProfiles(): Promise<PublicCompetitiveProfile[]> {
+  try {
+    const q = query(
+      collection(db, 'public_profiles'),
+      where('isOfficialAdmin', '==', true),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PublicCompetitiveProfile);
+  } catch {
+    return [];
+  }
+}
+
