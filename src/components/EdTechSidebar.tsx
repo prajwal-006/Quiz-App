@@ -8,9 +8,10 @@ import {
   ChevronRight,
   Flame,
   Gift,
+  HelpCircle,
   Settings,
   ShieldCheck,
-  Sparkles,
+  Swords,
   Ticket,
   Trophy,
   User as UserIcon,
@@ -32,6 +33,7 @@ interface EdTechSidebarProps {
   exams: Exam[];
   unreadNotificationsCount?: number;
   totalNotificationsCount?: number;
+  pendingChallengesCount?: number;
   isAdmin: boolean;
   walletBalanceInr: number;
   collapsed: boolean;
@@ -68,6 +70,7 @@ export function EdTechSidebar({
   route,
   unreadNotificationsCount = 0,
   totalNotificationsCount = 0,
+  pendingChallengesCount = 0,
   isAdmin,
   walletBalanceInr,
   collapsed,
@@ -82,7 +85,6 @@ export function EdTechSidebar({
   const referralEnabled = siteSettings.referralEnabled !== false;
   const calendarEnabled = siteSettings.calendarEnabled !== false;
   const leaderboardEnabled = siteSettings.leaderboardEnabled !== false;
-  const doubtSolverEnabled = siteSettings.doubtSolverEnabled !== false;
   const passesEnabled = siteSettings.passesEnabled !== false;
 
   const go = (target: AppRoute) => {
@@ -108,16 +110,21 @@ export function EdTechSidebar({
       active: route.view === 'home' || route.view === 'exam' || route.view === 'analysis',
       onClick: () => go({ view: 'home' }),
     },
+    {
+      id: 'rivals',
+      label: 'Rivals & Duels',
+      icon: Swords,
+      active: route.view === 'rivals' || route.view === 'challenge',
+      metaText:
+        pendingChallengesCount > 0
+          ? pendingChallengesCount > 9
+            ? '9+'
+            : String(pendingChallengesCount)
+          : undefined,
+      metaTone: pendingChallengesCount > 0 ? 'alert' : 'muted',
+      onClick: () => go({ view: 'rivals' }),
+    },
   ];
-  if (doubtSolverEnabled) {
-    mobilePrimaryItems.push({
-      id: 'doubt_solver',
-      label: 'AI Doubt Solver',
-      icon: Sparkles,
-      active: route.view === 'doubt_solver',
-      onClick: () => go({ view: 'doubt_solver' }),
-    });
-  }
   mobilePrimaryItems.push({
     id: 'revision',
     label: 'Revision Notebook',
@@ -202,6 +209,13 @@ export function EdTechSidebar({
       onClick: () => go({ view: 'refer' }),
     });
   }
+  studyItems.push({
+    id: 'faq',
+    label: 'FAQ',
+    icon: HelpCircle,
+    active: route.view === 'faq',
+    onClick: () => go({ view: 'faq' }),
+  });
 
   // Bottom zone: Account & preferences — Settings is strictly last
   const accountItems: SidebarActionItem[] = [

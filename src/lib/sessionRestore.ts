@@ -45,8 +45,12 @@ export function serializeRoute(route: AppRoute): string {
       return '/revision';
     case 'planner':
       return '/planner';
-    case 'doubt_solver':
-      return '/doubt-solver';
+    case 'rivals':
+      return '/rivals';
+    case 'challenge':
+      return `/challenge/${encodeURIComponent(route.challengeId)}`;
+    case 'faq':
+      return '/faq';
     case 'refer':
       return '/refer';
     case 'leaderboard':

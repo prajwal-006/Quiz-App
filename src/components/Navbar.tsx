@@ -15,6 +15,13 @@ import {
   X,
 } from 'lucide-react';
 import { NotificationBellMenu } from './NotificationBellMenu';
+import { getEffectiveUsername } from '../lib/rivalsService';
+import {
+  getOfficialTierTheme,
+  OfficialHandlePill,
+  OfficialTierIcon,
+  resolveOfficialIdentityFromAdminAccess,
+} from './OfficialHandleBadge';
 import {
   formatDateShort,
   getDaysRemaining,
@@ -50,6 +57,7 @@ interface NavbarProps {
   onInstallApp?: () => void;
   effectiveTheme?: 'light' | 'dark';
   onToggleTheme?: () => void;
+  pendingChallengesCount?: number;
 }
 
 export function Navbar({
@@ -74,6 +82,7 @@ export function Navbar({
   onInstallApp,
   effectiveTheme = 'light',
   onToggleTheme,
+  pendingChallengesCount = 0,
 }: NavbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -100,22 +109,25 @@ export function Navbar({
   )
     .split(' ')[0]
     .slice(0, 16);
+  const effectiveHandle = getEffectiveUsername({
+    email: profile?.email || user?.email,
+    usernameLower: profile?.usernameLower,
+    username: profile?.username,
+  });
+  const officialIdentity = isAdmin ? resolveOfficialIdentityFromAdminAccess(adminAccess) : null;
+  const officialTheme = officialIdentity ? getOfficialTierTheme(officialIdentity) : null;
 
-  const doubtSolverEnabled = siteSettings.doubtSolverEnabled !== false;
   const passesEnabled = siteSettings.passesEnabled !== false;
 
-  const navItems: { id: AppRoute['view']; label: string; target: AppRoute }[] = [
+  const navItems: { id: AppRoute['view']; label: string; target: AppRoute; count?: number }[] = [
     { id: 'home', label: 'Exams', target: { view: 'home' } },
-    ...(doubtSolverEnabled
-      ? [
-          {
-            id: 'doubt_solver' as const,
-            label: 'AI Doubt Solver',
-            target: { view: 'doubt_solver' as const },
-          },
-        ]
-      : []),
-    { id: 'revision', label: 'Revision Notebook', target: { view: 'revision' } },
+    {
+      id: 'rivals',
+      label: 'Rivals',
+      target: { view: 'rivals' },
+      count: pendingChallengesCount > 0 ? pendingChallengesCount : undefined,
+    },
+    { id: 'revision', label: 'Revision', target: { view: 'revision' } },
     { id: 'history', label: 'Analytics', target: { view: 'history' } },
     ...(passesEnabled
       ? [{ id: 'passes' as const, label: 'Passes', target: { view: 'passes' as const } }]
@@ -155,11 +167,11 @@ export function Navbar({
         </div>
       )}
 
-      {/* Balanced 3-Zone Top Bar with Symmetrical Touch-Friendly Controls */}
-      <header className="bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm border-b border-amber-200/70 dark:border-slate-800 transition-colors">
-        <div className="max-w-[1600px] mx-auto px-3 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
+      {/* Mathematically Centered 3-Zone Top Bar */}
+      <header className="bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm border-b border-slate-200/80 dark:border-slate-800 transition-colors">
+        <div className="max-w-[1600px] mx-auto px-3 sm:px-6 h-14 lg:h-16 flex items-center justify-between lg:grid lg:grid-cols-[1fr_auto_1fr] gap-2 sm:gap-4 lg:gap-6">
           {/* Zone 1: Mobile/Tablet Menu + Back Button (on sub-pages) + Brand Wordmark */}
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0 justify-self-start">
             <button
               type="button"
               onClick={onOpenMobileMenu}
@@ -194,28 +206,34 @@ export function Navbar({
             </button>
           </div>
 
-          {/* Zone 2: Desktop Primary Navigation Links (on Phone & Tablet, all links live cleanly in the Slide-Over Drawer & Bottom Bar) */}
+          {/* Zone 2: Dead-Center Desktop Primary Navigation Links */}
           <nav
             aria-label="Primary navigation"
-            className="hidden lg:flex items-center justify-center gap-6 xl:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400 overflow-x-auto"
+            className="hidden lg:flex items-center justify-center justify-self-center gap-6 xl:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400"
           >
             {navItems.map((item) => {
               const isActive =
                 route.view === item.id ||
                 (item.id === 'home' &&
-                  (route.view === 'exam' || route.view === 'analysis' || route.view === 'blitz'));
+                  (route.view === 'exam' || route.view === 'analysis' || route.view === 'blitz')) ||
+                (item.id === 'rivals' && route.view === 'challenge');
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => onNavigate(item.target)}
-                  className={`relative h-16 inline-flex items-center transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`relative h-16 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isActive
                       ? 'text-slate-950 dark:text-white font-bold'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {item.count !== undefined && (
+                    <span className="font-mono text-[11px] font-bold text-[#B45309] dark:text-[#FACC15] tabular-nums">
+                      ({item.count > 9 ? '9+' : item.count})
+                    </span>
+                  )}
                   {isActive && (
                     <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-[#EAB308] transition-opacity duration-150" />
                   )}
@@ -224,8 +242,8 @@ export function Navbar({
             })}
           </nav>
 
-          {/* Zone 3: Symmetrical Utility Buttons (all h-9) + Account Menu */}
-          <div className="flex items-center gap-2 shrink-0" ref={menuRef}>
+          {/* Zone 3: Symmetrical Utility Buttons + Always-Visible @username Account Menu */}
+          <div className="flex items-center justify-end justify-self-end gap-2 shrink-0" ref={menuRef}>
             {route.view === 'admin' && (
               <NotificationBellMenu
                 userId={user?.uid}
@@ -286,9 +304,15 @@ export function Navbar({
                   type="button"
                   onClick={() => setMenuOpen((prev) => !prev)}
                   aria-expanded={menuOpen}
-                  className="h-10 lg:h-9 inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 bg-[#FFFBEB] dark:bg-slate-900 hover:bg-[#FEF9C3] dark:hover:bg-slate-800 border border-amber-200 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className={`h-10 lg:h-9 inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    officialTheme
+                      ? officialTheme.navChipClass
+                      : 'text-slate-900 dark:text-slate-100 bg-[#FFFBEB] dark:bg-slate-900 hover:bg-[#FEF9C3] dark:hover:bg-slate-800 border border-amber-200 dark:border-slate-700'
+                  }`}
                 >
-                  {user.photoURL ? (
+                  {officialIdentity ? (
+                    <OfficialTierIcon identity={officialIdentity} className="w-4 h-4 shrink-0" />
+                  ) : user.photoURL ? (
                     <img
                       src={user.photoURL}
                       alt={firstName}
@@ -300,8 +324,18 @@ export function Navbar({
                       {firstName.charAt(0).toUpperCase()}
                     </span>
                   )}
-                  <span className="hidden xs:inline sm:inline max-w-[90px] sm:max-w-[110px] truncate">{firstName}</span>
-                  {activePass && (
+                  <span
+                    className={`inline max-w-[110px] sm:max-w-[155px] truncate ${
+                      officialIdentity
+                        ? 'font-mono font-extrabold'
+                        : effectiveHandle
+                        ? 'font-mono font-bold'
+                        : ''
+                    }`}
+                  >
+                    {effectiveHandle ? `@${effectiveHandle}` : firstName}
+                  </span>
+                  {!officialIdentity && activePass && (
                     <>
                       <span aria-hidden="true" className="text-amber-300 hidden sm:inline">
                         ·
@@ -311,55 +345,75 @@ export function Navbar({
                       </span>
                     </>
                   )}
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      officialTheme ? 'opacity-80' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  />
                 </button>
 
                 {menuOpen && (
                   <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 rounded-xl shadow-xl p-4 z-50">
-                    <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <div className="pb-3 border-b border-slate-100 dark:border-slate-800 space-y-1.5">
                       <p className="text-sm font-bold text-slate-950 dark:text-white truncate">
                         {profile?.displayName || user.displayName || 'Learner'}
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {effectiveHandle &&
+                        (officialIdentity ? (
+                          <OfficialHandlePill
+                            handle={effectiveHandle}
+                            identity={officialIdentity}
+                            size="xs"
+                          />
+                        ) : (
+                          <p className="font-mono text-xs font-bold text-[#CA8A04] dark:text-[#FACC15] truncate">
+                            @{effectiveHandle}
+                          </p>
+                        ))}
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                         {profile?.email || user.email || profile?.phone || user.phoneNumber || ''}
                       </p>
                     </div>
 
                     <div className="py-3 border-b border-slate-100 dark:border-slate-800 space-y-2 text-xs">
-                      <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Ticket className="w-3.5 h-3.5 text-amber-600 dark:text-[#FACC15]" />
-                          Pass Status
-                        </span>
-                        <span
-                          className={`font-semibold ${
-                            activePass
-                              ? 'text-[#059669] dark:text-emerald-400'
-                              : 'text-slate-900 dark:text-slate-100'
-                          }`}
-                        >
-                          {activePass ? profile?.activePassName || 'Active Pass' : 'No Active Pass'}
-                        </span>
-                      </div>
+                      {!officialIdentity && (
+                        <>
+                          <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Ticket className="w-3.5 h-3.5 text-amber-600 dark:text-[#FACC15]" />
+                              Pass Status
+                            </span>
+                            <span
+                              className={`font-semibold ${
+                                activePass
+                                  ? 'text-[#059669] dark:text-emerald-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {activePass ? profile?.activePassName || 'Active Pass' : 'No Active Pass'}
+                            </span>
+                          </div>
 
-                      {activePass && (
-                        <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
-                          <span>Expires On</span>
-                          <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                            {expiryShort} ({daysLeft}d left)
-                          </span>
-                        </div>
+                          {activePass && (
+                            <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+                              <span>Expires On</span>
+                              <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                                {expiryShort} ({daysLeft}d left)
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Wallet className="w-3.5 h-3.5 text-[#059669] dark:text-emerald-400" />
+                              Referral Wallet
+                            </span>
+                            <span className="font-mono font-bold text-[#059669] dark:text-emerald-400 tabular-nums">
+                              ₹{walletBalanceInr}
+                            </span>
+                          </div>
+                        </>
                       )}
-
-                      <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Wallet className="w-3.5 h-3.5 text-[#059669] dark:text-emerald-400" />
-                          Referral Wallet
-                        </span>
-                        <span className="font-mono font-bold text-[#059669] dark:text-emerald-400 tabular-nums">
-                          ₹{walletBalanceInr}
-                        </span>
-                      </div>
 
                       {isAdmin && (() => {
                         const tierMeta = getGovernanceTierMeta(

@@ -2,13 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
+  AtSign,
   Clock,
   Compass,
   GitBranch,
+  Loader2,
   Search,
   Sparkles,
+  Swords,
   X,
 } from 'lucide-react';
+import { normalizeUsernameInput, searchPublicProfilesByPrefix } from '../lib/rivalsService';
 import {
   buildSubExamSearchIndex,
   formatRecentSearchAge,
@@ -19,11 +23,15 @@ import {
   type RecentSubExamSearch,
   type SubExamSearchEntry,
 } from '../lib/subExamSearch';
-import type { UpscTreeNode } from '../types/platform';
+import type { PublicCompetitiveProfile, UpscTreeNode } from '../types/platform';
 
 interface QuickSubExamSearchProps {
   upscNodes: UpscTreeNode[];
   onSelectSubExam: (entry: SubExamSearchEntry) => void;
+  /** Optional handler to jump straight to a rival's competitive card when searching @username */
+  onSelectRival?: (rival: PublicCompetitiveProfile) => void;
+  /** Whether the current user is signed in (required by Firestore rules to search public_profiles) */
+  canSearchRivals?: boolean;
   /** Allows external shortcut (Ctrl+K / Cmd+K) to focus the top search bar */
   focusSignal?: number;
 }
@@ -62,6 +70,8 @@ function renderHighlightedText(text: string, query: string) {
 export function QuickSubExamSearch({
   upscNodes,
   onSelectSubExam,
+  onSelectRival,
+  canSearchRivals = false,
   focusSignal = 0,
 }: QuickSubExamSearchProps) {
   const [open, setOpen] = useState(false);
@@ -71,6 +81,10 @@ export function QuickSubExamSearch({
   const [recentSearches, setRecentSearches] = useState<RecentSubExamSearch[]>(() =>
     loadRecentSubExamSearches()
   );
+  const [rivalHits, setRivalHits] = useState<PublicCompetitiveProfile[]>([]);
+  const [searchingRivals, setSearchingRivals] = useState(false);
+
+  const isRivalSearchMode = queryText.trim().startsWith('@');
 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -104,14 +118,46 @@ export function QuickSubExamSearch({
     return picks;
   }, [subExams]);
 
-  // Rotating dynamic placeholder hints based on real sub-exams
+  // Rotating dynamic placeholder hints based on real sub-exams + @username rivals
   const dynamicPlaceholder = useMemo(() => {
     if (subExams.length === 0) {
-      return 'Search sub-exams by name or code...';
+      return 'Search sub-exams or type @username to find rivals...';
     }
     const sample = subExams[hintIndex % subExams.length];
-    return `Search sub-exams — try "${sample.title}"...`;
+    return `Search sub-exams ("${sample.title}") or @username rivals...`;
   }, [subExams, hintIndex]);
+
+  // Debounced (350ms) Firestore prefix search when query starts with @
+  useEffect(() => {
+    if (!isRivalSearchMode || !canSearchRivals) {
+      setRivalHits([]);
+      setSearchingRivals(false);
+      return;
+    }
+    const cleanHandle = normalizeUsernameInput(queryText);
+    if (!cleanHandle) {
+      setRivalHits([]);
+      setSearchingRivals(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingRivals(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits = await searchPublicProfilesByPrefix(cleanHandle);
+        if (!cancelled) setRivalHits(hits);
+      } catch {
+        if (!cancelled) setRivalHits([]);
+      } finally {
+        if (!cancelled) setSearchingRivals(false);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isRivalSearchMode, canSearchRivals, queryText]);
 
   useEffect(() => {
     if (subExams.length <= 1 || open || queryText.trim().length > 0) return;
@@ -200,6 +246,15 @@ export function QuickSubExamSearch({
   };
 
   const handleTriggerBestMatch = () => {
+    if (isRivalSearchMode) {
+      if (rivalHits[0] && onSelectRival) {
+        setQueryText('');
+        setOpen(false);
+        inputRef.current?.blur();
+        onSelectRival(rivalHits[0]);
+      }
+      return;
+    }
     if (rankedHits[activeIndex]) {
       commitSubExamSelection(rankedHits[activeIndex].entry);
     } else if (rankedHits[0]) {
@@ -251,7 +306,7 @@ export function QuickSubExamSearch({
       className="w-full bg-gradient-to-b from-amber-50/70 via-[#FFFDF7] to-transparent dark:from-slate-900/90 dark:via-[#0B1120] dark:to-transparent border-b border-amber-200/50 dark:border-slate-800/80"
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-4 pb-3.5">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-3.5">
         <div ref={wrapperRef} className="relative">
           {/* Big Architectural Command Search Surface */}
           <div
@@ -508,7 +563,76 @@ export function QuickSubExamSearch({
                 </div>
               )}
 
-              {/* 3. Live Ranked Sub-Exam Matches / Fuzzy "Did you mean" Suggestions */}
+              {/* 3. Live Rival @username Prefix Matches OR Sub-Exam Matches */}
+              {isRivalSearchMode ? (
+                <div className="max-h-[44vh] overflow-y-auto p-2.5 space-y-1">
+                  <div className="px-2 py-1 flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#CA8A04] dark:text-[#FACC15]">
+                      <AtSign className="w-3.5 h-3.5" />
+                      Rival Competitors
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {searchingRivals ? 'Searching...' : `${rivalHits.length} found`}
+                    </span>
+                  </div>
+
+                  {!canSearchRivals ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                      Sign in to search rivals by @username and send 1v1 challenges.
+                    </div>
+                  ) : searchingRivals ? (
+                    <div className="px-4 py-6 flex items-center justify-center gap-2 text-xs text-slate-500">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#EAB308]" />
+                      Searching usernames...
+                    </div>
+                  ) : !normalizeUsernameInput(queryText) ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                      Type a username after @ (e.g. <span className="font-mono font-semibold">@rahul</span>) to view their profile.
+                    </div>
+                  ) : rivalHits.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No users matched @{normalizeUsernameInput(queryText)}.
+                    </div>
+                  ) : (
+                    rivalHits.map((rival) => (
+                      <button
+                        key={rival.usernameLower}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setQueryText('');
+                          setOpen(false);
+                          inputRef.current?.blur();
+                          onSelectRival?.(rival);
+                        }}
+                        className="w-full px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between gap-3 hover:bg-[#FEFCE8] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] flex items-center justify-center text-xs font-extrabold shrink-0">
+                            {rival.avatarInitials}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {rival.displayName}{' '}
+                              <span className="font-mono text-xs text-[#CA8A04] dark:text-[#FACC15]">
+                                @{rival.usernameLower}
+                              </span>
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                              {rival.targetExam} · {rival.tier} · {rival.rating} Rating
+                            </p>
+                          </div>
+                        </div>
+                        <Swords className="w-4 h-4 text-slate-400 shrink-0" />
+                      </button>
+                    ))
+                  )}
+                </div>
+              ) : (
               <div className="max-h-[44vh] overflow-y-auto p-2.5 space-y-1">
                 <div className="px-2 py-1 flex items-center justify-between">
                   <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
@@ -598,10 +722,11 @@ export function QuickSubExamSearch({
                   })
                 )}
               </div>
+              )}
 
               {/* Footer Keyboard Guide */}
               <div className="px-4 py-2 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                <span>↑ ↓ navigate · Enter open sub-exam</span>
+                <span>↑ ↓ navigate · Type @username for rivals</span>
                 <span className="font-mono">Esc to close</span>
               </div>
             </div>

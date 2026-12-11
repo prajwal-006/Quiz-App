@@ -49,13 +49,11 @@ interface StudyPlannerPageProps {
   testNodes: UpscTreeNode[];
   legacyTests?: MockTest[];
   legacyExams?: Exam[];
-  doubtSolverEnabled?: boolean;
   onStartTestById: (testId: string) => void;
   onEditCalendar?: () => void;
   onNotify: (msg: string) => void;
   onOpenRevision: () => void;
   onOpenFormulaSheet: () => void;
-  onOpenDoubtSolver: (initialPrompt?: string) => void;
   onNavigatePasses: () => void;
   onSignIn: () => void;
   onBrowseExams: () => void;
@@ -106,13 +104,11 @@ export function StudyPlannerPage({
   testNodes,
   legacyTests = [],
   legacyExams = [],
-  doubtSolverEnabled = true,
   onStartTestById,
   onEditCalendar,
   onNotify,
   onOpenRevision,
   onOpenFormulaSheet,
-  onOpenDoubtSolver,
   onNavigatePasses,
   onSignIn,
   onBrowseExams,
@@ -367,17 +363,6 @@ export function StudyPlannerPage({
             timetable strictly tailored to your enrolled course.
           </p>
         </div>
-
-        {hasCourseAccess && doubtSolverEnabled && (
-          <button
-            type="button"
-            onClick={() => onOpenDoubtSolver()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer self-start sm:self-auto whitespace-nowrap"
-          >
-            <BrainCircuit className="w-4 h-4" />
-            Open AI Doubt Solver
-          </button>
-        )}
       </div>
 
       {/* SECTION 0: OFFICIAL TEST CALENDAR (STRICTLY FILTERED TO PAID EXAMS) */}
@@ -566,18 +551,6 @@ export function StudyPlannerPage({
                             <p className="text-[11px] text-slate-700">
                               <strong className="text-[#1D4ED8]">Fix:</strong> {w.actionStep}
                             </p>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onOpenDoubtSolver(
-                                  `I am weak in "${w.topic}" (${w.accuracyPct}% accuracy). Teach me the core concept, common exam traps, and 3 quick shortcut examples to improve fast.`
-                                )
-                              }
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer pt-0.5"
-                            >
-                              Practice this weak topic with AI Doubt Solver
-                              <ArrowRight className="w-3 h-3" />
-                            </button>
                           </div>
                         ))}
                       </div>

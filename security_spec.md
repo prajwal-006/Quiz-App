@@ -7,6 +7,9 @@
 4. **Atomic Pass Activation & Plan Bounds**: Activating a pass on `/users/{userId}` requires creating a matching `/passes/{passId}` receipt atomically (`existsAfter` / `getAfter`) with exact INR plan pricing (`pass_15d` = 100 INR / 15 days; `pass_30d` = 200 INR / 30 days) and bounded `expiresAt` relative to `request.time` (or current active `passExpiresAt`).
 5. **Relational Integrity on Subcollections**: `/quizzes/{quizId}/questions/{questionId}` requires a parent `/quizzes/{quizId}` document, exact `quizId` binding, exactly 4 valid options, and admin authorization for all mutations. `/users/{userId}/attempts/{attemptId}` requires existing user and quiz documents, `score <= totalQuestions`, and is immutable once created.
 6. **Temporal Integrity & Path Hardening**: Every single-document operation validates document IDs via `isValidId()` (`^[a-zA-Z0-9_\-]+$`, <= 128 chars), validates every string with explicit `.size()` bounds, and enforces server timestamps (`request.time`) on `createdAt`, `updatedAt`, `purchasedAt`, and `completedAt`.
+7. **Exam-Scoped Coupon Enforcement**: Coupons with non-empty `allowedCategories` or `applicablePlanIds` can only be redeemed on `/pass_purchases/{passId}` when the referenced `/pass_plans/{planId}` strictly matches the coupon's allowed exam categories and/or plan IDs (`isCouponApplicableToPlan`).
+8. **Immutable Unique Handle & Public Competitive Profile Separation**: `/usernames/{usernameLower}` enforces strict regex (`^[a-z0-9_]{3,20}$`), blocks reserved handles (`admin`, `scorevault`, `support`, `upsc`, etc. — with `@scorevault` exclusively claimable by Ultimate Owner `scorevault47@gmail.com`), and is permanently non-editable by regular users once claimed (only admins can delete handles). `/public_profiles/{usernameLower}` stores strictly non-PII competitive stats (no email, phone, payment history, or pass data), is readable by signed-in users, and only allows owner edits to non-handle fields or bounded Elo settlement (±64) verified against an active `/challenges/{challengeId}` document.
+9. **Participant-Only Challenge Mutations**: `/challenges/{challengeId}` is readable/updatable only by listed `participantUids` (or via explicit `allowInviteJoin` for open group links up to 10 players) with strict key-level diff restrictions.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Self-Assigned Admin Creation**: Regular user attempts `create` on `/admins/{uid}` to grant themselves admin privileges -> MUST return `PERMISSION_DENIED`.
@@ -21,3 +24,8 @@
 10. **Email Spoofing Without Verification**: Token claims `email: "scorevault47@gmail.com"` with `email_verified: false` attempting admin write -> MUST return `PERMISSION_DENIED`.
 11. **Attempt Tampering After Completion**: User attempts `update` on `/users/{uid}/attempts/{attemptId}` to inflate `score` -> MUST return `PERMISSION_DENIED`.
 12. **ID Poisoning & Payload Bloat**: User attempts `create` with a 200-char invalid document ID or 2000-char `displayName` -> MUST return `PERMISSION_DENIED`.
+13. **Cross-Exam Coupon Redemption Bypass**: User attempts to redeem a Bank Exam coupon (`allowedCategories: ["banking"]`) on an All-Access or UPSC pass purchase -> MUST return `PERMISSION_DENIED`.
+14. **Reserved Username Hijack**: Non-founder user attempts `create` on `/usernames/admin` or `/usernames/scorevault` -> MUST return `PERMISSION_DENIED`.
+15. **Non-Participant Challenge Tampering**: Outsider user attempts `update` on `/challenges/{challengeId}` to inject fake results -> MUST return `PERMISSION_DENIED`.
+16. **Self-Editing Locked Username**: Regular user with existing `usernameLower: "rahul_ias"` attempts to update `/users/{uid}.usernameLower` or delete `/usernames/rahul_ias` -> MUST return `PERMISSION_DENIED`.
+

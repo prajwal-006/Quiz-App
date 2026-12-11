@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Check, CheckCircle2, Layers, Printer, Receipt, ShieldCheck, X } from 'lucide-react';
+import { Check, CheckCircle2, Layers, Printer, Receipt, ShieldCheck, Tag, X } from 'lucide-react';
 import {
   EXAM_CATEGORY_LABELS,
   formatDateShort,
@@ -8,7 +8,9 @@ import {
   getDaysRemaining,
   getPassPlanScopeLabel,
   hasActivePass,
+  isCouponApplicableToPlan,
   PRIMARY_EXAM_CATEGORIES,
+  type CouponCode,
   type ExamCategory,
   type PassPlan,
   type PassPurchase,
@@ -20,6 +22,7 @@ interface PassesPageProps {
   profile: UserProfile | null;
   plans: PassPlan[];
   passes: PassPurchase[];
+  coupons?: CouponCode[];
   onSignIn: () => void;
   onSelectPlan: (plan: PassPlan) => void;
 }
@@ -31,6 +34,7 @@ export function PassesPage({
   profile,
   plans,
   passes,
+  coupons = [],
   onSignIn,
   onSelectPlan,
 }: PassesPageProps) {
@@ -161,6 +165,21 @@ export function PassesPage({
             const scopeText = getPassPlanScopeLabel(plan);
             const isScoped =
               Array.isArray(plan.allowedCategories) && plan.allowedCategories.length > 0;
+            const matchingCoupons = coupons.filter(
+              (c) =>
+                c.isActive &&
+                (!c.expiresAt || c.expiresAt.toMillis() > Date.now()) &&
+                (c.usageLimit === 0 || c.usedCount < c.usageLimit) &&
+                plan.priceInr >= c.minOrderInr &&
+                isCouponApplicableToPlan(c, plan)
+            );
+            // Prefer exam/plan-specific coupon over global coupon when highlighting on card
+            const highlightedCoupon =
+              matchingCoupons.find(
+                (c) =>
+                  (Array.isArray(c.applicablePlanIds) && c.applicablePlanIds.length > 0) ||
+                  (Array.isArray(c.allowedCategories) && c.allowedCategories.length > 0)
+              ) ?? matchingCoupons[0];
             return (
               <div
                 key={plan.id}
@@ -208,6 +227,22 @@ export function PassesPage({
                       </li>
                     ))}
                   </ul>
+                  {highlightedCoupon && (
+                    <div className="mt-5 px-3 py-2 rounded-lg bg-amber-50/90 border border-dashed border-amber-400 flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 text-amber-900 font-semibold min-w-0 truncate">
+                        <Tag className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+                        Use{' '}
+                        <span className="font-mono font-bold text-[#0F172A]">
+                          {highlightedCoupon.code}
+                        </span>
+                      </span>
+                      <span className="font-mono font-bold text-[#059669] shrink-0">
+                        {highlightedCoupon.discountType === 'percent'
+                          ? `${highlightedCoupon.discountValue}% OFF`
+                          : `₹${highlightedCoupon.discountValue} OFF`}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -233,7 +268,7 @@ export function PassesPage({
 
       <p className="text-xs text-slate-500 flex items-center gap-2">
         <ShieldCheck className="w-4 h-4 text-[#059669] shrink-0" />
-        Server-verified course access: each exam pass unlocks all mock tests, AI doubt solving,
+        Server-verified course access: each exam pass unlocks all mock tests, analytics,
         and formula sheets for its category without auto-renewal.
       </p>
 

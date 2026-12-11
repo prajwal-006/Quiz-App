@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
@@ -31,14 +31,11 @@ import {
   type SavedVaultQuestion,
 } from '../lib/studyVault';
 import type {
-  DoubtDrawerQuestionContext,
   ErrorNotebookEntry,
   MistakeTwinQuestion,
   TestQuestion,
   UserProfile,
 } from '../types/platform';
-
-const UpscDoubtSolverDrawer = lazy(() => import('./analytics/UpscDoubtSolverDrawer'));
 
 interface RevisionVaultPageProps {
   userId?: string | null;
@@ -76,10 +73,6 @@ const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
 
 export function RevisionVaultPage({
   userId,
-  profile,
-  isUnlimited = false,
-  onSignIn,
-  onUpgradePass,
   onBrowseExams,
   onOpenFormulaSheet,
   onReattemptErrorNotebook,
@@ -95,8 +88,6 @@ export function RevisionVaultPage({
   const [loadingTwinId, setLoadingTwinId] = useState<string | null>(null);
   const [twinErrorById, setTwinErrorById] = useState<Record<string, string>>({});
   const [twinPicks, setTwinPicks] = useState<Record<string, number>>({});
-  const [activeDoubtContext, setActiveDoubtContext] =
-    useState<DoubtDrawerQuestionContext | null>(null);
 
   // Interactive Mistake Drill State (fallback if no external launcher)
   const [drillQueue, setDrillQueue] = useState<UnifiedNotebookItem[] | null>(null);
@@ -763,36 +754,6 @@ export function RevisionVaultPage({
                     )}
                     <button
                       type="button"
-                      onClick={() => {
-                        const opts = item.options.slice(0, 4);
-                        while (opts.length < 4) opts.push('N/A');
-                        setActiveDoubtContext({
-                          questionId: item.id,
-                          examTag: item.examName || 'UPSC',
-                          testTitle: item.testTitle || 'UPSC Mock Test',
-                          subjectTag: item.topic || 'General Studies',
-                          questionStem: item.prompt,
-                          statements: item.statements,
-                          options: opts as [string, string, string, string],
-                          correctIndex: item.correctIndex,
-                          userSelectedOption: item.lastSelectedOption ?? null,
-                          confidenceTag:
-                            item.confidenceTag === 'sure' ||
-                            item.confidenceTag === 'fifty_fifty' ||
-                            item.confidenceTag === 'guess'
-                              ? item.confidenceTag
-                              : 'untagged',
-                          explanation: item.explanation,
-                          shortcutTip: item.shortcutTip,
-                        });
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-[#FACC15] bg-[#0F172A] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-700 rounded-lg cursor-pointer"
-                    >
-                      <HelpCircle className="w-3.5 h-3.5" />
-                      Ask Doubt
-                    </button>
-                    <button
-                      type="button"
                       disabled={twinLoading}
                       onClick={() => void handleGenerateTwins(item)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-60 rounded-lg cursor-pointer"
@@ -1008,24 +969,6 @@ export function RevisionVaultPage({
             );
           })}
         </div>
-      )}
-
-      {/* Lazy-Loaded UPSC Doubt Solver Drawer (Error Notebook) */}
-      {activeDoubtContext && (
-        <Suspense fallback={null}>
-          <UpscDoubtSolverDrawer
-            questionContext={activeDoubtContext}
-            userId={userId}
-            profile={profile}
-            isUnlimited={isUnlimited}
-            onClose={() => setActiveDoubtContext(null)}
-            onSignIn={onSignIn}
-            onUpgradePass={onUpgradePass}
-            onSavedToNotebook={(qId, summary) => {
-              setLocalItems(updateVaultQuestionNote(userId, qId, summary.slice(0, 600)));
-            }}
-          />
-        </Suspense>
       )}
     </div>
   );

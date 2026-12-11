@@ -48,7 +48,6 @@ import {
 import { AdminAiArchitectTab } from './admin/AdminAiArchitectTab';
 import { AdminAppearanceTab } from './admin/AdminAppearanceTab';
 import { AdminBannersTab } from './admin/AdminBannersTab';
-import { AdminChatbotTab } from './admin/AdminChatbotTab';
 import { AdminCommentsTab } from './admin/AdminCommentsTab';
 import { AdminCouponsTab } from './admin/AdminCouponsTab';
 import { AdminCurriculumTab } from './admin/AdminCurriculumTab';
@@ -78,7 +77,6 @@ export type AdminTabId =
   | 'push_alerts'
   | 'banners'
   | 'comments'
-  | 'chatbot'
   | 'users'
   | 'hierarchy'
   | 'gamification'
@@ -309,16 +307,6 @@ const ADMIN_WORKSPACES: WorkspaceDef[] = [
         icon: MessageCircle,
         requiredPerms: ['manage_curriculum', 'manage_questions', 'manage_users'],
         keywords: 'student discussions replies moderation doubts comments',
-      },
-      {
-        id: 'chatbot',
-        label: 'Support Chat',
-        shortLabel: 'Support Chat',
-        plainSummary:
-          'Edit the quick-help answers and welcome message inside the website support widget.',
-        icon: MessageSquare,
-        requiredPerms: ['manage_chatbot'],
-        keywords: 'support bot quick queries help chat',
       },
       {
         id: 'gamification',
@@ -1027,7 +1015,12 @@ export function AdminControlPanel({
               )}
 
               {activeTab === 'coupons' && (
-                <AdminCouponsTab coupons={coupons} onNotify={notify} />
+                <AdminCouponsTab
+                  coupons={coupons}
+                  plans={passPlans}
+                  exams={exams}
+                  onNotify={notify}
+                />
               )}
 
               {activeTab === 'referrals' && (
@@ -1044,6 +1037,7 @@ export function AdminControlPanel({
                   plans={passPlans}
                   passes={passes}
                   attempts={attempts}
+                  hierarchyMembers={hierarchyMembers}
                   onNotify={notify}
                 />
               )}
@@ -1055,10 +1049,6 @@ export function AdminControlPanel({
                   auditLogs={auditLogs}
                   onNotify={notify}
                 />
-              )}
-
-              {activeTab === 'chatbot' && (
-                <AdminChatbotTab siteSettings={siteSettings} onNotify={notify} />
               )}
 
               {activeTab === 'gamification' && (

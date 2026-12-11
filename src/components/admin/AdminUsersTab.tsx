@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
+  AtSign,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Edit3,
   Gift,
+  Lock,
   Phone,
   Search,
   ShieldOff,
@@ -13,6 +15,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { getEffectiveUsername } from '../../lib/rivalsService';
 import {
   adminCreateUserAccount,
   adminDeleteUserAccount,
@@ -32,11 +35,18 @@ import {
   formatDateShort,
   getDaysRemaining,
   hasActivePass,
+  type AdminHierarchyMember,
   type PassPlan,
   type PassPurchase,
   type TestAttempt,
   type UserProfile,
 } from '../../types/platform';
+import {
+  getOfficialTierTheme,
+  OfficialHandlePill,
+  OfficialTierIcon,
+  resolveOfficialIdentityForUserEmail,
+} from '../OfficialHandleBadge';
 import { DoubleConfirmModal, type DoubleConfirmSpec } from './DoubleConfirmModal';
 
 interface AdminUsersTabProps {
@@ -44,6 +54,7 @@ interface AdminUsersTabProps {
   plans: PassPlan[];
   passes: PassPurchase[];
   attempts: TestAttempt[];
+  hierarchyMembers?: AdminHierarchyMember[];
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -79,6 +90,7 @@ export function AdminUsersTab({
   plans,
   passes,
   attempts,
+  hierarchyMembers = [],
   onNotify,
 }: AdminUsersTabProps) {
   const [search, setSearch] = useState('');
@@ -95,14 +107,17 @@ export function AdminUsersTab({
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const qNoAt = q.replace(/^@+/, '');
     return users.filter((u) => {
       const active = hasActivePass(u);
       if (statusFilter === 'active' && !active) return false;
       if (statusFilter === 'none' && active) return false;
       if (!q) return true;
+      const handle = getEffectiveUsername(u);
       return (
         u.displayName.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
+        (handle && (handle.includes(qNoAt) || `@${handle}`.includes(q))) ||
         (u.phone?.toLowerCase().includes(q) ?? false) ||
         u.uid.toLowerCase().includes(q)
       );
@@ -438,7 +453,7 @@ export function AdminUsersTab({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by name, email, or phone..."
+            placeholder="Search by name, @username, email, or phone..."
             className="w-full pl-10 pr-4 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
           />
         </div>
@@ -626,11 +641,26 @@ export function AdminUsersTab({
         >
           <div className="flex items-center justify-between pb-3 border-b border-slate-100">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Edit Customer Account — {editUserDraft.target.displayName}
-              </h3>
-              <p className="text-xs text-slate-500">
-                Modify profile details, phone, notes, or pass plan anytime instead of deleting.
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Edit Customer Account — {editUserDraft.target.displayName}
+                </h3>
+                {(() => {
+                  const targetHandle = getEffectiveUsername(editUserDraft.target);
+                  return targetHandle ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0F172A] text-[#FACC15] font-mono text-[11px] font-bold">
+                      @{targetHandle}
+                      <Lock className="w-2.5 h-2.5 opacity-80" />
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 font-mono text-[11px]">
+                      No @username yet
+                    </span>
+                  );
+                })()}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Modify profile details, phone, notes, or pass plan anytime. Usernames are permanently locked for users once claimed.
               </p>
             </div>
             <button
@@ -879,12 +909,26 @@ export function AdminUsersTab({
               const userAttempts = attempts.filter((a) => a.userId === u.uid);
               const userPasses = passes.filter((p) => p.userId === u.uid);
               const isExpanded = expandedUid === u.uid;
+              const effectiveHandle = getEffectiveUsername(u);
+              const officialIdentity = resolveOfficialIdentityForUserEmail(
+                u.email,
+                hierarchyMembers
+              );
+              const officialTheme = officialIdentity
+                ? getOfficialTierTheme(officialIdentity)
+                : null;
 
               return (
                 <div key={u.uid} className="p-4 sm:p-5">
                   <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
                     <div className="flex items-center gap-3 min-w-0">
-                      {u.photoUrl ? (
+                      {officialIdentity && officialTheme ? (
+                        <span
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${officialTheme.avatarBoxClass}`}
+                        >
+                          <OfficialTierIcon identity={officialIdentity} className="w-4 h-4" />
+                        </span>
+                      ) : u.photoUrl ? (
                         <img
                           src={u.photoUrl}
                           alt={u.displayName}
@@ -897,10 +941,39 @@ export function AdminUsersTab({
                         </span>
                       )}
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
-                          {u.displayName}
-                        </p>
-                        <p className="text-xs text-slate-500 truncate">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-slate-900 truncate">
+                            {u.displayName}
+                          </p>
+                          {effectiveHandle ? (
+                            officialIdentity ? (
+                              <OfficialHandlePill
+                                handle={effectiveHandle}
+                                identity={officialIdentity}
+                                size="xs"
+                              />
+                            ) : (
+                              <span
+                                title="Registered permanent @username (non-editable by user)"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0F172A] text-[#FACC15] font-mono text-[11px] font-bold shrink-0"
+                              >
+                                @{effectiveHandle}
+                              </span>
+                            )
+                          ) : officialIdentity && officialTheme ? (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${officialTheme.roleBadgeClass}`}
+                            >
+                              {officialTheme.badgeLabel} · unclaimed @
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 font-mono text-[10px] font-medium shrink-0">
+                              <AtSign className="w-2.5 h-2.5" />
+                              unclaimed
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 truncate mt-0.5">
                           {u.email}
                           {u.phone && (
                             <>
@@ -911,17 +984,28 @@ export function AdminUsersTab({
                               </span>
                             </>
                           )}
-                          {' · '}
-                          <span className="font-mono tabular-nums">
-                            {userAttempts.length} attempts
-                          </span>
+                          {!officialIdentity && (
+                            <>
+                              {' · '}
+                              <span className="font-mono tabular-nums">
+                                {userAttempts.length} attempts
+                              </span>
+                            </>
+                          )}
                         </p>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5">
                       <div className="text-xs mr-1">
-                        {active ? (
+                        {officialIdentity && officialTheme ? (
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-bold ${officialTheme.accentTextClass}`}
+                          >
+                            <OfficialTierIcon identity={officialIdentity} className="w-3.5 h-3.5" />
+                            {officialTheme.roleSubtitle}
+                          </span>
+                        ) : active ? (
                           <span className="inline-flex items-center gap-1.5 font-semibold text-[#059669]">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             {u.activePassName || 'Active Pass'} · till {formatDateShort(u.validUntil)}{' '}
@@ -997,6 +1081,25 @@ export function AdminUsersTab({
 
                   {isExpanded && (
                     <div className="mt-4 pt-4 border-t border-slate-100 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 border border-slate-200/80 rounded-lg">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-700">Username:</span>
+                          {effectiveHandle ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0F172A] text-[#FACC15] font-mono font-bold">
+                              @{effectiveHandle}
+                              <Lock className="w-3 h-3 opacity-80" />
+                            </span>
+                          ) : (
+                            <span className="font-mono text-slate-500">Not registered yet</span>
+                          )}
+                          {effectiveHandle && (
+                            <span className="text-[11px] text-slate-500">
+                              (Locked — non-editable by user)
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[11px] text-slate-400">UID: {u.uid}</span>
+                      </div>
                       {u.notes && (
                         <div className="px-3.5 py-2 bg-blue-50/60 border border-blue-100 rounded-lg text-slate-700">
                           <span className="font-semibold text-slate-900">Admin Notes:</span>{' '}

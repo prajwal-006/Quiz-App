@@ -401,6 +401,8 @@ export interface CouponCode {
   minOrderInr: number;
   usageLimit: number; // 0 = unlimited
   usedCount: number;
+  allowedCategories?: ExamCategory[]; // [] or undefined = All Exams
+  applicablePlanIds?: string[]; // [] or undefined = All matching plans
   expiresAt: Timestamp | null;
   isActive: boolean;
   createdAt?: Timestamp;
@@ -606,6 +608,8 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
+  username?: string;
+  usernameLower?: string;
   photoUrl: string;
   phone?: string;
   authMethod?: 'google' | 'email' | 'phone';
@@ -908,10 +912,193 @@ export interface TestComment {
   updatedAt?: Timestamp;
 }
 
+export const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
+
+export const RESERVED_USERNAMES = [
+  'admin',
+  'scorevault',
+  'support',
+  'upsc',
+  'root',
+  'owner',
+  'system',
+  'official',
+  'moderator',
+  'help',
+] as const;
+
+export type CompetitiveTier = 'Bronze' | 'Silver' | 'Gold' | 'Platinum' | 'Scholar';
+
+export function getTierForRating(rating: number): CompetitiveTier {
+  if (rating >= 1700) return 'Scholar';
+  if (rating >= 1450) return 'Platinum';
+  if (rating >= 1250) return 'Gold';
+  if (rating >= 1100) return 'Silver';
+  return 'Bronze';
+}
+
+export interface UsernameClaim {
+  uid: string;
+  username: string;
+  createdAt?: Timestamp;
+}
+
+export interface PublicCompetitiveStats {
+  totalMocks: number;
+  avgMarks: number;
+  bestMarks: number;
+  overallAccuracy: number;
+  duelsPlayed: number;
+  duelsWon: number;
+  currentStreak: number;
+  strongSubject: string;
+  weakSubject: string;
+  recentScores: number[];
+}
+
+export interface OfficialAdminIdentity {
+  isOfficialAdmin: boolean;
+  adminTierLevel: GovernanceLevel;
+  isPrimaryFounder: boolean;
+  adminRoleTitle: string;
+}
+
+export interface PublicCompetitiveProfile {
+  uid: string;
+  username: string;
+  usernameLower: string;
+  displayName: string;
+  avatarInitials: string;
+  targetExam: string;
+  isPublic: boolean;
+  allowChallenges: boolean;
+  rating: number;
+  tier: CompetitiveTier;
+  stats: PublicCompetitiveStats;
+  lastChallengeId?: string;
+  isOfficialAdmin?: boolean;
+  adminTierLevel?: GovernanceLevel;
+  isPrimaryFounder?: boolean;
+  adminRoleTitle?: string;
+  updatedAt?: Timestamp;
+}
+
+export type ChallengeFormat = 'blitz_1v1' | 'subject_clash' | 'full_mock_duel';
+
+export type ChallengeSubject =
+  | 'Full GS'
+  | 'Polity'
+  | 'Economy'
+  | 'History'
+  | 'Geography'
+  | 'Environment'
+  | 'Sci-Tech'
+  | 'CSAT';
+
+export type ChallengeMode = 'live_synced' | 'async_24h';
+
+export type ChallengeStatus =
+  | 'pending'
+  | 'accepted'
+  | 'in_progress'
+  | 'completed'
+  | 'declined'
+  | 'expired';
+
+export const CHALLENGE_FORMATS: Record<
+  ChallengeFormat,
+  {
+    id: ChallengeFormat;
+    label: string;
+    subtitle: string;
+    questionCount: number;
+    durationMinutes: number;
+  }
+> = {
+  blitz_1v1: {
+    id: 'blitz_1v1',
+    label: '1v1 Live Blitz',
+    subtitle: '10 Qs · 12 Mins',
+    questionCount: 10,
+    durationMinutes: 12,
+  },
+  subject_clash: {
+    id: 'subject_clash',
+    label: 'Subject Clash',
+    subtitle: '25 Qs · 30 Mins',
+    questionCount: 25,
+    durationMinutes: 30,
+  },
+  full_mock_duel: {
+    id: 'full_mock_duel',
+    label: 'Full Mock Duel',
+    subtitle: '100 Qs · 120 Mins',
+    questionCount: 100,
+    durationMinutes: 120,
+  },
+};
+
+export const CHALLENGE_SUBJECTS: ChallengeSubject[] = [
+  'Full GS',
+  'Polity',
+  'Economy',
+  'History',
+  'Geography',
+  'Environment',
+  'Sci-Tech',
+  'CSAT',
+];
+
+export interface ChallengeParticipantResult {
+  uid: string;
+  username: string;
+  displayName: string;
+  netMarks: number;
+  maxMarks: number;
+  accuracyPct: number;
+  timeTakenSeconds: number;
+  correctCount: number;
+  wrongCount: number;
+  completedAtMs: number;
+}
+
+export interface CompetitionChallenge {
+  id: string;
+  inviteCode: string;
+  challengerUid: string;
+  challengerUsername: string;
+  challengerName: string;
+  opponentUid: string;
+  opponentUsername: string;
+  opponentName: string;
+  participantUids: string[];
+  readyUids?: string[];
+  allowInviteJoin?: boolean;
+  format: ChallengeFormat;
+  questionCount: number;
+  durationMinutes: number;
+  subject: ChallengeSubject;
+  mode: ChallengeMode;
+  status: ChallengeStatus;
+  testId: string;
+  testTitle: string;
+  markingPositive: number;
+  markingNegative: number;
+  results: Record<string, ChallengeParticipantResult>;
+  winnerUid?: string;
+  ratingDelta?: number;
+  startedAt?: Timestamp | null;
+  expiresAt?: Timestamp | null;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export type AppRoute =
   | { view: 'home' }
   | { view: 'exam'; examId: string; initialTab?: TestType }
-  | { view: 'doubt_solver'; initialPrompt?: string; focusCategory?: ExamCategory }
+  | { view: 'rivals'; openUsername?: string }
+  | { view: 'challenge'; challengeId: string }
+  | { view: 'faq' }
   | { view: 'revision' }
   | { view: 'passes' }
   | { view: 'history' }
@@ -946,6 +1133,57 @@ export function getPassPlanScopeLabel(
 export function doesPlanCoverCategory(plan: PassPlan, category: ExamCategory): boolean {
   const cats = Array.isArray(plan.allowedCategories) ? plan.allowedCategories : [];
   return cats.length === 0 || cats.includes(category);
+}
+
+export function isCouponApplicableToPlan(
+  coupon: Pick<CouponCode, 'allowedCategories' | 'applicablePlanIds'>,
+  plan: Pick<PassPlan, 'id' | 'allowedCategories'>
+): boolean {
+  const planIds = Array.isArray(coupon.applicablePlanIds)
+    ? coupon.applicablePlanIds.filter(Boolean)
+    : [];
+  if (planIds.length > 0 && !planIds.includes(plan.id)) {
+    return false;
+  }
+
+  const couponCats = Array.isArray(coupon.allowedCategories)
+    ? coupon.allowedCategories.filter(Boolean)
+    : [];
+  if (couponCats.length > 0) {
+    const planCats = Array.isArray(plan.allowedCategories)
+      ? plan.allowedCategories.filter(Boolean)
+      : [];
+    // Exam-scoped coupon only applies to exam-scoped passes matching at least one selected exam category
+    if (planCats.length === 0) return false;
+    return planCats.some((cat) => couponCats.includes(cat));
+  }
+
+  return true;
+}
+
+export function getCouponScopeLabel(
+  coupon: Pick<CouponCode, 'allowedCategories' | 'applicablePlanIds'>,
+  plans?: Pick<PassPlan, 'id' | 'name'>[]
+): string {
+  const planIds = Array.isArray(coupon.applicablePlanIds)
+    ? coupon.applicablePlanIds.filter(Boolean)
+    : [];
+  const cats = Array.isArray(coupon.allowedCategories)
+    ? coupon.allowedCategories.filter(Boolean)
+    : [];
+
+  if (planIds.length > 0) {
+    if (plans && plans.length > 0) {
+      const matched = plans.filter((p) => planIds.includes(p.id)).map((p) => p.name);
+      if (matched.length === 1) return matched[0];
+      if (matched.length > 1) return `${matched.length} Selected Plans`;
+    }
+    return planIds.length === 1 ? '1 Specific Pass Plan' : `${planIds.length} Specific Pass Plans`;
+  }
+
+  if (cats.length === 0) return 'All Exams & Passes';
+  if (cats.length === 1) return `${EXAM_CATEGORY_LABELS[cats[0]]} Only`;
+  return cats.map((c) => EXAM_CATEGORY_LABELS[c]).join(' + ');
 }
 
 export function inferExamCategoryFromText(text: string): ExamCategory {

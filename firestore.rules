@@ -201,6 +201,21 @@ service cloud.firestore {
         : (c.discountValue > price ? price : c.discountValue);
     }
 
+    function isCouponApplicableToPlan(c, plan, planId) {
+      return (
+        (!('applicablePlanIds' in c) || c.applicablePlanIds.size() == 0 || planId in c.applicablePlanIds) &&
+        (
+          !('allowedCategories' in c) ||
+          c.allowedCategories.size() == 0 ||
+          (
+            'allowedCategories' in plan &&
+            plan.allowedCategories.size() > 0 &&
+            plan.allowedCategories.toSet().intersection(c.allowedCategories.toSet()).size() > 0
+          )
+        )
+      );
+    }
+
     // =========================================================================
     // Validation Blueprints (Pillar 2: Anti-Update-Gap)
     // =========================================================================
@@ -285,6 +300,12 @@ service cloud.firestore {
       return items is list &&
         items.size() <= 8 &&
         (items.size() == 0 || items.hasOnly(['upsc_psc', 'banking', 'ssc', 'capf_ac', 'state_psc', 'railways_insurance', 'defence', 'other']));
+    }
+
+    function isValidApplicablePlanIds(items) {
+      return items is list &&
+        items.size() <= 20 &&
+        (items.size() == 0 || (items[0] is string && isValidId(items[0])));
     }
 
     function isValidPassPlan(data, planId) {
@@ -446,7 +467,7 @@ service cloud.firestore {
           'activePassName', 'validUntil', 'lastPassId', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'photoUrl', 'phone', 'authMethod',
+          'uid', 'email', 'displayName', 'username', 'usernameLower', 'photoUrl', 'phone', 'authMethod',
           'state', 'city', 'targetExam', 'qualification', 'registrationCompleted',
           'notes', 'activePassPlanId', 'activePassName', 'validUntil', 'lastPassId',
           'enrolledCategories', 'hasAllAccessPass',
@@ -460,6 +481,8 @@ service cloud.firestore {
         data.email is string && (data.email == '' || (data.email.size() >= 3 && data.email.size() <= 200)) &&
         (data.email.size() >= 3 || ('phone' in data && data.phone is string && data.phone.size() >= 8)) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('username' in data) || (data.username is string && (data.username == '' || (data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_]+$'))))) &&
+        (!('usernameLower' in data) || (data.usernameLower is string && (data.usernameLower == '' || (data.usernameLower.size() >= 3 && data.usernameLower.size() <= 20 && data.usernameLower.matches('^[a-z0-9_]+$'))))) &&
         data.photoUrl is string && data.photoUrl.size() <= 500 &&
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
         (!('authMethod' in data) || data.authMethod in ['google', 'phone', 'email']) &&
@@ -545,6 +568,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'code', 'description', 'discountType', 'discountValue',
           'maxDiscountInr', 'minOrderInr', 'usageLimit', 'usedCount',
+          'allowedCategories', 'applicablePlanIds',
           'expiresAt', 'isActive', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id == couponId && isValidId(data.id) &&
@@ -557,6 +581,8 @@ service cloud.firestore {
         data.minOrderInr is int && data.minOrderInr >= 0 && data.minOrderInr <= 100000 &&
         data.usageLimit is int && data.usageLimit >= 0 && data.usageLimit <= 1000000 &&
         data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 1000000 &&
+        (!('allowedCategories' in data) || isValidAllowedCategories(data.allowedCategories)) &&
+        (!('applicablePlanIds' in data) || isValidApplicablePlanIds(data.applicablePlanIds)) &&
         (data.expiresAt == null || data.expiresAt is timestamp) &&
         data.isActive is bool &&
         data.createdAt is timestamp &&
@@ -1190,12 +1216,21 @@ service cloud.firestore {
               (isVerifiedPhone() && existing().email == '')
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'photoUrl', 'phone', 'email', 'authMethod',
+              'displayName', 'username', 'usernameLower', 'photoUrl', 'phone', 'email', 'authMethod',
               'state', 'city', 'targetExam', 'qualification', 'registrationCompleted',
               'referralCode', 'xp', 'level', 'currentStreakDays', 'longestStreakDays',
               'lastActiveDate', 'streakShields', 'badges', 'dailyQuestProgress',
               'dailyDoubtUsage', 'lastSessionState', 'updatedAt'
-            ])
+            ]) &&
+            (
+              // Username is non-editable by users once claimed; scorevault47@gmail.com exclusively owns @scorevault
+              !incoming().diff(existing()).affectedKeys().hasAny(['username', 'usernameLower']) ||
+              (
+                (!('usernameLower' in existing()) || existing().usernameLower == '') &&
+                (!('usernameLower' in incoming()) || incoming().usernameLower == '' || isAllowedUsernameForCaller(incoming().usernameLower))
+              ) ||
+              (isBootstrapAdmin() && incoming().usernameLower == 'scorevault' && incoming().username == 'scorevault')
+            )
           ) ||
           // Action 2: Activate Pass Atomically Linked to /passes/{passId} & Active /pass_plans/{planId} (enforcing verified wallet balance & course scope)
           (
@@ -1405,6 +1440,11 @@ service cloud.firestore {
                 ) &&
                 get(/databases/$(database)/documents/pass_plans/$(incoming().planId)).data.priceInr >=
                   get(/databases/$(database)/documents/coupons/$(incoming().couponId)).data.minOrderInr &&
+                isCouponApplicableToPlan(
+                  get(/databases/$(database)/documents/coupons/$(incoming().couponId)).data,
+                  get(/databases/$(database)/documents/pass_plans/$(incoming().planId)).data,
+                  incoming().planId
+                ) &&
                 incoming().couponDiscountInr <= maxAllowedCouponDiscount(
                   get(/databases/$(database)/documents/coupons/$(incoming().couponId)).data,
                   get(/databases/$(database)/documents/pass_plans/$(incoming().planId)).data.priceInr
@@ -1978,6 +2018,266 @@ service cloud.firestore {
       allow delete: if isVerifiedSignedIn() &&
         hasAdminPerm('manage_calendar') &&
         isValidId(scheduleId);
+    }
+
+    // =========================================================================
+    // Competitive Rivals Helpers & Collections:
+    // /usernames/{usernameLower}, /public_profiles/{usernameLower}, /challenges/{challengeId}
+    // =========================================================================
+    function isValidUsername(handle) {
+      return handle is string &&
+        handle.size() >= 3 &&
+        handle.size() <= 20 &&
+        handle.matches('^[a-z0-9_]+$');
+    }
+
+    function isReservedUsername(handle) {
+      return handle in [
+        'admin', 'scorevault', 'support', 'upsc',
+        'root', 'owner', 'system', 'official', 'moderator', 'help'
+      ];
+    }
+
+    function isAllowedUsernameForCaller(handle) {
+      return !isReservedUsername(handle) || (handle == 'scorevault' && isBootstrapAdmin());
+    }
+
+    function isValidUsernameClaim(data, handle) {
+      return data.keys().hasAll(['uid', 'username', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'createdAt']) &&
+        data.uid is string && isValidId(data.uid) &&
+        data.username is string && data.username == handle && isValidUsername(data.username) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPublicProfileStats(stats) {
+      return stats is map &&
+        stats.keys().hasAll([
+          'totalMocks', 'avgMarks', 'bestMarks', 'overallAccuracy',
+          'duelsPlayed', 'duelsWon', 'currentStreak',
+          'strongSubject', 'weakSubject', 'recentScores'
+        ]) &&
+        stats.keys().hasOnly([
+          'totalMocks', 'avgMarks', 'bestMarks', 'overallAccuracy',
+          'duelsPlayed', 'duelsWon', 'currentStreak',
+          'strongSubject', 'weakSubject', 'recentScores'
+        ]) &&
+        stats.totalMocks is int && stats.totalMocks >= 0 && stats.totalMocks <= 100000 &&
+        stats.avgMarks is number && stats.avgMarks >= -500 && stats.avgMarks <= 2000 &&
+        stats.bestMarks is number && stats.bestMarks >= -500 && stats.bestMarks <= 2000 &&
+        stats.overallAccuracy is number && stats.overallAccuracy >= 0 && stats.overallAccuracy <= 100 &&
+        stats.duelsPlayed is int && stats.duelsPlayed >= 0 && stats.duelsPlayed <= 100000 &&
+        stats.duelsWon is int && stats.duelsWon >= 0 && stats.duelsWon <= stats.duelsPlayed &&
+        stats.currentStreak is int && stats.currentStreak >= 0 && stats.currentStreak <= 3650 &&
+        stats.strongSubject is string && stats.strongSubject.size() <= 60 &&
+        stats.weakSubject is string && stats.weakSubject.size() <= 60 &&
+        stats.recentScores is list && stats.recentScores.size() <= 10 &&
+        (stats.recentScores.size() == 0 || stats.recentScores[0] is number);
+    }
+
+    function isValidPublicProfile(data, handle) {
+      return data.keys().hasAll([
+          'uid', 'username', 'usernameLower', 'displayName', 'avatarInitials',
+          'targetExam', 'isPublic', 'allowChallenges', 'rating', 'tier',
+          'stats', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'usernameLower', 'displayName', 'avatarInitials',
+          'targetExam', 'isPublic', 'allowChallenges', 'rating', 'tier',
+          'stats', 'lastChallengeId',
+          'isOfficialAdmin', 'adminTierLevel', 'isPrimaryFounder', 'adminRoleTitle',
+          'updatedAt'
+        ]) &&
+        data.uid is string && isValidId(data.uid) &&
+        data.username is string && data.username == handle && isValidUsername(data.username) &&
+        data.usernameLower is string && data.usernameLower == handle && isValidUsername(data.usernameLower) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.avatarInitials is string && data.avatarInitials.size() >= 1 && data.avatarInitials.size() <= 4 &&
+        data.targetExam is string && data.targetExam.size() >= 1 && data.targetExam.size() <= 80 &&
+        data.isPublic is bool &&
+        data.allowChallenges is bool &&
+        data.rating is int && data.rating >= 400 && data.rating <= 4000 &&
+        data.tier in ['Bronze', 'Silver', 'Gold', 'Platinum', 'Scholar'] &&
+        isValidPublicProfileStats(data.stats) &&
+        (!('lastChallengeId' in data) || (data.lastChallengeId is string && (data.lastChallengeId == '' || isValidId(data.lastChallengeId)))) &&
+        (!('isOfficialAdmin' in data) || data.isOfficialAdmin is bool) &&
+        (!('adminTierLevel' in data) || (data.adminTierLevel is int && data.adminTierLevel >= 0 && data.adminTierLevel <= 3)) &&
+        (!('isPrimaryFounder' in data) || data.isPrimaryFounder is bool) &&
+        (!('adminRoleTitle' in data) || (data.adminRoleTitle is string && data.adminRoleTitle.size() <= 80)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasValidOfficialAdminClaim(data) {
+      return (!('isOfficialAdmin' in data) || data.isOfficialAdmin == false || isAdmin()) &&
+        (!('isPrimaryFounder' in data) || data.isPrimaryFounder == false || isBootstrapAdmin()) &&
+        (!('adminTierLevel' in data) || isAdmin()) &&
+        (!('adminRoleTitle' in data) || data.adminRoleTitle == '' || isAdmin());
+    }
+
+    function isValidChallenge(data, challengeId) {
+      return data.keys().hasAll([
+          'id', 'inviteCode', 'challengerUid', 'challengerUsername', 'challengerName',
+          'opponentUid', 'opponentUsername', 'opponentName', 'participantUids',
+          'format', 'questionCount', 'durationMinutes', 'subject', 'mode', 'status',
+          'testId', 'testTitle', 'markingPositive', 'markingNegative', 'results',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'inviteCode', 'challengerUid', 'challengerUsername', 'challengerName',
+          'opponentUid', 'opponentUsername', 'opponentName', 'participantUids',
+          'readyUids', 'allowInviteJoin',
+          'format', 'questionCount', 'durationMinutes', 'subject', 'mode', 'status',
+          'testId', 'testTitle', 'markingPositive', 'markingNegative', 'results',
+          'winnerUid', 'ratingDelta', 'startedAt', 'expiresAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == challengeId && isValidId(data.id) &&
+        data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 16 &&
+        data.challengerUid is string && isValidId(data.challengerUid) &&
+        data.challengerUsername is string && isValidUsername(data.challengerUsername) &&
+        data.challengerName is string && data.challengerName.size() >= 1 && data.challengerName.size() <= 100 &&
+        data.opponentUid is string && isValidId(data.opponentUid) &&
+        data.opponentUsername is string && isValidUsername(data.opponentUsername) &&
+        data.opponentName is string && data.opponentName.size() >= 1 && data.opponentName.size() <= 100 &&
+        data.participantUids is list && data.participantUids.size() >= 2 && data.participantUids.size() <= 10 &&
+        data.participantUids[0] is string && isValidId(data.participantUids[0]) &&
+        (!('readyUids' in data) || (data.readyUids is list && data.readyUids.size() <= 10 && (data.readyUids.size() == 0 || data.readyUids[0] is string))) &&
+        (!('allowInviteJoin' in data) || data.allowInviteJoin is bool) &&
+        data.format in ['blitz_1v1', 'subject_clash', 'full_mock_duel'] &&
+        data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 200 &&
+        data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 300 &&
+        data.subject in ['Full GS', 'Polity', 'Economy', 'History', 'Geography', 'Environment', 'Sci-Tech', 'CSAT'] &&
+        data.mode in ['live_synced', 'async_24h'] &&
+        data.status in ['pending', 'accepted', 'in_progress', 'completed', 'declined', 'expired'] &&
+        data.testId is string && data.testId.size() <= 128 &&
+        data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 160 &&
+        data.markingPositive is number && data.markingPositive >= 0 && data.markingPositive <= 20 &&
+        data.markingNegative is number && data.markingNegative >= 0 && data.markingNegative <= 20 &&
+        data.results is map && data.results.size() <= 10 &&
+        (!('winnerUid' in data) || (data.winnerUid is string && data.winnerUid.size() <= 128)) &&
+        (!('ratingDelta' in data) || (data.ratingDelta is int && data.ratingDelta >= 0 && data.ratingDelta <= 64)) &&
+        (!('startedAt' in data) || data.startedAt == null || data.startedAt is timestamp) &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection: /usernames/{usernameLower} (Transactional Unique Handle Index - Zero PII, Immutable Once Claimed)
+    match /usernames/{usernameLower} {
+      allow get: if isValidUsername(usernameLower);
+      allow list: if false;
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidUsername(usernameLower) &&
+        isAllowedUsernameForCaller(usernameLower) &&
+        isValidUsernameClaim(incoming(), usernameLower) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          !('usernameLower' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower == '' ||
+          (usernameLower == 'scorevault' && isBootstrapAdmin())
+        );
+
+      allow update: if false;
+
+      allow delete: if isVerifiedSignedIn() &&
+        isValidUsername(usernameLower) &&
+        isAdmin();
+    }
+
+    // Collection: /public_profiles/{usernameLower} (Public Competitive Profile - Zero PII)
+    match /public_profiles/{usernameLower} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidUsername(usernameLower) &&
+        isAllowedUsernameForCaller(usernameLower) &&
+        isValidPublicProfile(incoming(), usernameLower) &&
+        hasValidOfficialAdminClaim(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          !('usernameLower' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower == '' ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower == usernameLower ||
+          (usernameLower == 'scorevault' && isBootstrapAdmin())
+        );
+
+      allow update: if isVerifiedSignedIn() &&
+        isValidUsername(usernameLower) &&
+        isValidPublicProfile(incoming(), usernameLower) &&
+        incoming().uid == existing().uid &&
+        incoming().usernameLower == existing().usernameLower &&
+        incoming().updatedAt == request.time && (
+          (existing().uid == request.auth.uid && hasValidOfficialAdminClaim(incoming())) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'rating', 'tier', 'stats', 'lastChallengeId', 'updatedAt'
+            ]) &&
+            'lastChallengeId' in incoming() &&
+            isValidId(incoming().lastChallengeId) &&
+            exists(/databases/$(database)/documents/challenges/$(incoming().lastChallengeId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/challenges/$(incoming().lastChallengeId)).data.participantUids &&
+            existing().uid in get(/databases/$(database)/documents/challenges/$(incoming().lastChallengeId)).data.participantUids &&
+            incoming().rating >= existing().rating - 64 &&
+            incoming().rating <= existing().rating + 64
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() &&
+        isValidUsername(usernameLower) &&
+        isAdmin();
+    }
+
+    // Collection: /challenges/{challengeId} (1v1 & Group Competition Challenges)
+    match /challenges/{challengeId} {
+      allow get: if isSignedIn() && isValidId(challengeId) && (
+        request.auth.uid in existing().participantUids ||
+        existing().allowInviteJoin == true ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && request.auth.uid in existing().participantUids;
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(challengeId) &&
+        isValidChallenge(incoming(), challengeId) &&
+        incoming().challengerUid == request.auth.uid &&
+        request.auth.uid in incoming().participantUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(challengeId) &&
+        isValidChallenge(incoming(), challengeId) &&
+        incoming().id == existing().id &&
+        incoming().challengerUid == existing().challengerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            request.auth.uid in existing().participantUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'readyUids', 'startedAt', 'results', 'winnerUid', 'ratingDelta', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().allowInviteJoin == true &&
+            existing().status in ['pending', 'accepted', 'in_progress'] &&
+            incoming().participantUids.size() <= 10 &&
+            incoming().participantUids.hasAll(existing().participantUids) &&
+            request.auth.uid in incoming().participantUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'participantUids', 'results', 'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() &&
+        isValidId(challengeId) &&
+        existing().challengerUid == request.auth.uid &&
+        existing().status in ['pending', 'declined', 'expired'];
     }
   }
 }

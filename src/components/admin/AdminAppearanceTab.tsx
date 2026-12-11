@@ -60,7 +60,6 @@ export function AdminAppearanceTab({
     calendarEnabled: s.calendarEnabled !== false,
     leaderboardEnabled: s.leaderboardEnabled !== false,
     passesEnabled: s.passesEnabled !== false,
-    doubtSolverEnabled: s.doubtSolverEnabled !== false,
     voiceInputEnabled: s.voiceInputEnabled !== false,
     requireMicPrePrompt: s.requireMicPrePrompt !== false,
   });
@@ -475,20 +474,6 @@ export function AdminAppearanceTab({
                 setForm({ ...form, passesEnabled: !form.passesEnabled })
               )}
             </div>
-
-            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
-              <div>
-                <p className="text-xs font-bold text-slate-900 dark:text-white">
-                  AI Doubt Solver
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Show AI Doubt Solver tab &amp; shortcuts
-                </p>
-              </div>
-              {renderToggle(form.doubtSolverEnabled, 'Enable AI Doubt Solver', () =>
-                setForm({ ...form, doubtSolverEnabled: !form.doubtSolverEnabled })
-              )}
-            </div>
           </div>
         </div>
 
@@ -499,7 +484,7 @@ export function AdminAppearanceTab({
               Footer &amp; Support Desk Details
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Appears in the website footer, legal compliance pages, and support widget.
+              Appears in the website footer, legal compliance pages, and FAQ page.
             </p>
           </div>
 

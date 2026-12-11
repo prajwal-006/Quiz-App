@@ -1,24 +1,41 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  Check,
   Edit3,
+  Layers,
   Percent,
   Plus,
   RotateCcw,
   Tag,
+  Ticket,
   Trash2,
   X,
 } from 'lucide-react';
 import { deleteCoupon, seedDefaultCoupons, upsertCoupon } from '../../lib/platformService';
 import {
+  ALL_EXAM_CATEGORIES,
+  EXAM_CATEGORY_LABELS,
   formatDateShort,
+  getCouponScopeLabel,
+  getPassPlanScopeLabel,
+  isCouponApplicableToPlan,
   type CouponCode,
   type CouponDiscountType,
+  type Exam,
+  type ExamCategory,
+  type PassPlan,
 } from '../../types/platform';
 
 interface AdminCouponsTabProps {
   coupons: CouponCode[];
+  plans: PassPlan[];
+  exams?: Exam[];
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
+
+type CouponScopeMode = 'all' | 'exams' | 'plans';
+type CouponFilterKey = 'all' | 'global' | 'plan_specific' | ExamCategory;
 
 interface CouponDraft {
   id?: string;
@@ -29,16 +46,41 @@ interface CouponDraft {
   maxDiscountInr: number;
   minOrderInr: number;
   usageLimit: number;
+  scopeMode: CouponScopeMode;
+  allowedCategories: ExamCategory[];
+  applicablePlanIds: string[];
   expiresAtIso: string;
   isActive: boolean;
 }
 
-export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
+export function AdminCouponsTab({
+  coupons,
+  plans,
+  exams = [],
+  onNotify,
+}: AdminCouponsTabProps) {
   const [draft, setDraft] = useState<CouponDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [examFilter, setExamFilter] = useState<CouponFilterKey>('all');
 
-  const openNewDraft = () => {
+  const activePlans = useMemo(() => plans.filter((p) => p.isActive), [plans]);
+
+  // Group sample exam names by category so admin sees which exams live under each category
+  const examNamesByCategory = useMemo(() => {
+    const map = new Map<ExamCategory, string[]>();
+    for (const exam of exams) {
+      if (!exam.isActive || !exam.category) continue;
+      const list = map.get(exam.category) ?? [];
+      if (!list.includes(exam.shortCode || exam.name)) {
+        list.push(exam.shortCode || exam.name);
+      }
+      map.set(exam.category, list);
+    }
+    return map;
+  }, [exams]);
+
+  const openNewDraft = (presetCategory?: ExamCategory) => {
     setDraft({
       code: '',
       description: '',
@@ -47,6 +89,9 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
       maxDiscountInr: 50,
       minOrderInr: 50,
       usageLimit: 0,
+      scopeMode: presetCategory ? 'exams' : 'all',
+      allowedCategories: presetCategory ? [presetCategory] : [],
+      applicablePlanIds: [],
       expiresAtIso: '',
       isActive: true,
     });
@@ -56,6 +101,11 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
     const isoDate = c.expiresAt
       ? c.expiresAt.toDate().toISOString().slice(0, 10)
       : '';
+    const cats = Array.isArray(c.allowedCategories) ? [...c.allowedCategories] : [];
+    const planIds = Array.isArray(c.applicablePlanIds) ? [...c.applicablePlanIds] : [];
+    const scopeMode: CouponScopeMode =
+      planIds.length > 0 ? 'plans' : cats.length > 0 ? 'exams' : 'all';
+
     setDraft({
       id: c.id,
       code: c.code,
@@ -65,14 +115,43 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
       maxDiscountInr: c.maxDiscountInr,
       minOrderInr: c.minOrderInr,
       usageLimit: c.usageLimit,
+      scopeMode,
+      allowedCategories: cats,
+      applicablePlanIds: planIds,
       expiresAtIso: isoDate,
       isActive: c.isActive,
     });
   };
 
+  const draftScopePayload = useMemo(() => {
+    if (!draft) return { allowedCategories: [] as ExamCategory[], applicablePlanIds: [] as string[] };
+    if (draft.scopeMode === 'exams') {
+      return { allowedCategories: draft.allowedCategories, applicablePlanIds: [] as string[] };
+    }
+    if (draft.scopeMode === 'plans') {
+      return { allowedCategories: [] as ExamCategory[], applicablePlanIds: draft.applicablePlanIds };
+    }
+    return { allowedCategories: [] as ExamCategory[], applicablePlanIds: [] as string[] };
+  }, [draft]);
+
+  const matchingActivePlansForDraft = useMemo(() => {
+    if (!draft) return [];
+    return activePlans.filter((p) => isCouponApplicableToPlan(draftScopePayload, p));
+  }, [draft, activePlans, draftScopePayload]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft) return;
+
+    if (draft.scopeMode === 'exams' && draft.allowedCategories.length === 0) {
+      onNotify('Select at least one exam category, or switch scope to All Exams.', 'error');
+      return;
+    }
+    if (draft.scopeMode === 'plans' && draft.applicablePlanIds.length === 0) {
+      onNotify('Select at least one pass plan, or switch scope to All Exams.', 'error');
+      return;
+    }
+
     setSaving(true);
     try {
       await upsertCoupon({
@@ -84,13 +163,16 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
         maxDiscountInr: Number(draft.maxDiscountInr || 0),
         minOrderInr: Number(draft.minOrderInr || 0),
         usageLimit: Number(draft.usageLimit || 0),
+        allowedCategories: draftScopePayload.allowedCategories,
+        applicablePlanIds: draftScopePayload.applicablePlanIds,
         expiresAtIso: draft.expiresAtIso || null,
         isActive: draft.isActive,
       });
+      const scopeName = getCouponScopeLabel(draftScopePayload, plans);
       onNotify(
         draft.id
-          ? `Coupon ${draft.code.toUpperCase()} updated live.`
-          : `Coupon ${draft.code.toUpperCase()} created and live in checkout.`
+          ? `Coupon ${draft.code.toUpperCase()} (${scopeName}) updated live.`
+          : `Coupon ${draft.code.toUpperCase()} (${scopeName}) created and live in checkout.`
       );
       setDraft(null);
     } catch (err) {
@@ -112,6 +194,8 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
         maxDiscountInr: c.maxDiscountInr,
         minOrderInr: c.minOrderInr,
         usageLimit: c.usageLimit,
+        allowedCategories: Array.isArray(c.allowedCategories) ? c.allowedCategories : [],
+        applicablePlanIds: Array.isArray(c.applicablePlanIds) ? c.applicablePlanIds : [],
         expiresAtIso: c.expiresAt ? c.expiresAt.toDate().toISOString().slice(0, 10) : null,
         isActive: !c.isActive,
       });
@@ -140,7 +224,7 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
     setSaving(true);
     try {
       const count = await seedDefaultCoupons();
-      onNotify(`Added ${count} starter coupons (WELCOME20 & SBI30).`);
+      onNotify(`Added ${count} starter coupons (WELCOME20 for All Exams & SBI30 for Bank Exam).`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not seed starter coupons.', 'error');
     } finally {
@@ -148,16 +232,40 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
     }
   };
 
+  const filteredCoupons = useMemo(() => {
+    if (examFilter === 'all') return coupons;
+    if (examFilter === 'global') {
+      return coupons.filter(
+        (c) =>
+          (!Array.isArray(c.allowedCategories) || c.allowedCategories.length === 0) &&
+          (!Array.isArray(c.applicablePlanIds) || c.applicablePlanIds.length === 0)
+      );
+    }
+    if (examFilter === 'plan_specific') {
+      return coupons.filter(
+        (c) => Array.isArray(c.applicablePlanIds) && c.applicablePlanIds.length > 0
+      );
+    }
+    return coupons.filter(
+      (c) => Array.isArray(c.allowedCategories) && c.allowedCategories.includes(examFilter)
+    );
+  }, [coupons, examFilter]);
+
   const totalRedemptions = coupons.reduce((sum, c) => sum + (c.usedCount || 0), 0);
+  const examScopedCount = coupons.filter(
+    (c) =>
+      (Array.isArray(c.allowedCategories) && c.allowedCategories.length > 0) ||
+      (Array.isArray(c.applicablePlanIds) && c.applicablePlanIds.length > 0)
+  ).length;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">Coupon Codes &amp; Offers</h2>
+          <h2 className="text-xl font-bold text-slate-900">Exam Coupon Codes &amp; Offers</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Create percentage or flat ₹ discount codes. Active coupons work immediately inside Pass
-            Checkout.
+            Create global or exam-specific percentage and flat ₹ discount codes. Exam-scoped coupons
+            are enforced automatically in Checkout, Server API, and Firestore Rules.
           </p>
         </div>
 
@@ -175,7 +283,13 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
           )}
           <button
             type="button"
-            onClick={openNewDraft}
+            onClick={() =>
+              openNewDraft(
+                examFilter !== 'all' && examFilter !== 'global' && examFilter !== 'plan_specific'
+                  ? examFilter
+                  : undefined
+              )
+            }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -185,7 +299,7 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
       </div>
 
       {/* Quick KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs text-slate-500">Total Coupons</p>
           <p className="font-mono text-2xl font-bold text-slate-900 mt-1">{coupons.length}</p>
@@ -197,6 +311,10 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Exam-Specific</p>
+          <p className="font-mono text-2xl font-bold text-[#B45309] mt-1">{examScopedCount}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs text-slate-500">Total Redemptions</p>
           <p className="font-mono text-2xl font-bold text-[#1D4ED8] mt-1">{totalRedemptions}</p>
         </div>
@@ -206,12 +324,12 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
       {draft && (
         <form
           onSubmit={(e) => void handleSave(e)}
-          className="bg-white border border-[#1D4ED8]/40 rounded-xl p-6 space-y-4"
+          className="bg-white border border-[#1D4ED8]/40 rounded-xl p-5 sm:p-6 space-y-5 shadow-xs"
         >
           <div className="flex items-center justify-between pb-3 border-b border-slate-100">
             <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
               <Tag className="w-4 h-4 text-[#1D4ED8]" />
-              {draft.id ? `Edit Coupon (${draft.code})` : 'Create New Coupon Code'}
+              {draft.id ? `Edit Coupon (${draft.code})` : 'Create New Exam Coupon Code'}
             </h3>
             <button
               type="button"
@@ -232,7 +350,7 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
                 required
                 value={draft.code}
                 onChange={(e) => setDraft({ ...draft, code: e.target.value.toUpperCase() })}
-                placeholder="e.g. SBI25"
+                placeholder="e.g. UPSC25, BANK30, SSC20"
                 className="w-full px-3 py-2 text-sm font-mono uppercase bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
               />
             </div>
@@ -308,6 +426,192 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
             </div>
           </div>
 
+          {/* Exam / Pass Applicability Scope Selector */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <Layers className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                Applicable Exams &amp; Pass Plans
+              </span>
+              <span className="text-xs font-semibold text-[#1D4ED8]">
+                {getCouponScopeLabel(draftScopePayload, plans)}
+              </span>
+            </div>
+
+            {/* Scope Mode Switcher */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    id: 'all',
+                    label: 'All Exams & Passes',
+                    hint: 'Works on every pass plan',
+                  },
+                  {
+                    id: 'exams',
+                    label: 'Specific Exam(s)',
+                    hint: 'Restrict to Bank, UPSC, SSC, etc.',
+                  },
+                  {
+                    id: 'plans',
+                    label: 'Specific Pass Plan(s)',
+                    hint: 'Pick exact pass plans directly',
+                  },
+                ] as const
+              ).map((mode) => {
+                const selected = draft.scopeMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setDraft({ ...draft, scopeMode: mode.id })}
+                    className={`text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <p className="text-xs font-bold">{mode.label}</p>
+                    <p
+                      className={`text-[11px] mt-0.5 ${
+                        selected ? 'text-blue-100' : 'text-slate-500'
+                      }`}
+                    >
+                      {mode.hint}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Exam Category Selector */}
+            {draft.scopeMode === 'exams' && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold text-slate-600">
+                  Select one or more exams this coupon code applies to:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {ALL_EXAM_CATEGORIES.map((cat) => {
+                    const active = draft.allowedCategories.includes(cat);
+                    const sampleExams = examNamesByCategory.get(cat) ?? [];
+                    const planCount = activePlans.filter(
+                      (p) => Array.isArray(p.allowedCategories) && p.allowedCategories.includes(cat)
+                    ).length;
+
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          const next = active
+                            ? draft.allowedCategories.filter((c) => c !== cat)
+                            : [...draft.allowedCategories, cat];
+                          setDraft({ ...draft, allowedCategories: next });
+                        }}
+                        title={
+                          sampleExams.length > 0
+                            ? `Includes: ${sampleExams.slice(0, 5).join(', ')}`
+                            : undefined
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {active && <Check className="w-3.5 h-3.5 text-[#FACC15]" />}
+                        <span>{EXAM_CATEGORY_LABELS[cat]}</span>
+                        <span
+                          className={`text-[10px] font-mono ${
+                            active ? 'text-slate-300' : 'text-slate-400'
+                          }`}
+                        >
+                          ({planCount})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Specific Pass Plan Selector */}
+            {draft.scopeMode === 'plans' && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold text-slate-600">
+                  Select exact pass plans where this coupon can be redeemed:
+                </p>
+                {plans.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    No pass plans found yet. Create pass plans first in the Pass Plans tab.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {plans.map((plan) => {
+                      const selected = draft.applicablePlanIds.includes(plan.id);
+                      return (
+                        <button
+                          key={plan.id}
+                          type="button"
+                          onClick={() => {
+                            const next = selected
+                              ? draft.applicablePlanIds.filter((id) => id !== plan.id)
+                              : [...draft.applicablePlanIds, plan.id];
+                            setDraft({ ...draft, applicablePlanIds: next });
+                          }}
+                          className={`text-left px-3 py-2.5 rounded-lg border transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                            selected
+                              ? 'bg-blue-50 border-[#1D4ED8] text-slate-900'
+                              : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold truncate">{plan.name}</p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              ₹{plan.priceInr} · {plan.durationDays}d · {getPassPlanScopeLabel(plan)}
+                              {!plan.isActive ? ' (Paused)' : ''}
+                            </p>
+                          </div>
+                          {selected && <Check className="w-4 h-4 text-[#1D4ED8] shrink-0 mt-0.5" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Live Eligibility Preview */}
+            <div
+              className={`rounded-lg px-3 py-2 text-[11px] flex items-start gap-2 ${
+                matchingActivePlansForDraft.length > 0
+                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border border-amber-200 text-amber-900'
+              }`}
+            >
+              {matchingActivePlansForDraft.length > 0 ? (
+                <>
+                  <Ticket className="w-3.5 h-3.5 text-[#059669] shrink-0 mt-0.5" />
+                  <span>
+                    <strong>
+                      Valid on {matchingActivePlansForDraft.length} active{' '}
+                      {matchingActivePlansForDraft.length === 1 ? 'pass' : 'passes'}:
+                    </strong>{' '}
+                    {matchingActivePlansForDraft.map((p) => `${p.name} (₹${p.priceInr})`).join(', ')}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    No active pass plan currently matches this selection. Create or activate a pass
+                    for this exam in <strong>Pass Plans</strong> so learners can redeem this coupon.
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -317,7 +621,7 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
                 type="text"
                 value={draft.description}
                 onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                placeholder="e.g. Special exam season discount on all Unlimited Passes"
+                placeholder="e.g. Special discount for UPSC CSE & CAPF Prelims Pass"
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
               />
             </div>
@@ -335,7 +639,7 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
             <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
@@ -366,25 +670,89 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
         </form>
       )}
 
+      {/* Exam Filter Tabs */}
+      {coupons.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: 'All Coupons' },
+              { id: 'global', label: 'All Exams' },
+              ...ALL_EXAM_CATEGORIES.map((cat) => ({
+                id: cat,
+                label: EXAM_CATEGORY_LABELS[cat],
+              })),
+              { id: 'plan_specific', label: 'Specific Plans' },
+            ] as Array<{ id: CouponFilterKey; label: string }>
+          ).map((tab) => {
+            const tabId = tab.id;
+            const active = examFilter === tabId;
+            const count =
+              tabId === 'all'
+                ? coupons.length
+                : tabId === 'global'
+                ? coupons.filter(
+                    (c) =>
+                      (!Array.isArray(c.allowedCategories) || c.allowedCategories.length === 0) &&
+                      (!Array.isArray(c.applicablePlanIds) || c.applicablePlanIds.length === 0)
+                  ).length
+                : tabId === 'plan_specific'
+                ? coupons.filter(
+                    (c) => Array.isArray(c.applicablePlanIds) && c.applicablePlanIds.length > 0
+                  ).length
+                : coupons.filter(
+                    (c) =>
+                      Array.isArray(c.allowedCategories) && c.allowedCategories.includes(tabId)
+                  ).length;
+
+            if (tabId !== 'all' && tabId !== 'global' && count === 0 && !active) {
+              return null;
+            }
+
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setExamFilter(tab.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                {tab.label} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Coupons List */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {coupons.length === 0 ? (
+        {filteredCoupons.length === 0 ? (
           <div className="p-10 text-center space-y-2">
             <Percent className="w-8 h-8 text-slate-300 mx-auto" />
-            <p className="text-sm font-semibold text-slate-700">No coupon codes yet</p>
+            <p className="text-sm font-semibold text-slate-700">
+              {coupons.length === 0
+                ? 'No coupon codes yet'
+                : 'No coupon codes match this exam filter'}
+            </p>
             <p className="text-xs text-slate-500">
-              Click &ldquo;Create Coupon Code&rdquo; or &ldquo;Add Sample Coupons&rdquo; above to
-              launch checkout discounts.
+              Click &ldquo;Create Coupon Code&rdquo; above to launch discounts for any exam or pass
+              plan.
             </p>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {coupons.map((c) => {
+            {filteredCoupons.map((c) => {
               const badge =
                 c.discountType === 'percent'
                   ? `${c.discountValue}% OFF${c.maxDiscountInr > 0 ? ` (up to ₹${c.maxDiscountInr})` : ''}`
                   : `₹${c.discountValue} FLAT OFF`;
               const isExpired = Boolean(c.expiresAt && c.expiresAt.toMillis() < Date.now());
+              const isScoped =
+                (Array.isArray(c.allowedCategories) && c.allowedCategories.length > 0) ||
+                (Array.isArray(c.applicablePlanIds) && c.applicablePlanIds.length > 0);
+              const scopeLabel = getCouponScopeLabel(c, plans);
 
               return (
                 <div
@@ -393,12 +761,22 @@ export function AdminCouponsTab({ coupons, onNotify }: AdminCouponsTabProps) {
                     c.isActive && !isExpired ? 'bg-white' : 'bg-slate-50/70 opacity-75'
                   }`}
                 >
-                  <div className="space-y-1 min-w-0">
+                  <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-sm font-bold text-[#1D4ED8] bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-md">
                         {c.code}
                       </span>
                       <span className="text-xs font-bold text-slate-800">{badge}</span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                          isScoped
+                            ? 'text-[#B45309] bg-amber-50 border-amber-200'
+                            : 'text-[#059669] bg-emerald-50 border-emerald-200'
+                        }`}
+                      >
+                        <Layers className="w-3 h-3" />
+                        {scopeLabel}
+                      </span>
                       {isExpired && (
                         <span className="text-[11px] font-semibold text-[#DC2626]">Expired</span>
                       )}

@@ -26,8 +26,11 @@ import {
 import { OFFICIAL_EXAM_PATTERNS } from '../data/officialExamPatterns';
 import {
   ALL_ADMIN_PERMISSIONS,
+  ALL_EXAM_CATEGORIES,
   BOOTSTRAP_ADMIN_EMAIL,
   BOOTSTRAP_CO_OWNER_EMAIL,
+  getCouponScopeLabel,
+  isCouponApplicableToPlan,
   LIMITS,
   type AdminAccessContext,
   type AdminAuditLog,
@@ -341,6 +344,9 @@ function normalizeUserProfileDoc(
     uid: user.uid,
     email: data.email ?? (user.email || ''),
     displayName: data.displayName ?? safeName,
+    username: data.username ?? '',
+    usernameLower:
+      data.usernameLower ?? (data.username ? data.username.trim().toLowerCase() : ''),
     photoUrl: data.photoUrl ?? safePhoto,
     phone: data.phone ?? safePhone,
     authMethod: data.authMethod ?? detectedAuthMethod,
@@ -857,6 +863,9 @@ export function subscribeToUserProfile(
         uid,
         email: data.email ?? '',
         displayName: data.displayName ?? 'Learner',
+        username: data.username ?? '',
+        usernameLower:
+          data.usernameLower ?? (data.username ? data.username.trim().toLowerCase() : ''),
         photoUrl: data.photoUrl ?? '',
         phone: data.phone ?? '',
         authMethod: data.authMethod,
@@ -2837,7 +2846,8 @@ export function subscribeToCoupons(
 
 export function evaluateCouponForOrder(
   coupon: CouponCode,
-  orderAmountInr: number
+  orderAmountInr: number,
+  plan?: Pick<PassPlan, 'id' | 'name' | 'allowedCategories'>
 ): { valid: boolean; discountInr: number; reason?: string } {
   if (!coupon.isActive) {
     return { valid: false, discountInr: 0, reason: 'This coupon is currently paused.' };
@@ -2847,6 +2857,14 @@ export function evaluateCouponForOrder(
   }
   if (coupon.usageLimit > 0 && coupon.usedCount >= coupon.usageLimit) {
     return { valid: false, discountInr: 0, reason: 'This coupon has reached its maximum usage limit.' };
+  }
+  if (plan && !isCouponApplicableToPlan(coupon, plan)) {
+    const scopeText = getCouponScopeLabel(coupon);
+    return {
+      valid: false,
+      discountInr: 0,
+      reason: `Coupon ${coupon.code} is only valid for ${scopeText}.`,
+    };
   }
   if (orderAmountInr < coupon.minOrderInr) {
     return {
@@ -2883,6 +2901,8 @@ export async function upsertCoupon(params: {
   minOrderInr: number;
   usageLimit: number;
   usedCount?: number;
+  allowedCategories?: ExamCategory[];
+  applicablePlanIds?: string[];
   expiresAtIso?: string | null;
   isActive: boolean;
 }): Promise<string> {
@@ -2900,6 +2920,26 @@ export async function upsertCoupon(params: {
     params.discountType === 'percent'
       ? Math.max(1, Math.min(100, Math.floor(params.discountValue)))
       : Math.max(1, Math.min(100000, Math.floor(params.discountValue)));
+
+  const allowedCategories: ExamCategory[] = Array.isArray(params.allowedCategories)
+    ? Array.from(
+        new Set(
+          params.allowedCategories.filter((c): c is ExamCategory =>
+            ALL_EXAM_CATEGORIES.includes(c)
+          )
+        )
+      ).slice(0, 8)
+    : [];
+
+  const applicablePlanIds: string[] = Array.isArray(params.applicablePlanIds)
+    ? Array.from(
+        new Set(
+          params.applicablePlanIds
+            .map((id) => String(id || '').trim())
+            .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+        )
+      ).slice(0, 20)
+    : [];
 
   const expiresAt =
     params.expiresAtIso && params.expiresAtIso.trim()
@@ -2921,6 +2961,8 @@ export async function upsertCoupon(params: {
       usedCount: snap.exists()
         ? Math.floor((snap.data() as CouponCode).usedCount ?? 0)
         : Math.max(0, Math.floor(params.usedCount ?? 0)),
+      allowedCategories,
+      applicablePlanIds,
       expiresAt,
       isActive: Boolean(params.isActive),
       updatedAt: serverTimestamp(),
@@ -2937,14 +2979,14 @@ export async function upsertCoupon(params: {
         createdAt: serverTimestamp(),
       });
     }
+    const scopeSummary = getCouponScopeLabel({ allowedCategories, applicablePlanIds });
     void logAdminActivity({
       action: snap.exists() ? 'Updated coupon code' : 'Created coupon code',
       category: 'manage_coupons',
       targetLabel: normalizedCode,
-      details:
-        params.discountType === 'percent'
-          ? `${discountValue}% OFF`
-          : `₹${discountValue} OFF`,
+      details: `${
+        params.discountType === 'percent' ? `${discountValue}% OFF` : `₹${discountValue} OFF`
+      } · ${scopeSummary}`,
     });
     return couponId;
   } catch (error) {

@@ -47,7 +47,6 @@ interface ResultAnalysisDashboardProps {
   onStartNextTest?: (nextTest: MockTest) => void;
   onBackToExam: () => void;
   onOpenRevision: () => void;
-  onAskAiDoubt?: (prompt: string) => void;
   onOpenAiPlanner?: () => void;
   onLaunchWeakAreaDrill?: (drillTitle: string, questions: TestQuestion[]) => void;
   onSignInToSave: () => void;

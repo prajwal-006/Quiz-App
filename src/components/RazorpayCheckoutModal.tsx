@@ -11,7 +11,9 @@ import {
 import {
   doesPlanCoverCategory,
   EXAM_CATEGORY_LABELS,
+  getCouponScopeLabel,
   getPassPlanScopeLabel,
+  isCouponApplicableToPlan,
   type CouponCode,
   type ExamCategory,
   type LegalSectionId,
@@ -98,21 +100,21 @@ export function RazorpayCheckoutModal({
 
   const selectedPlan = activePlans.find((p) => p.id === selectedPlanId) ?? activePlans[0];
 
-  const availableActiveCoupons = useMemo(
-    () =>
-      coupons.filter(
-        (c) =>
-          c.isActive &&
-          (!c.expiresAt || c.expiresAt.toMillis() > Date.now()) &&
-          (c.usageLimit === 0 || c.usedCount < c.usageLimit)
-      ),
-    [coupons]
-  );
+  const availableActiveCoupons = useMemo(() => {
+    if (!selectedPlan) return [];
+    return coupons.filter(
+      (c) =>
+        c.isActive &&
+        (!c.expiresAt || c.expiresAt.toMillis() > Date.now()) &&
+        (c.usageLimit === 0 || c.usedCount < c.usageLimit) &&
+        isCouponApplicableToPlan(c, selectedPlan)
+    );
+  }, [coupons, selectedPlan]);
 
   // Re-evaluate applied coupon whenever plan changes
   const couponEval = useMemo(() => {
     if (!selectedPlan || !appliedCoupon) return { valid: false, discountInr: 0, reason: undefined };
-    return evaluateCouponForOrder(appliedCoupon, selectedPlan.priceInr);
+    return evaluateCouponForOrder(appliedCoupon, selectedPlan.priceInr, selectedPlan);
   }, [appliedCoupon, selectedPlan]);
 
   useEffect(() => {
@@ -147,7 +149,7 @@ export function RazorpayCheckoutModal({
       setCouponError(`Coupon "${clean}" not found.`);
       return;
     }
-    const check = evaluateCouponForOrder(found, selectedPlan.priceInr);
+    const check = evaluateCouponForOrder(found, selectedPlan.priceInr, selectedPlan);
     if (!check.valid) {
       setCouponError(check.reason || 'Coupon is not valid for this plan.');
       return;
@@ -395,23 +397,31 @@ export function RazorpayCheckoutModal({
               </p>
             )}
 
-            {/* 1-Tap Available Coupons from Admin */}
+            {/* 1-Tap Available Coupons from Admin for the Selected Exam Plan */}
             {availableActiveCoupons.length > 0 && !appliedCoupon && (
               <div className="pt-1 space-y-1.5">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Available Offers
+                  Available Offers for {selectedPlan.name}
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {availableActiveCoupons.slice(0, 4).map((c) => {
+                  {availableActiveCoupons.slice(0, 6).map((c) => {
                     const label =
                       c.discountType === 'percent'
                         ? `${c.discountValue}% OFF`
                         : `₹${c.discountValue} OFF`;
+                    const isExamSpecific =
+                      (Array.isArray(c.allowedCategories) && c.allowedCategories.length > 0) ||
+                      (Array.isArray(c.applicablePlanIds) && c.applicablePlanIds.length > 0);
                     return (
                       <button
                         key={c.id}
                         type="button"
                         onClick={() => applyCodeString(c.code)}
+                        title={
+                          isExamSpecific
+                            ? `Valid for ${getCouponScopeLabel(c, activePlans)}`
+                            : 'Valid for all exams'
+                        }
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] bg-white hover:bg-[#FEF9C3] border border-dashed border-amber-500 rounded-lg text-[#0F172A] cursor-pointer"
                       >
                         <span className="font-mono font-bold text-[#B45309]">{c.code}</span>

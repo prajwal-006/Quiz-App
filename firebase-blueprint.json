@@ -413,7 +413,7 @@
     },
     "CouponCode": {
       "title": "CouponCode",
-      "description": "Admin-managed checkout discount coupon with percent or flat INR discount.",
+      "description": "Admin-managed checkout discount coupon with percent or flat INR discount, optionally scoped to specific exams or pass plans.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -425,6 +425,8 @@
         "minOrderInr": { "type": "number" },
         "usageLimit": { "type": "number" },
         "usedCount": { "type": "number" },
+        "allowedCategories": { "type": "array", "description": "Optional exam categories this coupon applies to. Empty array means all exams." },
+        "applicablePlanIds": { "type": "array", "description": "Optional specific pass plan IDs this coupon applies to. Empty array means all matching plans." },
         "expiresAt": { "type": "string", "format": "date-time" },
         "isActive": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -659,6 +661,74 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "testId", "testTitle", "examLabel", "description", "scheduledStartIso", "durationMinutes", "reminderMinutes", "audience", "invitedCount", "googleCalendarEventId", "googleCalendarLink", "isActive", "createdByUid", "createdByEmail", "createdAt", "updatedAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Transactional unique @username reservation mapping lowercase handle to owner UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "PublicCompetitiveProfile": {
+      "title": "PublicCompetitiveProfile",
+      "description": "Publicly readable non-sensitive competitive profile keyed by lowercase username for Rival search, Elo rating, and head-to-head challenges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_]+$" },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "avatarInitials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "targetExam": { "type": "string", "maxLength": 80 },
+        "isPublic": { "type": "boolean" },
+        "allowChallenges": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "tier": { "type": "string", "enum": ["Bronze", "Silver", "Gold", "Platinum", "Scholar"] },
+        "stats": { "type": "object" },
+        "lastChallengeId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "usernameLower", "displayName", "avatarInitials", "targetExam", "isPublic", "allowChallenges", "rating", "tier", "stats", "updatedAt"]
+    },
+    "CompetitionChallenge": {
+      "title": "CompetitionChallenge",
+      "description": "1v1 Live Synced or Async 24-Hour competitive challenge (with optional group invite join) between rivals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "challengerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "challengerUsername": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "challengerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "opponentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "opponentUsername": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "opponentName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "participantUids": { "type": "array" },
+        "readyUids": { "type": "array" },
+        "allowInviteJoin": { "type": "boolean" },
+        "format": { "type": "string", "enum": ["blitz_1v1", "subject_clash", "full_mock_duel"] },
+        "questionCount": { "type": "number" },
+        "durationMinutes": { "type": "number" },
+        "subject": { "type": "string", "enum": ["Full GS", "Polity", "Economy", "History", "Geography", "Environment", "Sci-Tech", "CSAT"] },
+        "mode": { "type": "string", "enum": ["live_synced", "async_24h"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "in_progress", "completed", "declined", "expired"] },
+        "testId": { "type": "string", "maxLength": 128 },
+        "testTitle": { "type": "string", "maxLength": 160 },
+        "markingPositive": { "type": "number" },
+        "markingNegative": { "type": "number" },
+        "results": { "type": "object" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "ratingDelta": { "type": "number" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "inviteCode", "challengerUid", "challengerUsername", "challengerName", "opponentUid", "opponentUsername", "opponentName", "participantUids", "format", "questionCount", "durationMinutes", "subject", "mode", "status", "testId", "testTitle", "markingPositive", "markingNegative", "results", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -753,6 +823,18 @@
     "/scheduled_tests/{scheduleId}": {
       "schema": { "$ref": "#/entities/ScheduledTest" },
       "description": "Official admin-scheduled mock test dates & Google Calendar events; active schedules publicly readable, writable only by authorized admins."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Unique handle reservation index ensuring atomic uniqueness via Firestore transactions."
+    },
+    "/public_profiles/{usernameLower}": {
+      "schema": { "$ref": "#/entities/PublicCompetitiveProfile" },
+      "description": "Non-sensitive public competitive profiles readable by signed-in users for rival discovery, Elo ratings, and head-to-head duels."
+    },
+    "/challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/CompetitionChallenge" },
+      "description": "1v1 Live Synced and Async 24-Hour competitive challenges with participant-only updates and optional invite-link group join."
     }
   }
 }

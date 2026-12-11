@@ -2,11 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  Calendar,
   CheckCircle2,
   ChevronRight,
   FileText,
-  Flame,
   GitBranch,
   Landmark,
   Layers,
@@ -18,12 +16,10 @@ import {
   Target,
   Timer,
 } from 'lucide-react';
-import { formatCalendarDateTime } from '../lib/googleCalendarService';
 import { UPSC_BOARD_ID } from '../lib/upscTreeService';
 import { listActiveExamDrafts, type ExamSessionDraft } from '../lib/studyVault';
 import {
   hasActivePass,
-  hasPaidAccessToScheduledTest,
   type Exam,
   type MockTest,
   type PassPurchase,
@@ -106,24 +102,9 @@ export function UpscExplorerFlow({
     }
   };
 
-  const nextOfficialScheduledTest = useMemo(() => {
-    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
-    return (
-      scheduledTests.find((item) => {
-        const ms = new Date(item.scheduledStartIso).getTime();
-        if (!item.isActive || !Number.isFinite(ms) || ms < cutoff) return false;
-        return hasPaidAccessToScheduledTest(
-          item,
-          profile,
-          userPasses,
-          isAdmin,
-          nodes,
-          legacyTests,
-          legacyExams
-        );
-      }) || null
-    );
-  }, [scheduledTests, profile, userPasses, isAdmin, nodes, legacyTests, legacyExams]);
+  void legacyExams;
+  void scheduledTests;
+  void onOpenTestCalendar;
 
   const hasPass = useMemo(() => {
     if (isAdmin || hasActivePass(profile)) return true;
@@ -427,8 +408,6 @@ export function UpscExplorerFlow({
     []
   );
 
-  const streakDays = profile?.currentStreakDays ?? 0;
-
   const categoryIcon = (type?: string) => {
     if (type === 'full') return Target;
     if (type === 'pyp') return FileText;
@@ -633,8 +612,8 @@ export function UpscExplorerFlow({
 
   return (
     <section
-      className={`max-w-5xl mx-auto px-4 sm:px-6 ${
-        view === 'portal' ? 'pt-6 sm:pt-10 pb-12' : 'py-8 sm:py-12'
+      className={`max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 ${
+        view === 'portal' ? 'py-10 sm:py-14' : 'py-8 sm:py-10'
       }`}
     >
       {/* Dynamic Clickable Breadcrumb Trail */}
@@ -709,78 +688,70 @@ export function UpscExplorerFlow({
       ) : (
         <>
           {/* ============================================================== */}
-          {/* PAGE 1 — TOP THEME + EXPLORE EXAMS, DAILY QUIZ DIRECTLY BELOW  */}
+          {/* PAGE 1 — SIMPLE, UNIQUE & SYMMETRICAL CENTERPIECE              */}
           {/* ============================================================== */}
           {view === 'portal' && (
             <div
               key="screen-portal"
-              className="w-full max-w-5xl mx-auto space-y-6"
+              className="w-full max-w-4xl mx-auto min-h-[calc(100vh-16rem)] flex flex-col items-center justify-center gap-6"
             >
-              {/* 1. UP TOP: SIGNATURE THEME + EXPLORE EXAMS CENTERPIECE */}
-              <div className="relative rounded-[2rem] bg-[#0F172A] text-white border border-slate-800 overflow-hidden shadow-xl">
-                {/* Architectural Hairline Golden Accent & Meridian Compass Emblem */}
+              <div className="relative w-full rounded-[2rem] bg-[#0F172A] text-white border border-slate-800/90 overflow-hidden shadow-xl">
+                {/* Symmetrical Top & Bottom Hairline Gold Accents */}
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-transparent via-[#FACC15] to-transparent"
+                  className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-[#FACC15] to-transparent"
                 />
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute -top-24 -right-24 h-80 w-80 rounded-full bg-[#FACC15]/12 blur-3xl"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-gradient-to-r from-transparent via-[#FACC15]/50 to-transparent"
                 />
-                <svg
+                <div
                   aria-hidden="true"
-                  viewBox="0 0 260 260"
-                  className="pointer-events-none hidden md:block absolute right-6 top-1/2 -translate-y-1/2 w-56 h-56 opacity-[0.16]"
-                >
-                  <circle cx="130" cy="130" r="110" fill="none" stroke="#FACC15" strokeWidth="1" />
-                  <circle
-                    cx="130"
-                    cy="130"
-                    r="82"
-                    fill="none"
-                    stroke="#FACC15"
-                    strokeWidth="0.75"
-                    strokeDasharray="3 5"
-                  />
-                  <circle cx="130" cy="130" r="46" fill="none" stroke="#FACC15" strokeWidth="0.8" />
-                  <line x1="130" y1="8" x2="130" y2="252" stroke="#FACC15" strokeWidth="0.75" />
-                  <line x1="8" y1="130" x2="252" y2="130" stroke="#FACC15" strokeWidth="0.75" />
-                  <polygon
-                    points="130,36 141,119 224,130 141,141 130,224 119,141 36,130 119,119"
-                    fill="none"
-                    stroke="#FACC15"
-                    strokeWidth="1.2"
-                  />
-                  <circle cx="130" cy="130" r="6" fill="#FACC15" />
-                </svg>
+                  className="pointer-events-none absolute left-1/2 -top-28 -translate-x-1/2 h-64 w-96 rounded-full bg-[#FACC15]/10 blur-3xl"
+                />
 
-                <div className="relative p-7 sm:p-10 md:p-12 space-y-8">
-                  {/* Quiet Top Motto Line — Coaching Identity + Today's Date + Quick Edit (Owners/Permitted Admins) */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-slate-300">
-                      <span className="text-[#FACC15] font-semibold">
-                        {siteSettings?.heroKicker?.trim() ||
-                          'Guided Coaching for All Competitive Exams'}
-                      </span>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
-                      <span className="font-mono tabular-nums text-slate-400">{todayFormatted}</span>
-                    </div>
+                {onEditHomeSettings && (
+                  <button
+                    type="button"
+                    onClick={onEditHomeSettings}
+                    className="absolute top-5 right-5 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-slate-200 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3 text-[#FACC15]" />
+                    Edit Text
+                  </button>
+                )}
 
-                    {onEditHomeSettings && (
-                      <button
-                        type="button"
-                        onClick={onEditHomeSettings}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-slate-200 hover:text-white transition-colors cursor-pointer"
-                      >
-                        <Pencil className="w-3 h-3 text-[#FACC15]" />
-                        Edit Page Text
-                      </button>
-                    )}
+                <div className="relative px-6 sm:px-12 py-12 sm:py-16 text-center flex flex-col items-center space-y-7">
+                  {/* Unique Centered Meridian Compass Emblem */}
+                  <div
+                    aria-hidden="true"
+                    className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-[#FACC15]/30 flex items-center justify-center"
+                  >
+                    <svg viewBox="0 0 64 64" className="w-8 h-8">
+                      <circle cx="32" cy="32" r="24" fill="none" stroke="#FACC15" strokeWidth="1.2" opacity="0.55" />
+                      <circle cx="32" cy="32" r="14" fill="none" stroke="#FACC15" strokeWidth="1" strokeDasharray="2 3" opacity="0.7" />
+                      <polygon
+                        points="32,8 36,28 56,32 36,36 32,56 28,36 8,32 28,28"
+                        fill="none"
+                        stroke="#FACC15"
+                        strokeWidth="1.4"
+                      />
+                      <circle cx="32" cy="32" r="3" fill="#FACC15" />
+                    </svg>
                   </div>
 
-                  {/* Crisp Focal Theme Headline (Live-Editable from Admin -> Site Look & Features) */}
+                  {/* Quiet Centered Metadata Line */}
+                  <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-300">
+                    <span className="text-[#FACC15] font-semibold">
+                      {siteSettings?.heroKicker?.trim() || 'Precision Mock Tests'}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-400">{todayFormatted}</span>
+                  </div>
+
+                  {/* Balanced Centered Display Headline */}
                   {(() => {
                     const rawHeadline =
                       siteSettings?.heroHeadline?.trim() ||
@@ -790,8 +761,8 @@ export function UpscExplorerFlow({
                     const primaryPart = hasSplit ? rawHeadline.slice(0, dotIdx + 1) : rawHeadline;
                     const accentPart = hasSplit ? rawHeadline.slice(dotIdx + 2) : '';
                     return (
-                      <div className="max-w-2xl space-y-3">
-                        <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08] text-balance">
+                      <div className="max-w-2xl mx-auto space-y-3.5">
+                        <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.1] text-balance">
                           {primaryPart}
                           {accentPart ? (
                             <>
@@ -800,247 +771,99 @@ export function UpscExplorerFlow({
                             </>
                           ) : null}
                         </h1>
-                        <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
+                        <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-lg mx-auto">
                           {siteSettings?.heroSubtitle?.trim() ||
-                            'Structured coaching, disciplined practice, and clear exam paths — built to take you from foundation to selection.'}
+                            'Focused exam series, realistic test hall modes, and instant analytics in one calm workspace.'}
                         </p>
                       </div>
                     );
                   })()}
 
-                  {/* Primary Explore Exams Action Strip */}
-                  <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-4">
+                  {/* Symmetrical Primary & Optional Secondary Action Pair */}
+                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3.5 w-full sm:w-auto">
                     <button
                       type="button"
                       onClick={goToExams}
-                      className="group inline-flex items-center justify-between sm:justify-start gap-4 px-6 py-4 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] hover:-translate-y-0.5 active:scale-[0.99] text-[#0F172A] font-extrabold text-base sm:text-lg shadow-lg shadow-[#FACC15]/20 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F172A]"
+                      className="group w-full sm:w-auto min-w-[205px] inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] hover:-translate-y-0.5 active:scale-[0.99] text-[#0F172A] font-extrabold text-sm sm:text-base shadow-lg shadow-[#FACC15]/15 transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F172A]"
                     >
-                      <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                        <Landmark className="w-5 h-5 shrink-0" />
-                        <span>{siteSettings?.heroCtaLabel?.trim() || 'Explore Exams'}</span>
-                      </span>
-                      <ArrowRight className="w-5 h-5 shrink-0 transition-transform duration-150 group-hover:translate-x-1" />
+                      <Landmark className="w-4 h-4 shrink-0" />
+                      <span>{siteSettings?.heroCtaLabel?.trim() || 'Explore Exams'}</span>
+                      <ArrowRight className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
                     </button>
 
-                    <span className="text-xs text-slate-400">
-                      {siteSettings?.heroCtaNote?.trim() ||
-                        'Step inside to browse exams, sections, and tests'}
-                    </span>
+                    {dailyQuizEnabled && onStartDailyQuiz && (
+                      <button
+                        type="button"
+                        onClick={onStartDailyQuiz}
+                        className="w-full sm:w-auto min-w-[205px] inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white font-bold text-sm sm:text-base transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {todaySprintCompleted ? (
+                          <>
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <span>Daily Quiz Done</span>
+                          </>
+                        ) : (
+                          <>
+                            <Timer className="w-4 h-4 text-[#FACC15] shrink-0" />
+                            <span>{resolvedDailyQuizMeta.statsLabel.split('·')[0].trim()} Daily Quiz</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Symmetrical 3-Column Hairline Pillar Strip */}
+                  <div className="w-full max-w-xl pt-7 mt-2 border-t border-white/10 grid grid-cols-3 divide-x divide-white/10">
+                    <div className="px-2 sm:px-4 space-y-0.5">
+                      <p className="font-mono text-sm sm:text-base font-bold text-white tabular-nums">
+                        {topExamNodes.length > 0 ? `${topExamNodes.length}` : 'All'}
+                      </p>
+                      <p className="text-[11px] sm:text-xs text-slate-400">
+                        {topExamNodes.length === 1 ? 'Exam Track' : 'Exam Tracks'}
+                      </p>
+                    </div>
+                    <div className="px-2 sm:px-4 space-y-0.5">
+                      <p className="font-mono text-sm sm:text-base font-bold text-white">
+                        CBT &amp; OMR
+                      </p>
+                      <p className="text-[11px] sm:text-xs text-slate-400">Test Modes</p>
+                    </div>
+                    <div className="px-2 sm:px-4 space-y-0.5">
+                      <p className="font-mono text-sm sm:text-base font-bold text-[#FACC15]">
+                        Instant
+                      </p>
+                      <p className="text-[11px] sm:text-xs text-slate-400">Score Analysis</p>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              {/* 2. DIRECTLY BELOW: ADMIN-CONTROLLABLE DAILY QUIZ */}
-              {dailyQuizEnabled && onStartDailyQuiz && (
-                <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#EAB308] dark:hover:border-[#FACC15]/70 px-6 py-5 sm:px-7 sm:py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5 transition-colors">
-                  <div className="flex items-start gap-4 min-w-0">
-                    <div className="w-12 h-12 rounded-2xl bg-[#FEF9C3] dark:bg-amber-500/15 border border-[#FDE047] dark:border-[#FACC15]/30 text-[#0F172A] dark:text-[#FACC15] flex items-center justify-center shrink-0">
-                      <Timer className="w-5 h-5" />
-                    </div>
-
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                        <span className="font-sans font-bold text-amber-700 dark:text-[#FACC15]">
-                          Daily Quiz
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{resolvedDailyQuizMeta.statsLabel}</span>
-                        {streakDays > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 font-sans font-bold text-orange-600 dark:text-orange-400">
-                              <Flame className="w-3.5 h-3.5" />
-                              {streakDays}d streak
-                            </span>
-                          </>
-                        )}
-                      </div>
-
-                      <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0F172A] dark:text-white leading-snug">
-                        {resolvedDailyQuizMeta.title}
-                      </h2>
-
-                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                        {resolvedDailyQuizMeta.subtitle}
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={onStartDailyQuiz}
-                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-sm font-extrabold transition-all duration-150 hover:scale-[1.02] active:scale-[0.98] cursor-pointer whitespace-nowrap shrink-0 ${
-                      todaySprintCompleted
-                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100'
-                        : 'bg-[#0F172A] dark:bg-[#FACC15] hover:bg-slate-800 dark:hover:bg-[#EAB308] text-[#FACC15] dark:text-[#0F172A]'
-                    }`}
-                  >
-                    {todaySprintCompleted ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>Done Today · Retake</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Take Daily Quiz</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
-
-              {/* 2B. NEXT OFFICIAL SCHEDULED TEST (READ-ONLY) */}
-              {siteSettings?.calendarEnabled !== false && nextOfficialScheduledTest && (
-                <div className="rounded-2xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-amber-700 dark:text-[#FACC15] font-bold">
-                      <span className="inline-flex items-center gap-1 font-sans">
-                        <Calendar className="w-3.5 h-3.5" />
-                        Upcoming Test Date
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatCalendarDateTime(nextOfficialScheduledTest.scheduledStartIso)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{nextOfficialScheduledTest.durationMinutes} mins</span>
-                    </div>
-                    <p className="text-sm sm:text-base font-extrabold text-[#0F172A] dark:text-white truncate">
-                      {nextOfficialScheduledTest.testTitle}
-                    </p>
-                    {nextOfficialScheduledTest.description && (
-                      <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                        {nextOfficialScheduledTest.description}
-                      </p>
-                    )}
-                  </div>
-
-                  {onOpenTestCalendar && (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={onOpenTestCalendar}
-                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#0F172A] text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                      >
-                        <Calendar className="w-3.5 h-3.5" />
-                        View Calendar
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 3. ACTIVE PAUSED TEST RESUME STRIP (only appears if learner paused a test mid-way) */}
+              {/* Single Slim Paused-Test Resume Strip (only shown if a test is actively paused) */}
               {topResumableEntry && (
-                <div className="rounded-2xl bg-[#FEFCE8] dark:bg-amber-950/25 border border-[#FACC15]/70 dark:border-[#FACC15]/40 px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-amber-800 dark:text-[#FACC15] font-bold">
-                      <span className="inline-flex items-center gap-1">
-                        <Timer className="w-3.5 h-3.5" />
-                        Resume Test
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {Object.keys(topResumableEntry.draft.answers || {}).length}/
+                <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Timer className="w-4 h-4 text-[#CA8A04] dark:text-[#FACC15] shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Paused Test · {Object.keys(topResumableEntry.draft.answers || {}).length}/
                         {topResumableEntry.draft.totalQuestions ||
                           topResumableEntry.node.questions?.length ||
                           0}{' '}
-                        Answered
-                      </span>
-                      {topResumableEntry.draft.mode === 'timed' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {Math.max(1, Math.ceil((topResumableEntry.draft.secondsLeft || 0) / 60))}m
-                            left
-                          </span>
-                        </>
-                      )}
+                        answered
+                      </p>
+                      <p className="text-sm font-bold text-[#0F172A] dark:text-white truncate">
+                        {topResumableEntry.node.title}
+                      </p>
                     </div>
-                    <p className="text-sm sm:text-base font-extrabold text-[#0F172A] dark:text-white truncate">
-                      {topResumableEntry.node.title}
-                    </p>
                   </div>
-
                   <button
                     type="button"
                     onClick={() => onStartUpscTest(topResumableEntry.node)}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-[#FACC15] dark:bg-[#FACC15] dark:hover:bg-[#EAB308] dark:text-[#0F172A] font-extrabold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#0F172A] font-bold text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>Resume Now</span>
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Resume</span>
                   </button>
-                </div>
-              )}
-
-              {/* 4. EXAM TRACKS DIRECTLY ON PAGE 1 SO ALL EXAMS ARE IMMEDIATELY VISIBLE */}
-              {topExamNodes.length > 0 && (
-                <div className="pt-2 space-y-4">
-                  <div className="flex items-end justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[#0F172A] dark:text-white">
-                        Available Exam Tracks
-                      </h2>
-                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                        Jump straight into any exam series or browse all sub-exams and practice papers.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={goToExams}
-                      className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-amber-700 dark:text-[#FACC15] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <span>View All ({topExamNodes.length})</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {topExamNodes.map((exam, idx) => {
-                      const testCount = countDescendantTests(exam.id);
-                      const trackCount = countDirectTracks(exam.id);
-                      const indexLabel = String(idx + 1).padStart(2, '0');
-                      return (
-                        <button
-                          key={exam.id}
-                          type="button"
-                          onClick={() => enterNode(exam.id)}
-                          className="group text-left rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-[#0F172A] dark:hover:border-[#FACC15] bg-white dark:bg-slate-900 p-5 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99] hover:shadow-md flex flex-col justify-between gap-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]"
-                        >
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="w-10 h-10 rounded-xl bg-[#0F172A] dark:bg-[#FACC15] text-[#FACC15] dark:text-[#0F172A] flex items-center justify-center shrink-0">
-                                <Landmark className="w-5 h-5" />
-                              </div>
-                              <span className="text-xs font-mono tabular-nums font-semibold text-slate-400">
-                                {indexLabel}
-                              </span>
-                            </div>
-                            <div className="space-y-1">
-                              <h3 className="font-display text-base sm:text-lg font-extrabold text-[#0F172A] dark:text-white group-hover:text-amber-700 dark:group-hover:text-[#FACC15] transition-colors">
-                                {exam.title}
-                              </h3>
-                              {exam.description && (
-                                <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                                  {exam.description}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                              {trackCount} {trackCount === 1 ? 'track' : 'tracks'} · {testCount}{' '}
-                              {testCount === 1 ? 'test' : 'tests'}
-                            </span>
-                            <span className="inline-flex items-center gap-1 font-bold text-[#0F172A] dark:text-[#FACC15]">
-                              Open
-                              <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
                 </div>
               )}
             </div>

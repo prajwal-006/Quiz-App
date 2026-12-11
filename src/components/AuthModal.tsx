@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { signInWithPopup, type User } from 'firebase/auth';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
   ArrowRight,
+  AtSign,
   Check,
   CheckCircle2,
   Copy,
@@ -16,6 +17,7 @@ import {
   Lock,
   Mail,
   RefreshCw,
+  Sparkles,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -41,6 +43,17 @@ import {
   completeStudentRegistration,
   ensureUserProfile,
 } from '../lib/platformService';
+import {
+  checkUsernameAvailability,
+  claimOrChangeUsername,
+  COMPETITIVE_TARGET_EXAMS,
+  ensureFounderScorevaultUsername,
+  FOUNDER_USERNAME,
+  generateUsernameSuggestions,
+  isFounderEmail,
+  normalizeUsernameInput,
+  validateUsername,
+} from '../lib/rivalsService';
 import type { SiteSettings, UserProfile } from '../types/platform';
 
 export const INDIAN_STATES = [
@@ -90,7 +103,9 @@ interface AuthModalProps {
 }
 
 type AuthTab = 'login' | 'register';
-type Step = 'entry' | 'verify_email';
+type Step = 'entry' | 'verify_email' | 'pick_username';
+
+const PENDING_USERNAME_STORAGE_KEY = 'sv_pending_reg_username';
 
 const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -124,11 +139,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [step, setStep] = useState<Step>('entry');
 
   const [fullName, setFullName] = useState('');
+  const [usernameInput, setUsernameInput] = useState('');
+  const [usernameSeed, setUsernameSeed] = useState(1);
+  const [usernameTargetExam, setUsernameTargetExam] = useState<string>(
+    COMPETITIVE_TARGET_EXAMS[0]
+  );
+  const [checkingUsername, setCheckingUsername] = useState(false);
+  const [usernameAvailability, setUsernameAvailability] = useState<{
+    checkedFor: string;
+    available: boolean;
+    reason?: string;
+  } | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const [signedInUser, setSignedInUser] = useState<User | null>(null);
+  const [signedInProfile, setSignedInProfile] = useState<UserProfile | null>(null);
   const [pendingName, setPendingName] = useState('');
 
   const [busy, setBusy] = useState(false);
@@ -136,6 +163,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [infoBanner, setInfoBanner] = useState<string | null>(null);
   const [providerHint, setProviderHint] = useState<'email' | 'domain' | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const suggestionSourceName = useMemo(() => {
+    if (step === 'pick_username') {
+      return signedInProfile?.displayName || signedInUser?.displayName || fullName || 'aspirant';
+    }
+    return fullName.trim() || emailInput.split('@')[0] || 'aspirant';
+  }, [step, signedInProfile?.displayName, signedInUser?.displayName, fullName, emailInput]);
+
+  const usernameSuggestions = useMemo(
+    () => generateUsernameSuggestions(suggestionSourceName, usernameSeed),
+    [suggestionSourceName, usernameSeed]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -146,8 +185,66 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setProviderHint(null);
     setCopiedDomain(false);
     setSignedInUser(null);
+    setSignedInProfile(null);
     setPendingName('');
+    setUsernameInput('');
+    setUsernameAvailability(null);
   }, [open, initialMode]);
+
+  // Debounced live availability check whenever user edits @username in Register or Pick Username step
+  useEffect(() => {
+    if (!open) return;
+    const isUsernameActive =
+      (step === 'entry' && tab === 'register') || step === 'pick_username';
+    if (!isUsernameActive) return;
+
+    const normalized = normalizeUsernameInput(usernameInput);
+    if (!normalized) {
+      setUsernameAvailability(null);
+      setCheckingUsername(false);
+      return;
+    }
+
+    const local = validateUsername(normalized);
+    if (!local.valid) {
+      setUsernameAvailability({
+        checkedFor: normalized,
+        available: false,
+        reason: local.error,
+      });
+      setCheckingUsername(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingUsername(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await checkUsernameAvailability(normalized);
+        if (!cancelled) {
+          setUsernameAvailability({
+            checkedFor: res.normalized,
+            available: res.available,
+            reason: res.reason,
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setUsernameAvailability({
+            checkedFor: normalized,
+            available: true,
+          });
+        }
+      } finally {
+        if (!cancelled) setCheckingUsername(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, step, tab, usernameInput]);
 
   if (!open) return null;
 
@@ -240,7 +337,50 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           // Non-fatal; student can edit optional fields later in Profile
         }
       }
-      onAuthComplete(cred.user, profile, `Signed in as ${profile.displayName}.`);
+      if (isFounderEmail(cred.user.email)) {
+        if (profile.usernameLower !== FOUNDER_USERNAME) {
+          try {
+            const founderPub = await ensureFounderScorevaultUsername({
+              uid: cred.user.uid,
+              email: cred.user.email,
+              displayName: profile.displayName || cred.user.displayName || 'ScoreVault',
+              oldUsernameLower: profile.usernameLower,
+            });
+            if (founderPub) {
+              profile = {
+                ...profile,
+                username: founderPub.username,
+                usernameLower: founderPub.usernameLower,
+              };
+            }
+          } catch {
+            // Will auto-retry via App effect
+          }
+        }
+        onAuthComplete(
+          cred.user,
+          { ...profile, username: FOUNDER_USERNAME, usernameLower: FOUNDER_USERNAME },
+          `Signed in as ${profile.displayName} (@${FOUNDER_USERNAME}).`
+        );
+        return;
+      }
+      const existingHandle = profile.usernameLower || profile.username || '';
+      if (!existingHandle) {
+        const initialSuggestions = generateUsernameSuggestions(
+          profile.displayName || cred.user.displayName || 'aspirant',
+          cred.user.uid.charCodeAt(0) || 3
+        );
+        setSignedInUser(cred.user);
+        setSignedInProfile(profile);
+        setUsernameInput(initialSuggestions[0] || '');
+        setStep('pick_username');
+        return;
+      }
+      onAuthComplete(
+        cred.user,
+        profile,
+        `Signed in as ${profile.displayName} (@${existingHandle}).`
+      );
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-blocked') {
@@ -291,6 +431,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setError('Full Name must contain letters only (no numbers).');
         return;
       }
+      const handleCheck = validateUsername(usernameInput);
+      if (!handleCheck.valid) {
+        setError(handleCheck.error || 'Choose a valid unique @username.');
+        return;
+      }
+      if (
+        usernameAvailability?.checkedFor === handleCheck.normalized &&
+        !usernameAvailability.available
+      ) {
+        setError(usernameAvailability.reason || `@${handleCheck.normalized} is already taken.`);
+        return;
+      }
     }
 
     setBusy(true);
@@ -298,9 +450,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       await authPersistenceReady;
       if (tab === 'register') {
         const cleanName = sanitizeNameInput(fullName).trim();
+        const chosenHandle = normalizeUsernameInput(usernameInput);
+        // Double-check live availability right before creating auth account
+        try {
+          const liveCheck = await checkUsernameAvailability(chosenHandle);
+          if (!liveCheck.available) {
+            setError(liveCheck.reason || `@${chosenHandle} is already taken. Pick another handle.`);
+            setBusy(false);
+            return;
+          }
+        } catch {
+          // Proceed and re-verify transactionally after email verification
+        }
+
         const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, passwordInput);
         try {
           await updateProfile(cred.user, { displayName: cleanName });
+        } catch {
+          // Non-fatal
+        }
+        try {
+          sessionStorage.setItem(
+            PENDING_USERNAME_STORAGE_KEY,
+            JSON.stringify({ email: trimmedEmail, username: chosenHandle, targetExam: usernameTargetExam })
+          );
         } catch {
           // Non-fatal
         }
@@ -400,6 +573,116 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       } catch {
         // Non-fatal
       }
+
+      if (isFounderEmail(activeUser.email)) {
+        try {
+          await ensureFounderScorevaultUsername({
+            uid: activeUser.uid,
+            email: activeUser.email,
+            displayName: finalName,
+            oldUsernameLower: profile.usernameLower,
+          });
+        } catch {
+          // Will auto-retry via App effect
+        }
+        onAuthComplete(
+          activeUser,
+          {
+            ...profile,
+            displayName: finalName,
+            username: FOUNDER_USERNAME,
+            usernameLower: FOUNDER_USERNAME,
+            registrationCompleted: true,
+            targetExam: 'upsc_psc',
+          },
+          `Welcome to ${siteTitle}, @${FOUNDER_USERNAME}!`
+        );
+        return;
+      }
+
+      // Claim the @username selected during registration
+      let chosenHandle = normalizeUsernameInput(usernameInput);
+      let chosenTargetExam = usernameTargetExam;
+      if (!chosenHandle) {
+        try {
+          const stored = sessionStorage.getItem(PENDING_USERNAME_STORAGE_KEY);
+          if (stored) {
+            const parsed = JSON.parse(stored) as {
+              email?: string;
+              username?: string;
+              targetExam?: string;
+            };
+            if (!parsed.email || parsed.email === (activeUser.email || '').toLowerCase()) {
+              chosenHandle = normalizeUsernameInput(parsed.username || '');
+              if (parsed.targetExam) chosenTargetExam = parsed.targetExam;
+            }
+          }
+        } catch {
+          // Ignore storage error
+        }
+      }
+
+      if (chosenHandle && validateUsername(chosenHandle).valid) {
+        try {
+          const claimed = await claimOrChangeUsername({
+            uid: activeUser.uid,
+            newUsername: chosenHandle,
+            displayName: finalName,
+            targetExam: chosenTargetExam,
+            isPublic: true,
+            allowChallenges: true,
+          });
+          try {
+            sessionStorage.removeItem(PENDING_USERNAME_STORAGE_KEY);
+          } catch {
+            // Ignore
+          }
+          onAuthComplete(
+            activeUser,
+            {
+              ...profile,
+              displayName: finalName,
+              username: claimed.username,
+              usernameLower: claimed.usernameLower,
+              registrationCompleted: true,
+              targetExam: 'upsc_psc',
+            },
+            `Welcome to ${siteTitle}, @${claimed.usernameLower}!`
+          );
+          return;
+        } catch (claimErr) {
+          // Handle might have been taken while verifying email — route right into pick_username
+          setSignedInUser(activeUser);
+          setSignedInProfile({
+            ...profile,
+            displayName: finalName,
+            registrationCompleted: true,
+            targetExam: 'upsc_psc',
+          });
+          setError(
+            claimErr instanceof Error
+              ? claimErr.message
+              : `@${chosenHandle} is unavailable. Please pick another handle below.`
+          );
+          setStep('pick_username');
+          return;
+        }
+      }
+
+      if (!profile.usernameLower) {
+        const autoSugs = generateUsernameSuggestions(finalName, activeUser.uid.charCodeAt(0) || 5);
+        setSignedInUser(activeUser);
+        setSignedInProfile({
+          ...profile,
+          displayName: finalName,
+          registrationCompleted: true,
+          targetExam: 'upsc_psc',
+        });
+        setUsernameInput(autoSugs[0] || '');
+        setStep('pick_username');
+        return;
+      }
+
       onAuthComplete(
         activeUser,
         { ...profile, displayName: finalName, registrationCompleted: true, targetExam: 'upsc_psc' },
@@ -407,6 +690,46 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not verify status yet.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFinishGoogleUsernameStep = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const activeUser = signedInUser || auth.currentUser;
+    if (!activeUser || !signedInProfile) return;
+
+    const validation = validateUsername(usernameInput);
+    if (!validation.valid) {
+      setError(validation.error || 'Choose a valid unique @username.');
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    try {
+      const claimed = await claimOrChangeUsername({
+        uid: activeUser.uid,
+        newUsername: validation.normalized,
+        displayName: signedInProfile.displayName || activeUser.displayName || 'Aspirant',
+        targetExam: usernameTargetExam,
+        isPublic: true,
+        allowChallenges: true,
+      });
+      onAuthComplete(
+        activeUser,
+        {
+          ...signedInProfile,
+          username: claimed.username,
+          usernameLower: claimed.usernameLower,
+        },
+        `Welcome to ${siteTitle}, @${claimed.usernameLower}!`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to register this @username. Try another.'
+      );
     } finally {
       setBusy(false);
     }
@@ -452,6 +775,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <h2 className="text-base font-extrabold tracking-tight truncate">
                   {step === 'verify_email'
                     ? 'Verify Your Email'
+                    : step === 'pick_username'
+                    ? 'Choose Your @username'
                     : tab === 'register'
                     ? `Join ${siteTitle}`
                     : `Sign In to ${siteTitle}`}
@@ -459,6 +784,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <p className="text-[11px] text-slate-300 truncate">
                   {step === 'verify_email'
                     ? signedInUser?.email || emailInput.trim()
+                    : step === 'pick_username'
+                    ? 'Visible to you & other aspirants for duels & search'
                     : 'Competitive Exam Practice Platform'}
                 </p>
               </div>
@@ -588,25 +915,116 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 {/* Essential-Only Email & Password Form */}
                 <form onSubmit={(e) => void handleEmailPasswordSubmit(e)} className="space-y-3">
                   {tab === 'register' && (
-                    <div>
-                      <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200 mb-1">
-                        Full Name
-                      </label>
-                      <div className="relative">
-                        <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          required
-                          pattern="[^\d]{2,80}"
-                          title={NAME_RULE_HINT}
-                          value={fullName}
-                          onKeyDown={blockDigitsKeyDown}
-                          onChange={(e) => setFullName(sanitizeNameInput(e.target.value))}
-                          placeholder="Letters only (no numbers)"
-                          className="w-full min-h-[44px] pl-9 pr-3 py-2.5 text-base sm:text-sm bg-white dark:bg-slate-950 text-[#0F172A] dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#0F172A] dark:focus:border-[#FACC15]"
-                        />
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200 mb-1">
+                          Full Name
+                        </label>
+                        <div className="relative">
+                          <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            required
+                            pattern="[^\d]{2,80}"
+                            title={NAME_RULE_HINT}
+                            value={fullName}
+                            onKeyDown={blockDigitsKeyDown}
+                            onChange={(e) => setFullName(sanitizeNameInput(e.target.value))}
+                            placeholder="Letters only (no numbers)"
+                            className="w-full min-h-[44px] pl-9 pr-3 py-2.5 text-base sm:text-sm bg-white dark:bg-slate-950 text-[#0F172A] dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#0F172A] dark:focus:border-[#FACC15]"
+                          />
+                        </div>
                       </div>
-                    </div>
+
+                      {/* Unique @username picker with live suggestions */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200">
+                            Unique @username
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setUsernameSeed((s) => s + 1)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#CA8A04] dark:text-[#FACC15] hover:underline cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            Refresh ideas
+                          </button>
+                        </div>
+                        <div className="relative flex items-center">
+                          <AtSign className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+                          <input
+                            type="text"
+                            required
+                            autoComplete="username"
+                            maxLength={20}
+                            value={usernameInput}
+                            onChange={(e) => {
+                              setUsernameInput(normalizeUsernameInput(e.target.value));
+                              setError(null);
+                            }}
+                            placeholder="e.g. rahul_ias"
+                            className="w-full min-h-[44px] pl-9 pr-9 py-2.5 font-mono font-semibold text-base sm:text-sm bg-white dark:bg-slate-950 text-[#0F172A] dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#0F172A] dark:focus:border-[#FACC15]"
+                          />
+                          <div className="absolute right-3 flex items-center">
+                            {checkingUsername ? (
+                              <Loader2 className="w-4 h-4 text-slate-400 animate-spin" />
+                            ) : usernameAvailability?.checkedFor ===
+                                normalizeUsernameInput(usernameInput) &&
+                              normalizeUsernameInput(usernameInput) ? (
+                              usernameAvailability.available ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                              ) : (
+                                <AlertCircle className="w-4 h-4 text-rose-500" />
+                              )
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="min-h-[16px] text-[11px]">
+                          {checkingUsername ? (
+                            <span className="text-slate-500">Checking handle...</span>
+                          ) : usernameAvailability?.checkedFor ===
+                              normalizeUsernameInput(usernameInput) &&
+                            normalizeUsernameInput(usernameInput) ? (
+                            usernameAvailability.available ? (
+                              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                @{usernameAvailability.checkedFor} is available
+                              </span>
+                            ) : (
+                              <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                                {usernameAvailability.reason}
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-slate-500 dark:text-slate-400">
+                              3–20 lowercase letters, numbers, or underscores · permanent once registered
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {usernameSuggestions.map((handle) => {
+                            const selected = normalizeUsernameInput(usernameInput) === handle;
+                            return (
+                              <button
+                                key={handle}
+                                type="button"
+                                onClick={() => {
+                                  setUsernameInput(handle);
+                                  setError(null);
+                                }}
+                                className={`px-2.5 py-1 rounded-lg font-mono text-[11px] font-bold border transition-colors cursor-pointer ${
+                                  selected
+                                    ? 'bg-[#0F172A] text-[#FACC15] border-[#0F172A] dark:bg-[#FACC15] dark:text-[#0F172A]'
+                                    : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#EAB308]'
+                                }`}
+                              >
+                                @{handle}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
                   )}
 
                   <div>
@@ -681,14 +1099,147 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </button>
                 </form>
               </div>
+            ) : step === 'pick_username' ? (
+              <form onSubmit={(e) => void handleFinishGoogleUsernameStep(e)} className="space-y-4">
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Pick your unique <span className="font-mono font-bold">@username</span> to finish registering. Other aspirants can search you by this handle and challenge you to 1v1 duels (your email remains private).
+                </p>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200">
+                      Unique @username
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setUsernameSeed((s) => s + 1)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#CA8A04] dark:text-[#FACC15] hover:underline cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      More suggestions
+                    </button>
+                  </div>
+
+                  <div className="relative flex items-center">
+                    <AtSign className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      maxLength={20}
+                      value={usernameInput}
+                      onChange={(e) => {
+                        setUsernameInput(normalizeUsernameInput(e.target.value));
+                        setError(null);
+                      }}
+                      placeholder="your_handle"
+                      className="w-full min-h-[44px] pl-9 pr-9 py-2.5 font-mono font-semibold text-base sm:text-sm bg-white dark:bg-slate-950 text-[#0F172A] dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#0F172A] dark:focus:border-[#FACC15]"
+                    />
+                    <div className="absolute right-3 flex items-center">
+                      {checkingUsername ? (
+                        <Loader2 className="w-4 h-4 text-slate-400 animate-spin" />
+                      ) : usernameAvailability?.checkedFor ===
+                          normalizeUsernameInput(usernameInput) &&
+                        normalizeUsernameInput(usernameInput) ? (
+                        usernameAvailability.available ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 text-rose-500" />
+                        )
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="min-h-[16px] text-[11px]">
+                    {checkingUsername ? (
+                      <span className="text-slate-500">Checking availability...</span>
+                    ) : usernameAvailability?.checkedFor ===
+                        normalizeUsernameInput(usernameInput) &&
+                      normalizeUsernameInput(usernameInput) ? (
+                      usernameAvailability.available ? (
+                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          @{usernameAvailability.checkedFor} is available!
+                        </span>
+                      ) : (
+                        <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                          {usernameAvailability.reason}
+                        </span>
+                      )
+                    ) : (
+                      <span className="text-slate-500 dark:text-slate-400">
+                        3–20 lowercase letters, numbers, or underscores · cannot be changed later
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {usernameSuggestions.map((handle) => {
+                      const selected = normalizeUsernameInput(usernameInput) === handle;
+                      return (
+                        <button
+                          key={handle}
+                          type="button"
+                          onClick={() => {
+                            setUsernameInput(handle);
+                            setError(null);
+                          }}
+                          className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold border transition-colors cursor-pointer ${
+                            selected
+                              ? 'bg-[#0F172A] text-[#FACC15] border-[#0F172A] dark:bg-[#FACC15] dark:text-[#0F172A]'
+                              : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#EAB308]'
+                          }`}
+                        >
+                          @{handle}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#0F172A] dark:text-slate-200 mb-1">
+                    Target Exam
+                  </label>
+                  <select
+                    value={usernameTargetExam}
+                    onChange={(e) => setUsernameTargetExam(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 text-sm bg-white dark:bg-slate-950 text-[#0F172A] dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:border-[#EAB308]"
+                  >
+                    {COMPETITIVE_TARGET_EXAMS.map((exam) => (
+                      <option key={exam} value={exam}>
+                        {exam}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={
+                    busy ||
+                    checkingUsername ||
+                    !normalizeUsernameInput(usernameInput) ||
+                    (usernameAvailability?.checkedFor === normalizeUsernameInput(usernameInput) &&
+                      !usernameAvailability.available)
+                  }
+                  className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-extrabold text-[#0F172A] bg-[#FACC15] hover:bg-[#EAB308] disabled:opacity-50 rounded-2xl transition-colors cursor-pointer"
+                >
+                  {busy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  {busy ? 'Registering Handle...' : 'Complete Registration'}
+                </button>
+              </form>
             ) : (
               <div className="space-y-4 text-center py-2">
                 <div className="mx-auto w-12 h-12 rounded-2xl bg-[#FEF9C3] border border-[#FACC15] flex items-center justify-center text-[#0F172A]">
                   <Mail className="w-6 h-6" />
                 </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   Click the verification link sent to{' '}
-                  <strong className="text-[#0F172A]">
+                  <strong className="text-[#0F172A] dark:text-white">
                     {signedInUser?.email || emailInput.trim()}
                   </strong>
                   , then tap continue below.
@@ -710,7 +1261,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleResendVerificationEmail()}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-600 hover:text-[#0F172A] cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Resend Link

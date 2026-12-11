@@ -1,21 +1,17 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
-  HelpCircle,
   Loader2,
   Sparkles,
   XCircle,
 } from 'lucide-react';
 import { fetchMistakeTwins } from '../../lib/errorNotebookService';
 import type {
-  DoubtDrawerQuestionContext,
   GradedResult,
   MistakeTwinQuestion,
   UserProfile,
 } from '../../types/platform';
-
-const UpscDoubtSolverDrawer = lazy(() => import('./UpscDoubtSolverDrawer'));
 
 interface AutopsySolutionsTwinsTabProps {
   result: GradedResult;
@@ -34,21 +30,14 @@ const LETTERS = ['A', 'B', 'C', 'D'] as const;
 export default function AutopsySolutionsTwinsTab({
   result,
   examName,
-  testTitle,
-  userId,
-  profile,
-  isUnlimited = false,
   isGuest,
   onSignInToSave,
-  onUpgradePass,
 }: AutopsySolutionsTwinsTabProps) {
   const [filter, setFilter] = useState<'all' | 'incorrect' | 'guess' | 'skipped' | 'correct'>('all');
   const [twinsByQuestionId, setTwinsByQuestionId] = useState<Record<string, MistakeTwinQuestion[]>>({});
   const [loadingTwinId, setLoadingTwinId] = useState<string | null>(null);
   const [twinErrorById, setTwinErrorById] = useState<Record<string, string>>({});
   const [twinPicks, setTwinPicks] = useState<Record<string, number>>({});
-  const [activeDoubtContext, setActiveDoubtContext] =
-    useState<DoubtDrawerQuestionContext | null>(null);
 
   const filteredSolutions = useMemo(() => {
     return result.solutions.filter((s) => {
@@ -170,33 +159,8 @@ export default function AutopsySolutionsTwinsTab({
                   </span>
                 </div>
 
-                {/* Ask Doubt & Mistake-Twin Actions */}
+                {/* Mistake-Twin Action */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setActiveDoubtContext({
-                        questionId: sol.id,
-                        examTag: examName || 'UPSC CSE',
-                        testTitle: testTitle || 'UPSC Mock Test',
-                        subjectTag: sol.topic || 'General Studies',
-                        conceptTitle: sol.conceptTitle || sol.pyqTag,
-                        questionStem: sol.prompt,
-                        statements: sol.statements,
-                        options: sol.options,
-                        correctIndex: sol.correctIndex,
-                        userSelectedOption: sol.selectedOption,
-                        confidenceTag: sol.confidenceTag ?? 'untagged',
-                        explanation: sol.explanation,
-                        shortcutTip: sol.shortcutTip,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#FACC15] border border-slate-700 text-xs font-extrabold transition-colors cursor-pointer"
-                  >
-                    <HelpCircle className="w-3.5 h-3.5" />
-                    Ask Doubt
-                  </button>
-
                   <button
                     type="button"
                     disabled={isLoadingTwins}
@@ -375,21 +339,6 @@ export default function AutopsySolutionsTwinsTab({
           );
         })}
       </div>
-
-      {/* Lazy-Loaded UPSC Doubt Solver Drawer (Post-Test Solutions Only) */}
-      {activeDoubtContext && (
-        <Suspense fallback={null}>
-          <UpscDoubtSolverDrawer
-            questionContext={activeDoubtContext}
-            userId={userId}
-            profile={profile}
-            isUnlimited={isUnlimited}
-            onClose={() => setActiveDoubtContext(null)}
-            onSignIn={onSignInToSave}
-            onUpgradePass={onUpgradePass}
-          />
-        </Suspense>
-      )}
     </div>
   );
 }

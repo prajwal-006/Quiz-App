@@ -877,6 +877,32 @@ async function startServer() {
         return;
       }
 
+      // Enforce exam category & specific plan scope restrictions server-side
+      const couponPlanIds = Array.isArray(liveCoupon.applicablePlanIds)
+        ? liveCoupon.applicablePlanIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      if (couponPlanIds.length > 0 && !couponPlanIds.includes(planId)) {
+        res.status(400).json({
+          error: 'This coupon code is not valid for the selected pass plan.',
+        });
+        return;
+      }
+
+      const couponAllowedCats = Array.isArray(liveCoupon.allowedCategories)
+        ? liveCoupon.allowedCategories.filter((c): c is string => typeof c === 'string' && c.length > 0)
+        : [];
+      if (couponAllowedCats.length > 0) {
+        const matchesExamCategory =
+          allowedCategories.length > 0 &&
+          allowedCategories.some((cat) => couponAllowedCats.includes(cat));
+        if (!matchesExamCategory) {
+          res.status(400).json({
+            error: 'This coupon code is restricted to specific exam passes only.',
+          });
+          return;
+        }
+      }
+
       const discountType = liveCoupon.discountType === 'percent' ? 'percent' : 'flat';
       const discountValue = Math.max(0, Math.floor(Number(liveCoupon.discountValue) || 0));
       const maxDiscountInr = Math.max(0, Math.floor(Number(liveCoupon.maxDiscountInr) || 0));
