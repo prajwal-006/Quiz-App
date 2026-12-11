@@ -51,7 +51,7 @@ export const DEFAULT_CHATBOT_FAQS: ChatbotFaqItem[] = [
 ];
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
-  siteTitle: 'ScoreVault',
+  siteTitle: 'Score Vault',
   domain: 'scorevault.in',
   heroKicker: 'Guided Coaching for All Competitive Exams',
   heroHeadline: 'Prepare with Purpose. Rise with Clarity.',

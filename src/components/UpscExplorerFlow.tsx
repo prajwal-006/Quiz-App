@@ -102,8 +102,11 @@ export function UpscExplorerFlow({
     }
   };
 
+  void legacyTests;
   void legacyExams;
   void scheduledTests;
+  void todaySprintCompleted;
+  void onStartDailyQuiz;
   void onOpenTestCalendar;
 
   const hasPass = useMemo(() => {
@@ -361,42 +364,6 @@ export function UpscExplorerFlow({
     () => directCategories.reduce((sum, cat) => sum + countDescendantTests(cat.id), 0),
     [directCategories, childrenByParent]
   );
-
-  // Admin-controlled Daily Quiz resolution (supports any Exam Tree test, legacy test, or Auto 5-Q Quiz)
-  const dailyQuizEnabled = siteSettings?.dailyQuizEnabled !== false;
-  const resolvedDailyQuizMeta = useMemo(() => {
-    const targetId = siteSettings?.dailyQuizTestId?.trim();
-    if (targetId) {
-      const treeTest = nodes.find(
-        (n) => n.id === targetId && n.nodeType === 'test' && n.isPublished !== false
-      );
-      if (treeTest) {
-        const qCount = Array.isArray(treeTest.questions) ? treeTest.questions.length : 0;
-        return {
-          title: siteSettings?.dailyQuizTitle?.trim() || "Take Today's Daily Quiz",
-          subtitle:
-            siteSettings?.dailyQuizSubtitle?.trim() ||
-            treeTest.title,
-          statsLabel: `${qCount} Qs · ${treeTest.durationMinutes ?? 15} Mins`,
-        };
-      }
-      const legacyMatch = legacyTests.find((t) => t.id === targetId && t.isPublished);
-      if (legacyMatch) {
-        return {
-          title: siteSettings?.dailyQuizTitle?.trim() || "Take Today's Daily Quiz",
-          subtitle: siteSettings?.dailyQuizSubtitle?.trim() || legacyMatch.title,
-          statsLabel: `${legacyMatch.questionCount} Qs · ${legacyMatch.durationMinutes} Mins`,
-        };
-      }
-    }
-    return {
-      title: siteSettings?.dailyQuizTitle?.trim() || "Take Today's Daily Quiz",
-      subtitle:
-        siteSettings?.dailyQuizSubtitle?.trim() ||
-        '5 quick exam-grade questions to keep your daily preparation sharp.',
-      statsLabel: '5 Qs · 3 Mins',
-    };
-  }, [siteSettings, nodes, legacyTests]);
 
   const todayFormatted = useMemo(
     () =>
@@ -779,37 +746,17 @@ export function UpscExplorerFlow({
                     );
                   })()}
 
-                  {/* Symmetrical Primary & Optional Secondary Action Pair */}
-                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3.5 w-full sm:w-auto">
+                  {/* Single Centered Primary Action */}
+                  <div className="pt-2 flex items-center justify-center w-full sm:w-auto">
                     <button
                       type="button"
                       onClick={goToExams}
-                      className="group w-full sm:w-auto min-w-[205px] inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] hover:-translate-y-0.5 active:scale-[0.99] text-[#0F172A] font-extrabold text-sm sm:text-base shadow-lg shadow-[#FACC15]/15 transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F172A]"
+                      className="group w-full sm:w-auto min-w-[220px] inline-flex items-center justify-center gap-2.5 px-8 py-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] hover:-translate-y-0.5 active:scale-[0.99] text-[#0F172A] font-extrabold text-sm sm:text-base shadow-lg shadow-[#FACC15]/15 transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F172A]"
                     >
                       <Landmark className="w-4 h-4 shrink-0" />
                       <span>{siteSettings?.heroCtaLabel?.trim() || 'Explore Exams'}</span>
                       <ArrowRight className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
                     </button>
-
-                    {dailyQuizEnabled && onStartDailyQuiz && (
-                      <button
-                        type="button"
-                        onClick={onStartDailyQuiz}
-                        className="w-full sm:w-auto min-w-[205px] inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white font-bold text-sm sm:text-base transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        {todaySprintCompleted ? (
-                          <>
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                            <span>Daily Quiz Done</span>
-                          </>
-                        ) : (
-                          <>
-                            <Timer className="w-4 h-4 text-[#FACC15] shrink-0" />
-                            <span>{resolvedDailyQuizMeta.statsLabel.split('·')[0].trim()} Daily Quiz</span>
-                          </>
-                        )}
-                      </button>
-                    )}
                   </div>
 
                   {/* Symmetrical 3-Column Hairline Pillar Strip */}

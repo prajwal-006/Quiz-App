@@ -22,6 +22,7 @@ import {
   adminGrantOrExtendPass,
   adminRevokeUserPass,
   adminUpdateUserAccount,
+  isBootstrapAdminEmail,
 } from '../../lib/platformService';
 import {
   blockDigitsKeyDown,
@@ -339,6 +340,10 @@ export function AdminUsersTab({
 
   // 4. Cancel / Revoke Active Pass (Protected by 2-Step Double Confirmation)
   const requestRevokePass = (target: UserProfile) => {
+    if (isBootstrapAdminEmail(target.email)) {
+      onNotify('Ultimate Owner (scorevault47@gmail.com) is permanently protected.', 'error');
+      return;
+    }
     setConfirmSpec({
       tone: 'danger',
       step1Title: 'Cancel Customer Active Pass',
@@ -372,10 +377,14 @@ export function AdminUsersTab({
 
   // 5. Delete User Account (Protected by 2-Step Double Confirmation)
   const requestDeleteUser = (target: UserProfile) => {
+    if (isBootstrapAdminEmail(target.email)) {
+      onNotify('Ultimate Owner (scorevault47@gmail.com) cannot be removed by anyone.', 'error');
+      return;
+    }
     setConfirmSpec({
       tone: 'danger',
       step1Title: 'Delete Customer Account',
-      step1Question: `Are you sure you want to delete ${target.displayName}’s account from ScoreVault?`,
+      step1Question: `Are you sure you want to delete ${target.displayName}’s account from Score Vault?`,
       step1Details: [
         { label: 'Customer Name', value: target.displayName },
         { label: 'Customer Email', value: target.email },
@@ -1020,48 +1029,60 @@ export function AdminUsersTab({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditUser(u)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Edit
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditUserDraft(null);
-                            setNewUserDraft(null);
-                            setGrantUser(u);
-                            setSelectedPlanId(plans[0]?.id ?? 'custom');
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <Gift className="w-3.5 h-3.5" />
-                          {active ? 'Change Pass' : 'Grant Pass'}
-                        </button>
-
-                        {active && (
-                          <button
-                            type="button"
-                            onClick={() => requestRevokePass(u)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#B45309] bg-amber-50 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                        {isBootstrapAdminEmail(u.email) ? (
+                          <span
+                            title="Ultimate Owner is permanently protected and cannot be edited or removed by anyone"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0F172A] bg-[#FEF9C3] border border-[#FACC15] rounded-lg whitespace-nowrap"
                           >
-                            <ShieldOff className="w-3.5 h-3.5" />
-                            Cancel Pass
-                          </button>
-                        )}
+                            <Lock className="w-3.5 h-3.5 text-[#CA8A04]" />
+                            Protected · Permanent Owner
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditUser(u)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Edit
+                            </button>
 
-                        <button
-                          type="button"
-                          onClick={() => requestDeleteUser(u)}
-                          title="Delete customer account"
-                          className="p-1.5 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditUserDraft(null);
+                                setNewUserDraft(null);
+                                setGrantUser(u);
+                                setSelectedPlanId(plans[0]?.id ?? 'custom');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Gift className="w-3.5 h-3.5" />
+                              {active ? 'Change Pass' : 'Grant Pass'}
+                            </button>
+
+                            {active && (
+                              <button
+                                type="button"
+                                onClick={() => requestRevokePass(u)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#B45309] bg-amber-50 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <ShieldOff className="w-3.5 h-3.5" />
+                                Cancel Pass
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => requestDeleteUser(u)}
+                              title="Delete customer account"
+                              className="p-1.5 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
 
                         <button
                           type="button"

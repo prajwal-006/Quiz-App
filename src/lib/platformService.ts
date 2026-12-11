@@ -705,7 +705,15 @@ export function subscribeToSiteSettings(
     doc(db, 'site_settings', 'global'),
     (snap) => {
       if (snap.exists()) {
-        onData({ ...DEFAULT_SITE_SETTINGS, ...(snap.data() as Partial<SiteSettings>) });
+        const raw = snap.data() as Partial<SiteSettings>;
+        const rawTitle = (raw.siteTitle || '').trim();
+        const normalizedTitle =
+          !rawTitle ||
+          rawTitle.toLowerCase() === 'prashna' ||
+          rawTitle.toLowerCase() === 'scorevault'
+            ? 'Score Vault'
+            : rawTitle;
+        onData({ ...DEFAULT_SITE_SETTINGS, ...raw, siteTitle: normalizedTitle });
       } else {
         onData(DEFAULT_SITE_SETTINGS);
       }
@@ -2542,6 +2550,9 @@ export async function adminGrantOrExtendPass(params: {
 }
 
 export async function adminRevokeUserPass(targetUser: UserProfile): Promise<void> {
+  if (isBootstrapAdminEmail(targetUser.email)) {
+    throw new Error('Ultimate Owner (scorevault47@gmail.com) is permanently protected and cannot be modified.');
+  }
   try {
     await updateDoc(doc(db, 'users', targetUser.uid), {
       activePassPlanId: '',
@@ -2636,6 +2647,9 @@ export async function adminUpdateUserAccount(params: {
   plan?: PassPlan | null;
   customExpiryIso?: string;
 }): Promise<void> {
+  if (isBootstrapAdminEmail(params.targetUser.email)) {
+    throw new Error('Ultimate Owner (scorevault47@gmail.com) is permanently protected and cannot be edited or removed.');
+  }
   const updates: Record<string, unknown> = {
     displayName: params.displayName.trim().slice(0, 100),
     email: params.email.trim().toLowerCase().slice(0, 200),
@@ -2728,6 +2742,9 @@ export async function adminUpdateUserAccount(params: {
 }
 
 export async function adminDeleteUserAccount(targetUser: UserProfile): Promise<void> {
+  if (isBootstrapAdminEmail(targetUser.email)) {
+    throw new Error('Ultimate Owner (scorevault47@gmail.com) is permanently protected and cannot be removed.');
+  }
   try {
     await deleteDoc(doc(db, 'users', targetUser.uid));
     void logAdminActivity({

@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "ScoreVault",
-  "short_name": "ScoreVault",
-  "description": "ScoreVault — Banking & Competitive Exam Mock Tests, Topic-Wise Drills, Sectional Tests, and Performance Analytics.",
+  "name": "Score Vault",
+  "short_name": "Score Vault",
+  "description": "Score Vault — Competitive Exam Mock Tests, Topic-Wise Drills, Sectional Tests, and Performance Analytics.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

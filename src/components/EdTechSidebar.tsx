@@ -383,7 +383,7 @@ export function EdTechSidebar({
           <aside className="relative w-72 max-w-[84vw] bg-white dark:bg-slate-950 h-full shadow-2xl flex flex-col z-10 transition-transform duration-150">
             <div className="px-4 h-14 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
               <span className="font-display text-base font-bold text-slate-950 dark:text-white">
-                {siteSettings.siteTitle || 'ScoreVault'}
+                {siteSettings.siteTitle || 'Score Vault'}
               </span>
               <button
                 type="button"

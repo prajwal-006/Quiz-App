@@ -1313,8 +1313,13 @@ service cloud.firestore {
             )
           ) ||
           // Action 4: Admin Edit Customer Account Details, Grant, Extend, or Revoke Pass
+          // Permanently protect Ultimate Owner (scorevault47@gmail.com) from being edited or tampered with by anyone else
           (
             hasAdminPerm('manage_users') &&
+            (
+              existing().email.lower() != 'scorevault47@gmail.com' ||
+              (isBootstrapAdmin() && incoming().email.lower() == 'scorevault47@gmail.com')
+            ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'email', 'phone', 'authMethod',
               'state', 'city', 'targetExam', 'qualification', 'registrationCompleted',
@@ -1358,7 +1363,10 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerifiedSignedIn() && isValidId(userId) && hasAdminPerm('manage_users');
+      allow delete: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        hasAdminPerm('manage_users') &&
+        existing().email.lower() != 'scorevault47@gmail.com';
 
       // Subcollection: /users/{userId}/errorNotebook/{questionId} (Owner-Only Auto Error Notebook)
       match /errorNotebook/{questionId} {
@@ -1660,8 +1668,14 @@ service cloud.firestore {
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Ultimate Owner can update any node (including own root doc or Co-Owners)
-          isBootstrapAdmin() ||
+          // Ultimate Owner can update any node, while scorevault47@gmail.com can never be deactivated or demoted
+          (
+            isBootstrapAdmin() &&
+            (
+              memberEmail != 'scorevault47@gmail.com' ||
+              (incoming().isActive == true && incoming().level == 0)
+            )
+          ) ||
           // Co-Owner can update any non-Ultimate-Owner member (including changing tier or permissions)
           (
             isOwner() &&
@@ -1847,7 +1861,10 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         isOwner();
       allow update: if false;
-      allow delete: if isVerifiedSignedIn() && isValidId(adminId) && isOwner();
+      allow delete: if isVerifiedSignedIn() &&
+        isValidId(adminId) &&
+        isOwner() &&
+        (!('email' in existing()) || existing().email.lower() != 'scorevault47@gmail.com');
     }
 
     // =========================================================================
@@ -2184,6 +2201,7 @@ service cloud.firestore {
 
       allow delete: if isVerifiedSignedIn() &&
         isValidUsername(usernameLower) &&
+        usernameLower != 'scorevault' &&
         isAdmin();
     }
 
@@ -2214,6 +2232,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           (existing().uid == request.auth.uid && hasValidOfficialAdminClaim(incoming())) ||
           (
+            usernameLower != 'scorevault' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'rating', 'tier', 'stats', 'lastChallengeId', 'updatedAt'
             ]) &&
@@ -2229,6 +2248,7 @@ service cloud.firestore {
 
       allow delete: if isVerifiedSignedIn() &&
         isValidUsername(usernameLower) &&
+        usernameLower != 'scorevault' &&
         isAdmin();
     }
 

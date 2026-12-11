@@ -1220,9 +1220,8 @@ export default function App() {
 
   // Sync document.title with live siteSettings.siteTitle
   useEffect(() => {
-    if (siteSettings.siteTitle) {
-      document.title = `${siteSettings.siteTitle} — UPSC CBT Mock Tests`;
-    }
+    const title = siteSettings.siteTitle?.trim() || 'Score Vault';
+    document.title = `${title} — Competitive Exam Mock Tests`;
   }, [siteSettings.siteTitle]);
 
   const handleSeedUpscTree = useCallback(async () => {
@@ -2307,7 +2306,7 @@ export default function App() {
                     userAttempts,
                     exams
                   )}
-                  siteTitle={siteSettings.siteTitle || 'ScoreVault'}
+                  siteTitle={siteSettings.siteTitle || 'Score Vault'}
                   siteSettings={siteSettings}
                   domain={siteSettings.domain || 'scorevault.in'}
                   test={latestResult.test}
@@ -2552,7 +2551,7 @@ export default function App() {
                   <div className="space-y-1.5 max-w-md">
                     <p className="text-sm">
                       <span className="font-display font-bold text-[#0F172A] dark:text-white">
-                        {siteSettings.siteTitle || 'ScoreVault'}
+                        {siteSettings.siteTitle || 'Score Vault'}
                       </span>{' '}
                       <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
                         · {siteSettings.domain || 'scorevault.in'}
@@ -2608,7 +2607,7 @@ export default function App() {
 
                 <div className="pt-5 border-t border-slate-100 dark:border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                   <p>
-                    © {new Date().getFullYear()} {siteSettings.siteTitle || 'ScoreVault'}. All
+                    © {new Date().getFullYear()} {siteSettings.siteTitle || 'Score Vault'}. All
                     rights reserved.
                   </p>
                   <p className="font-mono text-slate-500 dark:text-slate-400">
@@ -2683,7 +2682,7 @@ export default function App() {
             <AuthModal
               open={authModalOpen}
               initialMode={authModalMode}
-              siteTitle={siteSettings.siteTitle || 'ScoreVault'}
+              siteTitle={siteSettings.siteTitle || 'Score Vault'}
               siteSettings={siteSettings}
               pendingProfileUser={user}
               pendingProfile={profile}

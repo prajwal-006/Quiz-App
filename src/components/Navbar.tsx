@@ -202,7 +202,7 @@ export function Navbar({
               <span className="w-8 h-8 rounded-xl bg-[#FACC15] text-[#0F172A] font-display font-extrabold text-sm inline-flex items-center justify-center shadow-xs shrink-0">
                 SV
               </span>
-              <span className="truncate max-w-[125px] sm:max-w-none">{siteSettings.siteTitle || 'ScoreVault'}</span>
+              <span className="truncate max-w-[125px] sm:max-w-none">{siteSettings.siteTitle || 'Score Vault'}</span>
             </button>
           </div>
 

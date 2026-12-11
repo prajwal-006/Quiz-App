@@ -449,6 +449,10 @@ export function AdminHierarchyTab({
   };
 
   const requestDeleteMember = (member: AdminHierarchyMember) => {
+    if (member.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+      onNotify('Ultimate Owner (scorevault47@gmail.com) cannot be removed by anyone.', 'error');
+      return;
+    }
     const tierInfo = getGovernanceTierMeta(member.level, false);
     setDoubleConfirm({
       tone: 'danger',
